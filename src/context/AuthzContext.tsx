@@ -1,0 +1,242 @@
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { anonymousUser } from '../data/authzData';
+import { getKeycloak, isKeycloakConfigured } from '../lib/keycloak';
+import { getMembershipForProject, hasGlobalCapability } from '../lib/policy';
+import { fetchSessionSummary } from '../services/sessionService';
+import type {
+  GlobalCapability,
+  ProjectCapability,
+  ProjectMembership,
+  SessionRole,
+  SessionSummary,
+  UserIdentity,
+} from '../types/domain';
+
+interface AuthzContextValue {
+  user: UserIdentity;
+  sessionSummary: SessionSummary;
+  signedIn: boolean;
+  authReady: boolean;
+  keycloakConfigured: boolean;
+  authError?: string;
+  globalCapabilities: GlobalCapability[];
+  memberships: ProjectMembership[];
+  canGlobal: (capability: GlobalCapability) => boolean;
+  canProject: (projectId: string, capability: ProjectCapability) => boolean;
+  membershipFor: (projectId: string) => ProjectMembership | undefined;
+  signIn: () => Promise<void>;
+  signOut: () => Promise<void>;
+}
+
+const emptySessionSummary: SessionSummary = {
+  userId: anonymousUser.id,
+  name: anonymousUser.displayName,
+  email: anonymousUser.email,
+  role: 'Viewer',
+  projectMemberships: [],
+  globalCapabilities: [],
+  projectCapabilities: {},
+};
+
+const toUserRole = (role: SessionRole): UserIdentity['role'] => {
+  if (role === 'Owner') {
+    return 'owner';
+  }
+  if (role === 'Collaborator') {
+    return 'operator';
+  }
+  return 'viewer';
+};
+
+const AuthzContext = createContext<AuthzContextValue | undefined>(undefined);
+
+export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
+  const keycloakConfigured = isKeycloakConfigured;
+  const [authReady, setAuthReady] = useState(!keycloakConfigured);
+  const [signedIn, setSignedIn] = useState(false);
+  const [authError, setAuthError] = useState<string | undefined>(
+    keycloakConfigured
+      ? undefined
+      : 'Keycloak is not configured. Set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, and VITE_KEYCLOAK_CLIENT_ID.',
+  );
+  const [sessionSummary, setSessionSummary] = useState<SessionSummary>(emptySessionSummary);
+
+  useEffect(() => {
+    const keycloak = getKeycloak();
+
+    if (!keycloak) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void keycloak
+      .init({
+        onLoad: 'check-sso',
+        checkLoginIframe: false,
+        pkceMethod: 'S256',
+        responseMode: 'query',
+        redirectUri: window.location.origin,
+      })
+      .then(async (authenticated) => {
+        if (cancelled) {
+          return;
+        }
+
+        if (!authenticated || !keycloak.token) {
+          setSignedIn(false);
+          setSessionSummary(emptySessionSummary);
+          setAuthError(undefined);
+          setAuthReady(true);
+          return;
+        }
+
+        try {
+          const serverSessionSummary = await fetchSessionSummary(keycloak.token);
+          if (cancelled) {
+            return;
+          }
+
+          setSessionSummary(serverSessionSummary);
+          setSignedIn(true);
+          setAuthError(undefined);
+          setAuthReady(true);
+        } catch (error) {
+          if (cancelled) {
+            return;
+          }
+
+          console.error('Session summary fetch failed', error);
+          setSignedIn(false);
+          setSessionSummary(emptySessionSummary);
+          setAuthError('Authenticated with Keycloak but failed to load hub session from server.');
+          setAuthReady(true);
+        }
+      })
+      .catch((error) => {
+        if (cancelled) {
+          return;
+        }
+
+        console.error('Keycloak init failed', error);
+        setSignedIn(false);
+        setSessionSummary(emptySessionSummary);
+        setAuthError('Unable to initialize Keycloak authentication.');
+        setAuthReady(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const keycloak = getKeycloak();
+    if (!keycloak || !signedIn) {
+      return;
+    }
+
+    const refreshTokenAndSession = async () => {
+      try {
+        const refreshed = await keycloak.updateToken(60);
+        if (!refreshed || !keycloak.token) {
+          return;
+        }
+
+        const serverSessionSummary = await fetchSessionSummary(keycloak.token);
+        setSessionSummary(serverSessionSummary);
+      } catch (error) {
+        console.error('Token/session refresh failed', error);
+        setSignedIn(false);
+        setSessionSummary(emptySessionSummary);
+      }
+    };
+
+    const timerId = window.setInterval(() => {
+      void refreshTokenAndSession();
+    }, 30_000);
+
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [signedIn]);
+
+  const user = useMemo<UserIdentity>(
+    () => ({
+      id: sessionSummary.userId,
+      displayName: sessionSummary.name,
+      email: sessionSummary.email,
+      role: toUserRole(sessionSummary.role),
+    }),
+    [sessionSummary.email, sessionSummary.name, sessionSummary.role, sessionSummary.userId],
+  );
+
+  const memberships = useMemo<ProjectMembership[]>(
+    () =>
+      sessionSummary.projectMemberships.map((membership) => ({
+        id: `membership-${sessionSummary.userId}-${membership.projectId}`,
+        userId: sessionSummary.userId,
+        projectId: membership.projectId,
+        role: membership.membershipRole,
+        capabilities: sessionSummary.projectCapabilities[membership.projectId] ?? [],
+      })),
+    [sessionSummary.projectCapabilities, sessionSummary.projectMemberships, sessionSummary.userId],
+  );
+
+  const globalCapabilities = sessionSummary.globalCapabilities;
+
+  const value = useMemo<AuthzContextValue>(
+    () => ({
+      user,
+      sessionSummary,
+      signedIn,
+      authReady,
+      keycloakConfigured,
+      authError,
+      globalCapabilities,
+      memberships,
+      canGlobal: (capability) => hasGlobalCapability(sessionSummary.globalCapabilities, capability),
+      canProject: (projectId, capability) =>
+        (sessionSummary.projectCapabilities[projectId] ?? []).includes(capability),
+      membershipFor: (projectId) => getMembershipForProject(memberships, user.id, projectId),
+      signIn: async () => {
+        const keycloak = getKeycloak();
+        if (!keycloak) {
+          setAuthError(
+            'Keycloak is not configured. Set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, and VITE_KEYCLOAK_CLIENT_ID.',
+          );
+          return;
+        }
+
+        await keycloak.login({
+          redirectUri: window.location.origin,
+        });
+      },
+      signOut: async () => {
+        const keycloak = getKeycloak();
+        if (!keycloak) {
+          setSignedIn(false);
+          setSessionSummary(emptySessionSummary);
+          return;
+        }
+
+        setSignedIn(false);
+        setSessionSummary(emptySessionSummary);
+        await keycloak.logout({
+          redirectUri: window.location.origin,
+        });
+      },
+    }),
+    [authError, authReady, globalCapabilities, keycloakConfigured, memberships, sessionSummary, signedIn, user],
+  );
+
+  return <AuthzContext.Provider value={value}>{children}</AuthzContext.Provider>;
+};
+
+export const useAuthz = (): AuthzContextValue => {
+  const context = useContext(AuthzContext);
+  if (!context) {
+    throw new Error('useAuthz must be used inside AuthzProvider');
+  }
+  return context;
+};
