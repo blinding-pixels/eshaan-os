@@ -17,16 +17,32 @@
     "check:headings": "node scripts/check-headings.mjs",
     "validate": "npm run typecheck && npm run lint && npm run build && npm run check:a11y && npm run check:authz && npm run check:tokens && npm run check:no-inline-styles && npm run check:css-drift && npm run check:layout-primitives && npm run check:headings",
     "check:authz": "node scripts/check-authz.mjs",
+    "check:hub-policy-live": "node scripts/check-hub-policy-live.mjs",
+    "keycloak:close-club": "node scripts/keycloak-close-club.mjs",
+    "keycloak:verify-closed": "node scripts/keycloak-verify-closed.mjs",
     "clean": "node scripts/clean.mjs",
     "deploy:root": "bash scripts/deploy-root.sh",
-    "deploy:postmark": "bash scripts/deploy-postmark.sh",
-    "deploy": "npm run deploy:root && npm run deploy:postmark"
+    "deploy:hub-api": "bash scripts/deploy-hub-api.sh",
+    "deploy:postmark": "npm run deploy:hub-api",
+    "deploy:collab": "bash scripts/deploy-collab.sh",
+    "check:collab-preflight": "node scripts/check-collab-preflight.mjs",
+    "check:collab-live": "node scripts/check-collab-ws-live.mjs",
+    "deploy": "npm run deploy:root && npm run deploy:hub-api && npm run deploy:collab"
   },
   "dependencies": {
+    "@lexical/link": "^0.40.0",
+    "@lexical/list": "^0.40.0",
+    "@lexical/markdown": "^0.40.0",
+    "@lexical/react": "^0.40.0",
+    "@lexical/rich-text": "^0.40.0",
+    "@lexical/yjs": "^0.40.0",
     "keycloak-js": "^26.2.3",
+    "lexical": "^0.40.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "react-router-dom": "^7.13.0"
+    "react-router-dom": "^7.13.0",
+    "y-websocket": "^3.0.0",
+    "yjs": "^13.6.29"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.3",
@@ -42,6 +58,7 @@
     "tailwindcss": "^4.2.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.56.0",
-    "vite": "^7.3.1"
+    "vite": "^7.3.1",
+    "ws": "^8.18.3"
   }
 }

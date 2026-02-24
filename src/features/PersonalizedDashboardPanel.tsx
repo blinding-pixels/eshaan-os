@@ -4,11 +4,12 @@ import { Panel } from '../components/layout/Panel';
 import { SectionHeader } from '../components/layout/SectionHeader';
 import { Stack } from '../components/layout/Stack';
 import { useAuthz } from '../context/AuthzContext';
-import { mockProjects } from '../data/mockData';
+import { useProjects } from '../context/ProjectsContext';
 import { dashboardCardRegistry } from '../lib/dashboardCards';
 
 export const PersonalizedDashboardPanel = () => {
   const { sessionSummary } = useAuthz();
+  const { projects } = useProjects();
 
   const accessibleProjectIds = sessionSummary.projectMemberships.map((membership) => membership.projectId);
 
@@ -31,7 +32,7 @@ export const PersonalizedDashboardPanel = () => {
     );
   });
 
-  const accessibleProjects = mockProjects.filter((project) => accessibleProjectIds.includes(project.id));
+  const accessibleProjects = projects.filter((project) => accessibleProjectIds.includes(project.id));
 
   return (
     <Panel
@@ -62,7 +63,9 @@ export const PersonalizedDashboardPanel = () => {
           <ul className="mt-2 space-y-2">
             {accessibleProjects.map((project) => (
               <li key={project.id} className="flex items-center justify-between gap-2 rounded-panel border border-border-muted p-2">
-                <span className="text-sm text-text">{project.name}</span>
+                <span className="text-sm text-text">
+                  {project.name} <span className="text-muted">({project.membershipRole})</span>
+                </span>
                 <Link to={`/projects/${project.id}`} className="text-sm font-semibold text-primary underline">
                   Open
                 </Link>

@@ -15,13 +15,13 @@ export const mockNotes: HubNote[] = [
     id: 'note-1',
     title: 'Q1 Launch Checklist',
     updatedAt: '2026-02-22T20:20:00.000Z',
-    url: 'https://notes.eshaansood.org/q1-launch-checklist',
+    url: '/projects/backend-pilot',
   },
   {
     id: 'note-2',
     title: 'Automation Recovery Notes',
     updatedAt: '2026-02-22T18:00:00.000Z',
-    url: 'https://notes.eshaansood.org/automation-recovery',
+    url: '/projects/lessons-studio',
   },
 ];
 
@@ -55,7 +55,6 @@ export const mockProjects: Project[] = [
       keycloakClientId: 'eshaan-os-web',
       openProjectProjectId: '42',
       nextcloudFolder: '/EshaanOS/BackendPilot',
-      hedgeDocTeam: 'ops-core',
       invoiceClientId: 'C-1020',
     },
     notes: mockNotes,
@@ -76,7 +75,6 @@ export const mockProjects: Project[] = [
       keycloakClientId: 'eshaan-lessons',
       openProjectProjectId: '58',
       nextcloudFolder: '/EshaanOS/Lessons',
-      hedgeDocTeam: 'lessons',
       invoiceClientId: 'C-2040',
     },
     notes: mockNotes,

@@ -1,12 +1,13 @@
-import type { ServiceRegistryItem } from '../types/domain';
+import type { ServiceRegistryItem, SessionRole } from '../types/domain';
 
 export const serviceRegistry: ServiceRegistryItem[] = [
   {
     id: 'keycloak',
     label: 'Keycloak',
-    description: 'Authentication and identity broker',
-    appUrl: 'https://auth.eshaansood.org',
+    description: 'Identity provider (admin surface)',
+    appUrl: 'https://auth.eshaansood.org/admin/master/console/',
     healthUrl: 'https://auth.eshaansood.org',
+    ownerOnlyExternalUi: true,
   },
   {
     id: 'n8n',
@@ -14,6 +15,7 @@ export const serviceRegistry: ServiceRegistryItem[] = [
     description: 'Workflow automation engine',
     appUrl: 'https://automations.eshaansood.org',
     healthUrl: 'https://automations.eshaansood.org/healthz',
+    ownerOnlyExternalUi: true,
     wakeWorkflowUrl: '/api/wake/n8n',
     sleepWorkflowUrl: '/api/sleep/n8n',
   },
@@ -37,6 +39,7 @@ export const serviceRegistry: ServiceRegistryItem[] = [
     description: 'File storage and sharing',
     appUrl: 'https://cloud.eshaansood.org',
     healthUrl: 'https://cloud.eshaansood.org/status.php',
+    ownerOnlyExternalUi: true,
     wakeWorkflowUrl: '/api/wake/nextcloud',
     sleepWorkflowUrl: '/api/sleep/nextcloud',
   },
@@ -46,16 +49,9 @@ export const serviceRegistry: ServiceRegistryItem[] = [
     description: 'Project task system',
     appUrl: 'https://projects.eshaansood.org',
     healthUrl: 'https://projects.eshaansood.org/health_checks/default',
+    ownerOnlyExternalUi: true,
     wakeWorkflowUrl: '/api/wake/openproject',
     sleepWorkflowUrl: '/api/sleep/openproject',
-  },
-  {
-    id: 'hedgedoc',
-    label: 'HedgeDoc',
-    description: 'Collaborative notes workspace',
-    appUrl: 'https://notes.eshaansood.org',
-    healthUrl: 'https://notes.eshaansood.org',
-    sleepWorkflowUrl: '/api/sleep/hedgedoc',
   },
   {
     id: 'invoiceNinja',
@@ -73,3 +69,8 @@ export const serviceRegistry: ServiceRegistryItem[] = [
     healthUrl: 'https://www.githubstatus.com',
   },
 ];
+
+export const canAccessServiceExternalUi = (
+  sessionRole: SessionRole,
+  service: ServiceRegistryItem,
+): boolean => !service.ownerOnlyExternalUi || sessionRole === 'Owner';

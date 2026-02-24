@@ -2,7 +2,9 @@ import { Panel } from '../components/layout/Panel';
 import { Stack } from '../components/layout/Stack';
 import { Cluster } from '../components/layout/Cluster';
 import { useActivity } from '../context/ActivityContext';
+import { useAuthz } from '../context/AuthzContext';
 import { useSmartWake } from '../hooks/useSmartWake';
+import { canAccessServiceExternalUi } from '../lib/serviceRegistry';
 
 const stateBadge: Record<string, string> = {
   sleeping: 'bg-muted-subtle text-primary',
@@ -14,6 +16,7 @@ const stateBadge: Record<string, string> = {
 
 export const SmartWakePanel = () => {
   const { addEvent } = useActivity();
+  const { sessionSummary } = useAuthz();
   const { cards, wake, sleep, announcement, inactivityWindowMs, workflowInProgress, uploadInProgress } =
     useSmartWake();
 
@@ -76,14 +79,20 @@ export const SmartWakePanel = () => {
                   >
                     Sleep service
                   </button>
-                  <a
-                    href={card.appUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-panel border border-border-muted px-3 py-2 text-sm font-semibold text-primary"
-                  >
-                    Open service
-                  </a>
+                  {canAccessServiceExternalUi(sessionSummary.role, card) ? (
+                    <a
+                      href={card.appUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-panel border border-border-muted px-3 py-2 text-sm font-semibold text-primary"
+                    >
+                      Open service
+                    </a>
+                  ) : (
+                    <span className="rounded-panel bg-muted-subtle px-3 py-2 text-sm font-semibold text-muted">
+                      Hub-only access
+                    </span>
+                  )}
                 </Cluster>
               </Stack>
             </article>

@@ -31,12 +31,12 @@ export const dashboardCardRegistry: DashboardCardDefinition[] = [
   },
   {
     id: 'recent-notes',
-    title: 'Recent Notes',
-    description: 'Open notes and archive workflows.',
+    title: 'Notes (Hub)',
+    description: 'Hub-native notes workspace (placeholder).',
     requiredGlobalCapabilities: ['hub.view'],
     requiredProjectCapability: 'project.notes.view',
     projectScopeRequired: true,
-    target: '/',
+    target: '/projects',
   },
   {
     id: 'service-status',

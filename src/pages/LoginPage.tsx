@@ -17,6 +17,7 @@ export const LoginPage = () => {
           <Stack gap="md">
             <p className="text-sm text-text">
               Authentication is handled by Keycloak at <span className="font-semibold">auth.eshaansood.org</span>.
+              Hub access is invite-only.
             </p>
             {authError ? (
               <p className="rounded-panel bg-danger-subtle px-3 py-2 text-sm text-danger">{authError}</p>

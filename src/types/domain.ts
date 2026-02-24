@@ -5,7 +5,6 @@ export type ServiceId =
   | 'ntfy'
   | 'nextcloud'
   | 'openproject'
-  | 'hedgedoc'
   | 'invoiceNinja'
   | 'github';
 
@@ -17,6 +16,7 @@ export interface ServiceRegistryItem {
   description: string;
   appUrl: string;
   healthUrl: string;
+  ownerOnlyExternalUi?: boolean;
   wakeWorkflowUrl?: string;
   sleepWorkflowUrl?: string;
 }
@@ -43,12 +43,21 @@ export interface Project {
     keycloakClientId: string;
     openProjectProjectId: string;
     nextcloudFolder: string;
-    hedgeDocTeam: string;
     invoiceClientId: string;
   };
   notes: HubNote[];
   files: HubFile[];
   automations: string[];
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  status: 'active' | 'paused';
+  summary: string;
+  openProjectProjectId: string | null;
+  nextcloudFolder: string | null;
+  membershipRole: ProjectMembership['role'];
 }
 
 export interface HubNote {
@@ -103,7 +112,8 @@ export type GlobalCapability =
   | 'lessons.view'
   | 'media.view'
   | 'dev.view'
-  | 'blockedInputs.view';
+  | 'blockedInputs.view'
+  | 'services.external.view';
 
 export type ProjectCapability =
   | 'project.view'
@@ -142,4 +152,92 @@ export interface SessionSummary {
   }>;
   globalCapabilities: GlobalCapability[];
   projectCapabilities: Record<string, ProjectCapability[]>;
+}
+
+export interface HubInviteRecord {
+  id: string;
+  email: string;
+  projectId: string;
+  membershipRole: ProjectMembership['role'];
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  token: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface HubProjectNote {
+  id: string;
+  projectId: string;
+  title: string;
+  lexicalState: Record<string, unknown>;
+  excerpt: string;
+  createdByUserId: string;
+  updatedByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+  latestRevisionId?: string | null;
+  latestRevisionAt?: string | null;
+  latestRevisionActor?: string | null;
+  contentHash?: string | null;
+  updatedSinceLastViewed?: boolean;
+  lastViewedRevisionId?: string | null;
+}
+
+export interface HubNoteRevisionSnapshot {
+  noteId: string;
+  revisionId: string;
+  actor: string;
+  timestamp: string;
+  plainText: string;
+  contentHash: string;
+}
+
+export interface HubNoteCollaborationSession {
+  roomId: string;
+  websocketUrl: string;
+  token: string;
+  expiresAt: string;
+}
+
+export interface HubNoteUpdateEvent {
+  noteId: string;
+  projectId: string;
+  actor: string;
+  timestamp: string;
+}
+
+export interface HubAuditEvent {
+  id: string;
+  actorName: string;
+  actorEmail: string;
+  action: string;
+  projectId: string | null;
+  targetType: string | null;
+  targetId: string | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface HubSnapshotRecord {
+  id: string;
+  projectId: string | null;
+  scope: 'global' | 'project';
+  storageRef: string;
+  createdByUserId: string;
+  createdAt: string;
+  note: string | null;
+}
+
+export interface HubRecoveryJob {
+  id: string;
+  requestedByUserId: string;
+  projectId: string | null;
+  action: 'restore_snapshot' | 'revert_window';
+  snapshotId: string | null;
+  fromIso: string | null;
+  toIso: string | null;
+  status: 'queued' | 'done' | 'failed';
+  details: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
 }

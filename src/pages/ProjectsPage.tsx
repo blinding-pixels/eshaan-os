@@ -2,14 +2,11 @@ import { Link } from 'react-router-dom';
 import { DataTable } from '../components/layout/DataTable';
 import { Stack } from '../components/layout/Stack';
 import { PageHeader } from '../components/layout/PageHeader';
-import { useAuthz } from '../context/AuthzContext';
-import { mockProjects } from '../data/mockData';
-import type { Project } from '../types/domain';
+import { useProjects } from '../context/ProjectsContext';
+import type { ProjectRecord } from '../types/domain';
 
 export const ProjectsPage = () => {
-  const { sessionSummary } = useAuthz();
-  const visibleProjectIds = sessionSummary.projectMemberships.map((membership) => membership.projectId);
-  const visibleProjects = mockProjects.filter((project) => visibleProjectIds.includes(project.id));
+  const { projects, loading, error } = useProjects();
 
   return (
     <div>
@@ -18,23 +15,25 @@ export const ProjectsPage = () => {
         description="Project list with deterministic metadata and policy-gated project visibility."
       />
       <Stack gap="lg">
+        {loading ? <p className="text-sm text-muted">Loading projects...</p> : null}
+        {error ? <p className="text-sm text-danger">{error}</p> : null}
         <DataTable
           caption="Projects list"
           columns={[
             {
               id: 'name',
               header: 'Project',
-              render: (project: Project) => (
+              render: (project: ProjectRecord) => (
                 <Link to={`/projects/${project.id}`} className="font-semibold text-primary underline">
                   {project.name}
                 </Link>
               ),
             },
-            { id: 'summary', header: 'Summary', render: (project: Project) => project.summary },
-            { id: 'status', header: 'Status', render: (project: Project) => project.status },
-            { id: 'owner', header: 'Owner', render: (project: Project) => project.metadata.owner },
+            { id: 'summary', header: 'Summary', render: (project: ProjectRecord) => project.summary },
+            { id: 'status', header: 'Status', render: (project: ProjectRecord) => project.status },
+            { id: 'role', header: 'Role', render: (project: ProjectRecord) => project.membershipRole },
           ]}
-          rows={visibleProjects}
+          rows={projects}
           rowKey={(project) => project.id}
         />
       </Stack>

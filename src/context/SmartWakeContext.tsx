@@ -6,7 +6,7 @@ import type { ServiceId, ServiceState } from '../types/domain';
 const INACTIVITY_WINDOW_MS = 5 * 60 * 1000;
 const AUTO_SLEEP_CHECK_MS = 15 * 1000;
 
-const sleepEligibleServiceIds: ServiceId[] = ['nextcloud', 'openproject', 'hedgedoc', 'invoiceNinja'];
+const sleepEligibleServiceIds: ServiceId[] = ['nextcloud', 'openproject', 'invoiceNinja'];
 
 const initialStateByService: Record<ServiceId, ServiceState> = {
   keycloak: 'ready',
@@ -15,7 +15,6 @@ const initialStateByService: Record<ServiceId, ServiceState> = {
   ntfy: 'ready',
   nextcloud: 'sleeping',
   openproject: 'sleeping',
-  hedgedoc: 'ready',
   invoiceNinja: 'ready',
   github: 'ready',
 };
@@ -29,7 +28,6 @@ const currentTimestamps = (): Record<ServiceId, number> => {
     ntfy: now,
     nextcloud: now,
     openproject: now,
-    hedgedoc: now,
     invoiceNinja: now,
     github: now,
   };
