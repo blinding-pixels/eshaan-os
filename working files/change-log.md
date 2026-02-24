@@ -135,3 +135,8 @@
   - `README.md`
   - `package.json`
   - `eslint.config.js`
+
+## Change Entry (2026-02-24 02:34:29 UTC)
+- Scope: Executed production collab rollout sequence (env parity, collab-first deploy, hub-api deploy, old postmark container retirement), and fixed compose healthcheck syntax to allow successful hub-collab startup.
+- Key files changed:
+  - `apps/hub-collab/docker-compose.yml`
