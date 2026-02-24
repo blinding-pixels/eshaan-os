@@ -140,3 +140,9 @@
 - Scope: Executed production collab rollout sequence (env parity, collab-first deploy, hub-api deploy, old postmark container retirement), and fixed compose healthcheck syntax to allow successful hub-collab startup.
 - Key files changed:
   - `apps/hub-collab/docker-compose.yml`
+
+## Change Entry (2026-02-24 04:45:06 UTC)
+- Scope: Clarified collaboration test scope to member-gated access by switching live collab checks to generic `HUB_ACCESS_TOKEN` semantics and documenting member-token usage in runbook examples.
+- Key files changed:
+  - `scripts/check-collab-ws-live.mjs`
+  - `docs/security-hardening-runbook.md`

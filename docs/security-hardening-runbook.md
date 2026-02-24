@@ -64,7 +64,7 @@
    - `https://collab.eshaansood.org/readyz`
    - `https://eshaansood.org/api/hub/health` should report `collaborationReady: true`
 6. Run live behavior checks:
-   - `HUB_OWNER_ACCESS_TOKEN=... HUB_COLLAB_ACCESS_TOKEN=... HUB_BASE_URL=https://eshaansood.org HUB_COLLAB_WS_URL=wss://collab.eshaansood.org npm run check:collab-live`
+   - `HUB_ACCESS_TOKEN=... HUB_COLLAB_ACCESS_TOKEN=... HUB_BASE_URL=https://eshaansood.org HUB_COLLAB_WS_URL=wss://collab.eshaansood.org npm run check:collab-live`
 
 ## If Realtime Doesn't Work
 

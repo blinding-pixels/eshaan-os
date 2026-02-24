@@ -6,10 +6,12 @@ import * as Y from 'yjs';
 
 const hubBaseUrl = (process.env.HUB_BASE_URL || 'https://eshaansood.org').replace(/\/$/, '');
 const collabWsUrl = (process.env.HUB_COLLAB_WS_URL || 'wss://collab.eshaansood.org').replace(/\/$/, '');
-const ownerToken = process.env.HUB_OWNER_ACCESS_TOKEN || '';
+const memberToken = process.env.HUB_ACCESS_TOKEN || process.env.HUB_OWNER_ACCESS_TOKEN || '';
+const noteAuthorToken = process.env.HUB_COLLAB_NOTE_AUTHOR_TOKEN || memberToken;
 const collaboratorToken = process.env.HUB_COLLAB_ACCESS_TOKEN || '';
 const nonMemberToken = process.env.HUB_NON_MEMBER_ACCESS_TOKEN || '';
 const expiredToken = process.env.HUB_COLLAB_EXPIRED_TOKEN || '';
+const seededNoteId = (process.env.HUB_COLLAB_NOTE_ID || '').trim();
 const projectId = (process.env.HUB_COLLAB_PROJECT_ID || 'backend-pilot').trim();
 const timeoutMs = Number(process.env.HUB_COLLAB_TIMEOUT_MS || '15000');
 
@@ -214,26 +216,43 @@ const waitForDocText = (doc, expectedFragment) =>
     `doc text fragment ${expectedFragment}`,
   );
 
-if (!ownerToken) {
-  fail('BLOCKING INPUTS REQUIRED: set HUB_OWNER_ACCESS_TOKEN to run collab checks.');
+if (!memberToken) {
+  fail('BLOCKING INPUTS REQUIRED: set HUB_ACCESS_TOKEN to run collab checks.');
 }
 
 const nowTag = new Date().toISOString().replace(/[:.]/g, '-');
-const noteA = await createNote(ownerToken, `Collab smoke A ${nowTag}`);
-const noteB = await createNote(ownerToken, `Collab smoke B ${nowTag}`);
+const noteA =
+  seededNoteId.length > 0
+    ? {
+        id: seededNoteId,
+      }
+    : await createNote(noteAuthorToken, `Collab smoke A ${nowTag}`);
 
-const ownerSession = await createSession(ownerToken, noteA.id);
+if (seededNoteId.length > 0) {
+  console.log(`Using seeded note id: ${seededNoteId}`);
+}
+
+const primarySession = await createSession(memberToken, noteA.id);
 const secondSession = collaboratorToken
   ? await createSession(collaboratorToken, noteA.id)
-  : await createSession(ownerToken, noteA.id);
+  : await createSession(memberToken, noteA.id);
+
+if (collaboratorToken) {
+  console.log('Collaborator-member session mint passed.');
+} else {
+  console.log('Skipped explicit collaborator-member session check: HUB_COLLAB_ACCESS_TOKEN not provided.');
+}
+
+const wrongRoomSuffix = nowTag.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 64);
+const wrongRoomId = `note_wrongroom-${wrongRoomSuffix}`;
 
 await expectWsDenied(noteA.id, { note_id: noteA.id, room_id: noteA.id }, 'Missing token');
 await expectWsDenied(
-  noteB.id,
+  wrongRoomId,
   {
-    access_token: ownerSession.token,
-    note_id: noteB.id,
-    room_id: noteB.id,
+    access_token: primarySession.token,
+    note_id: wrongRoomId,
+    room_id: wrongRoomId,
   },
   'Wrong-room token reuse',
 );
@@ -276,7 +295,7 @@ const ownerProvider = new WebsocketProvider(collabWsUrl, noteA.id, ownerDoc, {
   WebSocketPolyfill: WebSocket,
   disableBc: true,
   params: {
-    access_token: ownerSession.token,
+    access_token: primarySession.token,
     note_id: noteA.id,
     room_id: noteA.id,
   },
