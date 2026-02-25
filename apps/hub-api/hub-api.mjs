@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
+import { Readable } from 'node:stream';
 
 const PORT = Number(process.env.PORT || '3001');
 const POSTMARK_SERVER_TOKEN = process.env.POSTMARK_SERVER_TOKEN || '';
@@ -24,6 +25,9 @@ const HUB_REVERT_WINDOW_WEBHOOK = (process.env.HUB_REVERT_WINDOW_WEBHOOK || '').
 
 const OPENPROJECT_BASE_URL = (process.env.OPENPROJECT_BASE_URL || '').trim();
 const OPENPROJECT_TOKEN = (process.env.OPENPROJECT_TOKEN || '').trim();
+const OPENPROJECT_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENPROJECT_TIMEOUT_MS))
+  ? Number(process.env.OPENPROJECT_TIMEOUT_MS)
+  : 5000;
 const NEXTCLOUD_BASE_URL = (process.env.NEXTCLOUD_BASE_URL || '').trim();
 const NEXTCLOUD_USER = (process.env.NEXTCLOUD_USER || '').trim();
 const NEXTCLOUD_APP_PASSWORD = (process.env.NEXTCLOUD_APP_PASSWORD || '').trim();
@@ -116,7 +120,7 @@ const json = (statusCode, payload, headers = {}) => {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
-      'Access-Control-Allow-Methods': 'GET,POST,PATCH,OPTIONS',
+      'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type,Authorization',
       ...headers,
     },
@@ -128,18 +132,102 @@ const send = (response, output) => {
   response.end(output.body);
 };
 
-const parseBody = async (request) => {
+const readRequestBuffer = async (request) => {
   const chunks = [];
   for await (const chunk of request) {
     chunks.push(chunk);
   }
 
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks);
+};
+
+const parseBody = async (request) => {
+  const raw = (await readRequestBuffer(request)).toString('utf8').trim();
   if (!raw) {
     return {};
   }
 
   return JSON.parse(raw);
+};
+
+const parseMultipartForm = async (request) => {
+  const contentType = normalizeText(request.headers['content-type']);
+  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+  const boundary = normalizeText(boundaryMatch?.[1] || boundaryMatch?.[2]);
+  if (!boundary) {
+    throw new Error('Missing multipart boundary.');
+  }
+
+  const bodyBuffer = await readRequestBuffer(request);
+  const raw = bodyBuffer.toString('latin1');
+  const sections = raw.split(`--${boundary}`);
+  const fields = {};
+  let file = null;
+
+  for (const sectionRaw of sections) {
+    let section = sectionRaw;
+    if (!section || section === '--' || section === '--\r\n') {
+      continue;
+    }
+
+    if (section.startsWith('\r\n')) {
+      section = section.slice(2);
+    }
+
+    if (section.endsWith('--')) {
+      section = section.slice(0, -2);
+    }
+
+    if (section.endsWith('\r\n')) {
+      section = section.slice(0, -2);
+    }
+
+    if (!section) {
+      continue;
+    }
+
+    const headerBoundary = section.indexOf('\r\n\r\n');
+    if (headerBoundary < 0) {
+      continue;
+    }
+
+    const rawHeaders = section.slice(0, headerBoundary).split('\r\n');
+    const body = section.slice(headerBoundary + 4);
+    const headers = {};
+    for (const headerLine of rawHeaders) {
+      const separator = headerLine.indexOf(':');
+      if (separator <= 0) {
+        continue;
+      }
+
+      const name = headerLine.slice(0, separator).trim().toLowerCase();
+      const value = headerLine.slice(separator + 1).trim();
+      headers[name] = value;
+    }
+
+    const disposition = headers['content-disposition'] || '';
+    const nameMatch = disposition.match(/name="([^"]+)"/i);
+    const fieldName = normalizeText(nameMatch?.[1]);
+    if (!fieldName) {
+      continue;
+    }
+
+    const filenameMatch = disposition.match(/filename="([^"]*)"/i);
+    const data = Buffer.from(body, 'latin1');
+    if (filenameMatch) {
+      file = {
+        fieldName,
+        filename: filenameMatch[1] || '',
+        contentType: headers['content-type'] || 'application/octet-stream',
+        data,
+      };
+      continue;
+    }
+
+    fields[fieldName] = data.toString('utf8');
+  }
+
+  return { fields, file };
 };
 
 const configured = () => Boolean(POSTMARK_SERVER_TOKEN && POSTMARK_FROM_EMAIL);
@@ -159,177 +247,280 @@ const getBearerToken = (authorizationHeader) => {
   return token;
 };
 
-const db = new DatabaseSync(HUB_DB_PATH);
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    keycloak_sub TEXT UNIQUE,
-    email TEXT UNIQUE NOT NULL,
-    name TEXT NOT NULL,
-    hub_role TEXT NOT NULL CHECK (hub_role IN ('owner', 'collaborator')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
+const quoteSqlIdentifier = (identifier) => {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(identifier)) {
+    throw new Error(`Invalid SQLite identifier: ${identifier}`);
+  }
 
-  CREATE TABLE IF NOT EXISTS projects (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    summary TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('active', 'paused')),
-    owner_user_id TEXT,
-    openproject_project_id TEXT,
-    nextcloud_folder TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY(owner_user_id) REFERENCES users(id)
-  );
+  return `"${identifier}"`;
+};
 
-  CREATE TABLE IF NOT EXISTS memberships (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    project_id TEXT NOT NULL,
-    membership_role TEXT NOT NULL CHECK (membership_role IN ('owner', 'editor', 'viewer')),
-    created_at TEXT NOT NULL,
-    UNIQUE(user_id, project_id),
-    FOREIGN KEY(user_id) REFERENCES users(id),
-    FOREIGN KEY(project_id) REFERENCES projects(id)
-  );
+const tableExists = (database, tableName) => {
+  const row = database
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+    .get(tableName);
+  return Boolean(row?.ok);
+};
 
-  CREATE TABLE IF NOT EXISTS invites (
-    id TEXT PRIMARY KEY,
-    email TEXT NOT NULL,
-    project_id TEXT NOT NULL,
-    membership_role TEXT NOT NULL CHECK (membership_role IN ('editor', 'viewer')),
-    invited_by_user_id TEXT NOT NULL,
-    token TEXT NOT NULL UNIQUE,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'revoked', 'expired')),
-    created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL,
-    accepted_at TEXT,
-    accepted_by_user_id TEXT,
-    FOREIGN KEY(project_id) REFERENCES projects(id),
-    FOREIGN KEY(invited_by_user_id) REFERENCES users(id),
-    FOREIGN KEY(accepted_by_user_id) REFERENCES users(id)
-  );
+const tableColumnNames = (database, tableName) => {
+  const escapedTableName = quoteSqlIdentifier(tableName);
+  const rows = database.prepare(`PRAGMA table_info(${escapedTableName});`).all();
+  return new Set(rows.map((row) => row.name));
+};
 
-  CREATE TABLE IF NOT EXISTS notes (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    content_json TEXT NOT NULL,
-    content_text TEXT NOT NULL,
-    latest_revision_id TEXT,
-    latest_revision_actor TEXT,
-    latest_revision_at TEXT,
-    content_hash TEXT,
-    created_by_user_id TEXT NOT NULL,
-    updated_by_user_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    archived_at TEXT,
-    FOREIGN KEY(project_id) REFERENCES projects(id),
-    FOREIGN KEY(created_by_user_id) REFERENCES users(id),
-    FOREIGN KEY(updated_by_user_id) REFERENCES users(id)
-  );
+const addColumnIfMissing = (database, tableName, columnName, columnSql) => {
+  if (!tableExists(database, tableName)) {
+    throw new Error(`Cannot add column ${columnName}: missing table ${tableName}`);
+  }
 
-  CREATE TABLE IF NOT EXISTS audit_events (
-    id TEXT PRIMARY KEY,
-    actor_user_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    project_id TEXT,
-    target_type TEXT,
-    target_id TEXT,
-    details_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY(actor_user_id) REFERENCES users(id),
-    FOREIGN KEY(project_id) REFERENCES projects(id)
-  );
+  const columns = tableColumnNames(database, tableName);
+  if (columns.has(columnName)) {
+    return false;
+  }
 
-  CREATE TABLE IF NOT EXISTS snapshots (
-    id TEXT PRIMARY KEY,
-    project_id TEXT,
-    scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
-    storage_ref TEXT NOT NULL,
-    created_by_user_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    note TEXT,
-    FOREIGN KEY(project_id) REFERENCES projects(id),
-    FOREIGN KEY(created_by_user_id) REFERENCES users(id)
-  );
+  const escapedTableName = quoteSqlIdentifier(tableName);
+  const escapedColumnName = quoteSqlIdentifier(columnName);
+  database.exec(`ALTER TABLE ${escapedTableName} ADD COLUMN ${escapedColumnName} ${columnSql};`);
+  return true;
+};
 
-  CREATE TABLE IF NOT EXISTS recovery_jobs (
-    id TEXT PRIMARY KEY,
-    requested_by_user_id TEXT NOT NULL,
-    project_id TEXT,
-    action TEXT NOT NULL CHECK (action IN ('restore_snapshot', 'revert_window')),
-    snapshot_id TEXT,
-    from_iso TEXT,
-    to_iso TEXT,
-    status TEXT NOT NULL CHECK (status IN ('queued', 'done', 'failed')),
-    details_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY(requested_by_user_id) REFERENCES users(id),
-    FOREIGN KEY(project_id) REFERENCES projects(id),
-    FOREIGN KEY(snapshot_id) REFERENCES snapshots(id)
-  );
+const ensureSchemaVersionTable = (database) => {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS schema_version (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      version INTEGER NOT NULL CHECK (version >= 0),
+      updated_at TEXT NOT NULL
+    );
+  `);
 
-  CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
-  CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id);
-  CREATE INDEX IF NOT EXISTS idx_memberships_project ON memberships(project_id);
-  CREATE INDEX IF NOT EXISTS idx_invites_email_status ON invites(email, status);
-  CREATE INDEX IF NOT EXISTS idx_notes_project_updated ON notes(project_id, updated_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_notes_latest_revision ON notes(latest_revision_id);
-  CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_audit_events_project ON audit_events(project_id, created_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_snapshots_project_created ON snapshots(project_id, created_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_recovery_jobs_created ON recovery_jobs(created_at DESC);
+  const existing = database.prepare('SELECT version FROM schema_version WHERE id = 1').get();
+  if (!existing) {
+    database
+      .prepare('INSERT INTO schema_version (id, version, updated_at) VALUES (1, 0, ?)')
+      .run(nowIso());
+    return 0;
+  }
 
-  CREATE TABLE IF NOT EXISTS note_revisions (
-    id TEXT PRIMARY KEY,
-    note_id TEXT NOT NULL,
-    project_id TEXT NOT NULL,
-    actor_user_id TEXT NOT NULL,
-    actor_email TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    plain_text TEXT NOT NULL,
-    content_hash TEXT NOT NULL,
-    content_json TEXT NOT NULL,
-    FOREIGN KEY(note_id) REFERENCES notes(id),
-    FOREIGN KEY(project_id) REFERENCES projects(id),
-    FOREIGN KEY(actor_user_id) REFERENCES users(id)
-  );
+  return Number(existing.version) || 0;
+};
 
-  CREATE TABLE IF NOT EXISTS note_views (
-    user_id TEXT NOT NULL,
-    note_id TEXT NOT NULL,
-    last_viewed_revision_id TEXT,
-    viewed_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(user_id, note_id),
-    FOREIGN KEY(user_id) REFERENCES users(id),
-    FOREIGN KEY(note_id) REFERENCES notes(id)
-  );
+const assertMonotonicMigrations = (migrations) => {
+  let previousVersion = 0;
+  for (const migration of migrations) {
+    if (!Number.isInteger(migration.version) || migration.version <= previousVersion) {
+      throw new Error(`Invalid migration order at version ${migration.version}`);
+    }
 
-  CREATE INDEX IF NOT EXISTS idx_note_revisions_note_created ON note_revisions(note_id, created_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_note_revisions_project_created ON note_revisions(project_id, created_at DESC);
-  CREATE INDEX IF NOT EXISTS idx_note_views_user_note ON note_views(user_id, note_id);
-`);
-
-const addColumnIfMissing = (table, columnDefinition) => {
-  try {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDefinition};`);
-  } catch {
-    // Column already exists.
+    previousVersion = migration.version;
   }
 };
 
-addColumnIfMissing('notes', 'latest_revision_id TEXT');
-addColumnIfMissing('notes', 'latest_revision_actor TEXT');
-addColumnIfMissing('notes', 'latest_revision_at TEXT');
-addColumnIfMissing('notes', 'content_hash TEXT');
+const HUB_MIGRATIONS = [
+  {
+    version: 1,
+    description: 'Initial hub schema',
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          keycloak_sub TEXT UNIQUE,
+          email TEXT UNIQUE NOT NULL,
+          name TEXT NOT NULL,
+          hub_role TEXT NOT NULL CHECK (hub_role IN ('owner', 'collaborator')),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('active', 'paused')),
+          owner_user_id TEXT,
+          openproject_project_id TEXT,
+          nextcloud_folder TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(owner_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS memberships (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          membership_role TEXT NOT NULL CHECK (membership_role IN ('owner', 'editor', 'viewer')),
+          created_at TEXT NOT NULL,
+          UNIQUE(user_id, project_id),
+          FOREIGN KEY(user_id) REFERENCES users(id),
+          FOREIGN KEY(project_id) REFERENCES projects(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS invites (
+          id TEXT PRIMARY KEY,
+          email TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          membership_role TEXT NOT NULL CHECK (membership_role IN ('editor', 'viewer')),
+          invited_by_user_id TEXT NOT NULL,
+          token TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'revoked', 'expired')),
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          accepted_at TEXT,
+          accepted_by_user_id TEXT,
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(invited_by_user_id) REFERENCES users(id),
+          FOREIGN KEY(accepted_by_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS notes (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          content_json TEXT NOT NULL,
+          content_text TEXT NOT NULL,
+          created_by_user_id TEXT NOT NULL,
+          updated_by_user_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          archived_at TEXT,
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(created_by_user_id) REFERENCES users(id),
+          FOREIGN KEY(updated_by_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_events (
+          id TEXT PRIMARY KEY,
+          actor_user_id TEXT NOT NULL,
+          action TEXT NOT NULL,
+          project_id TEXT,
+          target_type TEXT,
+          target_id TEXT,
+          details_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(actor_user_id) REFERENCES users(id),
+          FOREIGN KEY(project_id) REFERENCES projects(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS snapshots (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),
+          storage_ref TEXT NOT NULL,
+          created_by_user_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          note TEXT,
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(created_by_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS recovery_jobs (
+          id TEXT PRIMARY KEY,
+          requested_by_user_id TEXT NOT NULL,
+          project_id TEXT,
+          action TEXT NOT NULL CHECK (action IN ('restore_snapshot', 'revert_window')),
+          snapshot_id TEXT,
+          from_iso TEXT,
+          to_iso TEXT,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'done', 'failed')),
+          details_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(requested_by_user_id) REFERENCES users(id),
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(snapshot_id) REFERENCES snapshots(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+        CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id);
+        CREATE INDEX IF NOT EXISTS idx_memberships_project ON memberships(project_id);
+        CREATE INDEX IF NOT EXISTS idx_invites_email_status ON invites(email, status);
+        CREATE INDEX IF NOT EXISTS idx_notes_project_updated ON notes(project_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_events_project ON audit_events(project_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_snapshots_project_created ON snapshots(project_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_recovery_jobs_created ON recovery_jobs(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS note_revisions (
+          id TEXT PRIMARY KEY,
+          note_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          actor_user_id TEXT NOT NULL,
+          actor_email TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          plain_text TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          content_json TEXT NOT NULL,
+          FOREIGN KEY(note_id) REFERENCES notes(id),
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(actor_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS note_views (
+          user_id TEXT NOT NULL,
+          note_id TEXT NOT NULL,
+          last_viewed_revision_id TEXT,
+          viewed_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY(user_id, note_id),
+          FOREIGN KEY(user_id) REFERENCES users(id),
+          FOREIGN KEY(note_id) REFERENCES notes(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_note_revisions_note_created ON note_revisions(note_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_note_revisions_project_created ON note_revisions(project_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_note_views_user_note ON note_views(user_id, note_id);
+      `);
+    },
+  },
+  {
+    version: 2,
+    description: 'Notes revision metadata columns',
+    up(database) {
+      addColumnIfMissing(database, 'notes', 'latest_revision_id', 'TEXT');
+      addColumnIfMissing(database, 'notes', 'latest_revision_actor', 'TEXT');
+      addColumnIfMissing(database, 'notes', 'latest_revision_at', 'TEXT');
+      addColumnIfMissing(database, 'notes', 'content_hash', 'TEXT');
+      database.exec('CREATE INDEX IF NOT EXISTS idx_notes_latest_revision ON notes(latest_revision_id);');
+    },
+  },
+];
+
+const runMigrations = (database, migrations) => {
+  assertMonotonicMigrations(migrations);
+
+  database.exec('BEGIN IMMEDIATE;');
+  try {
+    let currentVersion = ensureSchemaVersionTable(database);
+    const updateSchemaVersionStmt = database.prepare(
+      'UPDATE schema_version SET version = ?, updated_at = ? WHERE id = 1',
+    );
+
+    for (const migration of migrations) {
+      if (migration.version <= currentVersion) {
+        continue;
+      }
+
+      migration.up(database);
+      updateSchemaVersionStmt.run(migration.version, nowIso());
+      currentVersion = migration.version;
+    }
+
+    database.exec('COMMIT;');
+    return currentVersion;
+  } catch (error) {
+    try {
+      database.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback errors and surface the original failure.
+    }
+    throw error;
+  }
+};
+
+const db = new DatabaseSync(HUB_DB_PATH);
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+const hubSchemaVersion = runMigrations(db, HUB_MIGRATIONS);
 
 const seedProjectRows = [
   {
@@ -424,6 +615,12 @@ const getUserByEmailStmt = db.prepare(`
   WHERE email = ?
 `);
 
+const getUserByIdStmt = db.prepare(`
+  SELECT id, email, name, hub_role
+  FROM users
+  WHERE id = ?
+`);
+
 const createUserStmt = db.prepare(`
   INSERT INTO users (id, keycloak_sub, email, name, hub_role, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -479,6 +676,12 @@ const activeInvitesByEmailCountStmt = db.prepare(`
   FROM invites
   WHERE email = ?
     AND status IN ('pending', 'accepted')
+`);
+
+const anyInvitesByEmailCountStmt = db.prepare(`
+  SELECT COUNT(*) AS count
+  FROM invites
+  WHERE email = ?
 `);
 
 const ownerMembershipMissingStmt = db.prepare(`
@@ -667,6 +870,82 @@ const projectMembershipByUserStmt = db.prepare(`
   SELECT membership_role
   FROM memberships
   WHERE user_id = ? AND project_id = ?
+`);
+
+const projectMembershipDetailByUserStmt = db.prepare(`
+  SELECT id, user_id, project_id, membership_role
+  FROM memberships
+  WHERE user_id = ? AND project_id = ?
+`);
+
+const updateProjectMembershipRoleStmt = db.prepare(`
+  UPDATE memberships
+  SET membership_role = ?
+  WHERE user_id = ? AND project_id = ?
+`);
+
+const deleteProjectMembershipByUserStmt = db.prepare(`
+  DELETE FROM memberships
+  WHERE user_id = ? AND project_id = ?
+`);
+
+const deleteProjectMembershipsStmt = db.prepare(`
+  DELETE FROM memberships
+  WHERE project_id = ?
+`);
+
+const deleteProjectInvitesStmt = db.prepare(`
+  DELETE FROM invites
+  WHERE project_id = ?
+`);
+
+const deleteInviteByIdStmt = db.prepare(`
+  DELETE FROM invites
+  WHERE id = ?
+`);
+
+const deleteProjectNoteViewsStmt = db.prepare(`
+  DELETE FROM note_views
+  WHERE note_id IN (
+    SELECT id FROM notes WHERE project_id = ?
+  )
+`);
+
+const deleteProjectNoteRevisionsStmt = db.prepare(`
+  DELETE FROM note_revisions
+  WHERE project_id = ?
+`);
+
+const deleteProjectNotesStmt = db.prepare(`
+  DELETE FROM notes
+  WHERE project_id = ?
+`);
+
+const deleteProjectRecoveryJobsBySnapshotStmt = db.prepare(`
+  DELETE FROM recovery_jobs
+  WHERE snapshot_id IN (
+    SELECT id FROM snapshots WHERE project_id = ?
+  )
+`);
+
+const deleteProjectRecoveryJobsStmt = db.prepare(`
+  DELETE FROM recovery_jobs
+  WHERE project_id = ?
+`);
+
+const deleteProjectSnapshotsStmt = db.prepare(`
+  DELETE FROM snapshots
+  WHERE project_id = ?
+`);
+
+const deleteProjectAuditEventsStmt = db.prepare(`
+  DELETE FROM audit_events
+  WHERE project_id = ?
+`);
+
+const deleteProjectStmt = db.prepare(`
+  DELETE FROM projects
+  WHERE id = ?
 `);
 
 const listNotesByProjectStmt = db.prepare(`
@@ -1316,6 +1595,955 @@ const nextcloudAuthHeader = () => {
   return `Basic ${Buffer.from(raw).toString('base64')}`;
 };
 
+const decodeXmlEntities = (value) =>
+  String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+
+const sanitizePathSegments = (value) => {
+  if (typeof value !== 'string') {
+    return [];
+  }
+
+  const segments = value
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') {
+      return null;
+    }
+  }
+
+  return segments;
+};
+
+const normalizeAbsoluteSafePath = (value) => {
+  const segments = sanitizePathSegments(typeof value === 'string' ? value : '');
+  if (!segments) {
+    return null;
+  }
+
+  return segments.length ? `/${segments.join('/')}` : '/';
+};
+
+const normalizeRelativeSafePath = (value) => {
+  if (value === undefined || value === null || value === '') {
+    return '';
+  }
+
+  const segments = sanitizePathSegments(String(value));
+  if (!segments) {
+    return null;
+  }
+
+  return segments.join('/');
+};
+
+const joinAbsolutePath = (absoluteBasePath, relativePath = '') => {
+  const base = normalizeAbsoluteSafePath(absoluteBasePath);
+  if (!base) {
+    return null;
+  }
+
+  const relative = normalizeRelativeSafePath(relativePath);
+  if (relative === null) {
+    return null;
+  }
+
+  if (!relative) {
+    return base;
+  }
+
+  const baseSegments = base === '/' ? [] : base.slice(1).split('/');
+  return `/${[...baseSegments, ...relative.split('/')].join('/')}`;
+};
+
+const relativePathFromBase = (absoluteBasePath, absolutePath) => {
+  const base = normalizeAbsoluteSafePath(absoluteBasePath);
+  const target = normalizeAbsoluteSafePath(absolutePath);
+  if (!base || !target) {
+    return null;
+  }
+
+  if (base === '/') {
+    return target.slice(1);
+  }
+
+  if (target === base) {
+    return '';
+  }
+
+  if (!target.startsWith(`${base}/`)) {
+    return null;
+  }
+
+  return target.slice(base.length + 1);
+};
+
+const fileNameFromRelativePath = (relativePath) => {
+  const normalized = normalizeRelativeSafePath(relativePath);
+  if (normalized === null) {
+    return '';
+  }
+
+  const parts = normalized.split('/').filter(Boolean);
+  return parts[parts.length - 1] || '';
+};
+
+const resolveHubProjectForUser = (user, projectId) => {
+  const project = projectExistsStmt.get(projectId);
+  if (!project) {
+    return { status: 404, error: 'Project not found.' };
+  }
+
+  if (user.hub_role !== 'owner' && !getMembershipRoleForProject(user.id, projectId)) {
+    return { status: 403, error: 'Forbidden: project membership required.' };
+  }
+
+  return { status: 200, project };
+};
+
+const nextcloudDavBaseUrl = () => `${NEXTCLOUD_BASE_URL.replace(/\/$/, '')}/remote.php/dav/files/${encodeURIComponent(NEXTCLOUD_USER)}`;
+
+const nextcloudDavRootPath = () => `/remote.php/dav/files/${encodeURIComponent(NEXTCLOUD_USER)}`;
+
+const toNextcloudDavUrl = (absolutePath) => {
+  const normalized = normalizeAbsoluteSafePath(absolutePath);
+  if (!normalized) {
+    return null;
+  }
+
+  const base = nextcloudDavBaseUrl();
+  const encodedPath = normalized
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+
+  return encodedPath ? `${base}/${encodedPath}` : `${base}/`;
+};
+
+const nextcloudDavRequest = async (absolutePath, { method = 'GET', headers = {}, body } = {}) => {
+  if (!NEXTCLOUD_BASE_URL || !NEXTCLOUD_USER || !NEXTCLOUD_APP_PASSWORD) {
+    throw new Error('Missing NEXTCLOUD_BASE_URL, NEXTCLOUD_USER, or NEXTCLOUD_APP_PASSWORD.');
+  }
+
+  const url = toNextcloudDavUrl(absolutePath);
+  if (!url) {
+    throw new Error('Invalid Nextcloud path.');
+  }
+
+  return fetch(url, {
+    method,
+    headers: {
+      Authorization: nextcloudAuthHeader(),
+      ...headers,
+    },
+    body,
+  });
+};
+
+const mapNextcloudRequestError = (error, fallback = 'Nextcloud request failed.') => {
+  if (error instanceof Error) {
+    if (error.message.includes('Missing NEXTCLOUD_BASE_URL')) {
+      return {
+        status: 503,
+        error: 'Missing NEXTCLOUD_BASE_URL, NEXTCLOUD_USER, or NEXTCLOUD_APP_PASSWORD.',
+      };
+    }
+
+    return { status: 502, error: error.message || fallback };
+  }
+
+  return { status: 502, error: fallback };
+};
+
+const extractXmlTagContent = (source, tagName) => {
+  const match = String(source || '').match(
+    new RegExp(
+      `<(?:[a-z0-9_-]+:)?${tagName}\\b[^>]*>([\\s\\S]*?)<\\/(?:[a-z0-9_-]+:)?${tagName}>`,
+      'i',
+    ),
+  );
+  return match ? match[1] : '';
+};
+
+const extractXmlTagText = (source, tagName) => decodeXmlEntities(extractXmlTagContent(source, tagName)).trim();
+
+const toDecodedAbsolutePathname = (pathname) => {
+  const segments = String(pathname || '')
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    });
+
+  const normalized = normalizeAbsoluteSafePath(`/${segments.join('/')}`);
+  return normalized || '/';
+};
+
+const parseNextcloudDavPathFromHref = (href) => {
+  const target = normalizeText(href);
+  if (!target) {
+    return null;
+  }
+
+  let pathname;
+  try {
+    pathname = new URL(target, `${NEXTCLOUD_BASE_URL.replace(/\/$/, '')}/`).pathname;
+  } catch {
+    return null;
+  }
+
+  const rootPath = nextcloudDavRootPath();
+  if (!pathname.startsWith(rootPath)) {
+    return null;
+  }
+
+  const suffix = pathname.slice(rootPath.length) || '/';
+  return toDecodedAbsolutePathname(suffix);
+};
+
+const parseNextcloudPropfindItems = (xmlPayload) => {
+  const responses = [];
+  const responseMatches = String(xmlPayload || '').matchAll(
+    /<(?:[a-z0-9_-]+:)?response\b[\s\S]*?<\/(?:[a-z0-9_-]+:)?response>/gi,
+  );
+
+  for (const match of responseMatches) {
+    const responseXml = match[0];
+    const href = extractXmlTagText(responseXml, 'href');
+    if (!href) {
+      continue;
+    }
+
+    const propstatMatches = responseXml.matchAll(
+      /<(?:[a-z0-9_-]+:)?propstat\b[\s\S]*?<\/(?:[a-z0-9_-]+:)?propstat>/gi,
+    );
+    let propBlock = '';
+    for (const propstatMatch of propstatMatches) {
+      const propstatXml = propstatMatch[0];
+      const statusLine = extractXmlTagText(propstatXml, 'status');
+      if (/ 200 /i.test(statusLine)) {
+        propBlock = extractXmlTagContent(propstatXml, 'prop');
+        break;
+      }
+    }
+
+    if (!propBlock) {
+      propBlock = extractXmlTagContent(responseXml, 'prop');
+    }
+
+    const isDir = /<(?:[a-z0-9_-]+:)?collection(?:\s|\/|>)/i.test(propBlock);
+    const sizeRaw = extractXmlTagText(propBlock, 'getcontentlength');
+    const modifiedRaw = extractXmlTagText(propBlock, 'getlastmodified');
+    const size = Number(sizeRaw);
+    const modifiedAt = Date.parse(modifiedRaw);
+
+    responses.push({
+      href,
+      path: parseNextcloudDavPathFromHref(href),
+      isDir,
+      size: Number.isFinite(size) ? size : null,
+      mtime: Number.isNaN(modifiedAt) ? null : new Date(modifiedAt).toISOString(),
+    });
+  }
+
+  return responses;
+};
+
+const openProjectApiRoot = () => `${OPENPROJECT_BASE_URL.replace(/\/$/, '')}/api/v3`;
+
+const openProjectAuthHeaders = ({ jsonBody = false } = {}) => ({
+  ...(jsonBody ? { 'Content-Type': 'application/json' } : {}),
+  Authorization: `Bearer ${OPENPROJECT_TOKEN}`,
+});
+
+const openProjectAbsoluteUrl = (href) => {
+  const target = normalizeText(href);
+  if (!target) {
+    return null;
+  }
+
+  if (/^https?:\/\//i.test(target)) {
+    return target;
+  }
+
+  const base = OPENPROJECT_BASE_URL.replace(/\/$/, '');
+  if (!base) {
+    return target;
+  }
+
+  return `${base}${target.startsWith('/') ? '' : '/'}${target}`;
+};
+
+const openProjectErrorMessage = (payload) => {
+  if (!payload || typeof payload !== 'object') {
+    return '';
+  }
+
+  const topLevel = normalizeText(payload.message) || normalizeText(payload.errorIdentifier);
+  if (topLevel) {
+    return topLevel;
+  }
+
+  const embeddedErrors = Array.isArray(payload?._embedded?.errors) ? payload._embedded.errors : [];
+  for (const entry of embeddedErrors) {
+    const message = normalizeText(entry?.message);
+    if (message) {
+      return message;
+    }
+  }
+
+  return '';
+};
+
+const openProjectRequest = async (path, { method = 'GET', query, body } = {}) => {
+  if (!OPENPROJECT_BASE_URL || !OPENPROJECT_TOKEN) {
+    throw new Error('Missing OPENPROJECT_BASE_URL or OPENPROJECT_TOKEN.');
+  }
+
+  const normalizedPath = normalizeText(path).replace(/^\/+/, '');
+  const url = /^https?:\/\//i.test(normalizedPath)
+    ? new URL(normalizedPath)
+    : new URL(`${openProjectApiRoot()}/${normalizedPath}`);
+  if (query && typeof query === 'object') {
+    for (const [key, value] of Object.entries(query)) {
+      if (value === undefined || value === null || value === '') {
+        continue;
+      }
+      url.searchParams.set(key, String(value));
+    }
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), OPENPROJECT_TIMEOUT_MS);
+
+  try {
+    return await fetch(url, {
+      method,
+      headers: openProjectAuthHeaders({ jsonBody: body !== undefined }),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+};
+
+const mapOpenProjectRequestError = (error, fallback = 'OpenProject request failed.') => {
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') {
+      return { status: 504, error: `OpenProject request timed out after ${String(OPENPROJECT_TIMEOUT_MS)}ms.` };
+    }
+
+    if (error.message.includes('Missing OPENPROJECT_BASE_URL') || error.message.includes('OPENPROJECT_TOKEN')) {
+      return { status: 503, error: 'Missing OPENPROJECT_BASE_URL or OPENPROJECT_TOKEN.' };
+    }
+
+    return { status: 502, error: error.message || fallback };
+  }
+
+  return { status: 502, error: fallback };
+};
+
+const compactOpenProjectDescription = (descriptionRaw) => {
+  const description = normalizeText(descriptionRaw);
+  if (!description) {
+    return null;
+  }
+
+  return description.slice(0, 1200);
+};
+
+const toOpenProjectWorkPackageRecord = (payload) => {
+  const id = payload?.id === undefined || payload?.id === null ? '' : String(payload.id);
+  const subject = normalizeText(payload?.subject) || '(untitled)';
+  const description = compactOpenProjectDescription(
+    normalizeText(payload?.description?.raw) || normalizeText(payload?.description),
+  );
+  const status =
+    normalizeText(payload?._embedded?.status?.name) ||
+    normalizeText(payload?._links?.status?.title) ||
+    normalizeText(payload?.status) ||
+    'unknown';
+  const assignee =
+    normalizeText(payload?._embedded?.assignee?.name) ||
+    normalizeText(payload?._links?.assignee?.title) ||
+    '';
+  const url =
+    openProjectAbsoluteUrl(payload?._links?.show?.href) ||
+    openProjectAbsoluteUrl(payload?._links?.self?.href) ||
+    openProjectAbsoluteUrl(id ? `/work_packages/${encodeURIComponent(id)}` : '');
+
+  const record = {
+    id,
+    subject,
+    status,
+    updatedAt: isIsoTimestamp(payload?.updatedAt) ? payload.updatedAt : null,
+    url: url || null,
+  };
+
+  if (description) {
+    record.description = description;
+  }
+
+  if (assignee) {
+    record.assignee = assignee;
+  }
+
+  return record;
+};
+
+const toOpenProjectCreatedWorkPackageRecord = (payload) => {
+  const normalized = toOpenProjectWorkPackageRecord(payload);
+  return {
+    id: normalized.id,
+    subject: normalized.subject,
+    status: normalized.status,
+    url: normalized.url,
+  };
+};
+
+const parseOpenProjectProjectIdFromHref = (href) => {
+  const target = normalizeText(href);
+  if (!target) {
+    return '';
+  }
+
+  const match = target.match(/\/projects\/([^/?#]+)/i);
+  if (!match) {
+    return '';
+  }
+
+  return decodeURIComponent(match[1] || '').trim();
+};
+
+const resolveHubProjectOpenProjectMapping = (user, projectId) => {
+  const projectAccess = resolveHubProjectForUser(user, projectId);
+  if (projectAccess.status !== 200) {
+    return projectAccess;
+  }
+
+  const { project } = projectAccess;
+  const openProjectProjectId = normalizeText(project.openproject_project_id);
+  if (!openProjectProjectId) {
+    return {
+      status: 409,
+      error: 'Project is not mapped to OpenProject (missing openproject_project_id).',
+    };
+  }
+
+  return { status: 200, openProjectProjectId };
+};
+
+const listProjectOpenProjectWorkPackages = async (user, projectId) => {
+  const mapping = resolveHubProjectOpenProjectMapping(user, projectId);
+  if (mapping.status !== 200) {
+    return mapping;
+  }
+
+  const filter = JSON.stringify([
+    {
+      project: {
+        operator: '=',
+        values: [mapping.openProjectProjectId],
+      },
+    },
+  ]);
+
+  try {
+    let response = await openProjectRequest('/work_packages', {
+      method: 'GET',
+      query: {
+        filters: filter,
+        pageSize: 100,
+      },
+    });
+
+    // Fallback for OpenProject variants that reject filters in favor of project-scoped collections.
+    if (!response.ok && response.status === 400) {
+      response = await openProjectRequest(`/projects/${encodeURIComponent(mapping.openProjectProjectId)}/work_packages`, {
+        method: 'GET',
+        query: { pageSize: 100 },
+      });
+    }
+
+    if (!response.ok) {
+      const upstreamPayload = await response.json().catch(() => ({}));
+      const detail = openProjectErrorMessage(upstreamPayload);
+      return {
+        status: 502,
+        error: detail
+          ? `OpenProject work package list failed (${response.status}): ${detail}`
+          : `OpenProject work package list failed (${response.status}).`,
+      };
+    }
+
+    const payload = await response.json().catch(() => ({}));
+    const elements = Array.isArray(payload?._embedded?.elements) ? payload._embedded.elements : [];
+    return {
+      status: 200,
+      workPackages: elements.map(toOpenProjectWorkPackageRecord),
+    };
+  } catch (error) {
+    return mapOpenProjectRequestError(error, 'Unable to list OpenProject work packages.');
+  }
+};
+
+const createProjectOpenProjectWorkPackage = async (user, projectId, payload) => {
+  const mapping = resolveHubProjectOpenProjectMapping(user, projectId);
+  if (mapping.status !== 200) {
+    return mapping;
+  }
+
+  const subject = normalizeText(payload?.subject);
+  const description = normalizeText(payload?.description);
+  if (!subject) {
+    return { status: 400, error: 'subject is required.' };
+  }
+
+  try {
+    const response = await openProjectRequest(
+      `/projects/${encodeURIComponent(mapping.openProjectProjectId)}/work_packages`,
+      {
+        method: 'POST',
+        body: {
+          subject,
+          ...(description ? { description: { raw: description.slice(0, 4000) } } : {}),
+        },
+      },
+    );
+
+    if (!response.ok) {
+      const upstreamPayload = await response.json().catch(() => ({}));
+      const detail = openProjectErrorMessage(upstreamPayload);
+      const status = response.status === 400 || response.status === 422 ? 400 : 502;
+
+      return {
+        status,
+        error: detail
+          ? `OpenProject work package create failed (${response.status}): ${detail}`
+          : `OpenProject work package create failed (${response.status}).`,
+      };
+    }
+
+    const createdPayload = await response.json().catch(() => ({}));
+    return {
+      status: 200,
+      workPackage: toOpenProjectCreatedWorkPackageRecord(createdPayload),
+    };
+  } catch (error) {
+    return mapOpenProjectRequestError(error, 'Unable to create OpenProject work package.');
+  }
+};
+
+const deleteProjectOpenProjectWorkPackage = async (user, projectId, workPackageIdRaw) => {
+  const mapping = resolveHubProjectOpenProjectMapping(user, projectId);
+  if (mapping.status !== 200) {
+    return mapping;
+  }
+
+  const workPackageId = normalizeText(workPackageIdRaw);
+  if (!workPackageId || !/^[0-9]+$/.test(workPackageId)) {
+    return { status: 400, error: 'workPackageId must be a numeric id.' };
+  }
+
+  try {
+    const getResponse = await openProjectRequest(`/work_packages/${encodeURIComponent(workPackageId)}`, {
+      method: 'GET',
+    });
+
+    if (!getResponse.ok) {
+      if (getResponse.status === 404) {
+        return { status: 404, error: 'Work package not found.' };
+      }
+
+      const upstreamPayload = await getResponse.json().catch(() => ({}));
+      const detail = openProjectErrorMessage(upstreamPayload);
+      return {
+        status: 502,
+        error: detail
+          ? `OpenProject work package fetch failed (${getResponse.status}): ${detail}`
+          : `OpenProject work package fetch failed (${getResponse.status}).`,
+      };
+    }
+
+    const existingPayload = await getResponse.json().catch(() => ({}));
+    const linkedProjectId =
+      normalizeText(existingPayload?._embedded?.project?.id ? String(existingPayload._embedded.project.id) : '') ||
+      parseOpenProjectProjectIdFromHref(existingPayload?._links?.project?.href);
+    if (linkedProjectId && linkedProjectId !== mapping.openProjectProjectId) {
+      return { status: 404, error: 'Work package not found for this project.' };
+    }
+
+    const deleteResponse = await openProjectRequest(`/work_packages/${encodeURIComponent(workPackageId)}`, {
+      method: 'DELETE',
+    });
+
+    if (![200, 202, 204].includes(deleteResponse.status)) {
+      if (deleteResponse.status === 404) {
+        return { status: 404, error: 'Work package not found.' };
+      }
+
+      const upstreamPayload = await deleteResponse.json().catch(() => ({}));
+      const detail = openProjectErrorMessage(upstreamPayload);
+      return {
+        status: 502,
+        error: detail
+          ? `OpenProject work package delete failed (${deleteResponse.status}): ${detail}`
+          : `OpenProject work package delete failed (${deleteResponse.status}).`,
+      };
+    }
+
+    return {
+      status: 200,
+      deleted: true,
+      id: workPackageId,
+    };
+  } catch (error) {
+    return mapOpenProjectRequestError(error, 'Unable to delete OpenProject work package.');
+  }
+};
+
+const resolveHubProjectNextcloudMapping = (user, projectId) => {
+  const projectAccess = resolveHubProjectForUser(user, projectId);
+  if (projectAccess.status !== 200) {
+    return projectAccess;
+  }
+
+  const { project } = projectAccess;
+  const nextcloudFolder = normalizeAbsoluteSafePath(project.nextcloud_folder || '');
+  if (!nextcloudFolder || nextcloudFolder === '/') {
+    return {
+      status: 409,
+      error: 'Project is not mapped to Nextcloud (missing nextcloud_folder).',
+    };
+  }
+
+  return { status: 200, nextcloudFolder };
+};
+
+const readHubProjectIntegrationsStatus = (user, projectId) => {
+  const projectAccess = resolveHubProjectForUser(user, projectId);
+  if (projectAccess.status !== 200) {
+    return projectAccess;
+  }
+
+  const { project } = projectAccess;
+  const openProjectId = normalizeText(project.openproject_project_id);
+  const nextcloudFolder = normalizeAbsoluteSafePath(project.nextcloud_folder || '');
+
+  return {
+    status: 200,
+    payload: {
+      openproject: {
+        id: openProjectId || null,
+        ok: Boolean(openProjectId),
+      },
+      nextcloud: {
+        folder: nextcloudFolder && nextcloudFolder !== '/' ? nextcloudFolder : null,
+        ok: Boolean(nextcloudFolder && nextcloudFolder !== '/'),
+      },
+    },
+  };
+};
+
+const nextcloudPropfindPayload =
+  '<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>';
+const nextcloudTestFilePrefix = 'TEST-nextcloud-';
+
+const listProjectNextcloudFiles = async (user, projectId, relativePathRaw) => {
+  const mapping = resolveHubProjectNextcloudMapping(user, projectId);
+  if (mapping.status !== 200) {
+    return mapping;
+  }
+
+  const requestedRelativePath = normalizeRelativeSafePath(relativePathRaw || '');
+  if (requestedRelativePath === null) {
+    return { status: 400, error: 'Invalid path: path cannot include traversal segments.' };
+  }
+
+  const requestedAbsolutePath = joinAbsolutePath(mapping.nextcloudFolder, requestedRelativePath);
+  if (!requestedAbsolutePath) {
+    return { status: 400, error: 'Invalid path: unable to resolve folder path.' };
+  }
+
+  try {
+    const response = await nextcloudDavRequest(requestedAbsolutePath, {
+      method: 'PROPFIND',
+      headers: {
+        Depth: '1',
+        'Content-Type': 'application/xml; charset=utf-8',
+      },
+      body: nextcloudPropfindPayload,
+    });
+
+    if (response.status === 404) {
+      return { status: 404, error: 'Requested Nextcloud folder not found.' };
+    }
+
+    if (![200, 207].includes(response.status)) {
+      return {
+        status: 502,
+        error: `Nextcloud file list failed (${response.status}).`,
+      };
+    }
+
+    const payload = await response.text();
+    const entries = parseNextcloudPropfindItems(payload);
+    const files = [];
+
+    for (const entry of entries) {
+      if (!entry.path || entry.path === requestedAbsolutePath) {
+        continue;
+      }
+
+      const relativePath = relativePathFromBase(mapping.nextcloudFolder, entry.path);
+      if (relativePath === null || !relativePath) {
+        continue;
+      }
+
+      const name = fileNameFromRelativePath(relativePath);
+      if (!name) {
+        continue;
+      }
+
+      const item = {
+        name,
+        path: relativePath,
+        isDir: entry.isDir,
+      };
+
+      if (!entry.isDir && Number.isFinite(entry.size)) {
+        item.size = entry.size;
+      }
+
+      if (entry.mtime) {
+        item.mtime = entry.mtime;
+      }
+
+      files.push(item);
+    }
+
+    files.sort((left, right) => left.name.localeCompare(right.name));
+    return { status: 200, files };
+  } catch (error) {
+    return mapNextcloudRequestError(error, 'Unable to list Nextcloud files.');
+  }
+};
+
+const sanitizeUploadFilename = (filenameRaw) => {
+  const filename = normalizeText(String(filenameRaw || '').split(/[/\\]/).pop() || '');
+  if (!filename || filename === '.' || filename === '..') {
+    return '';
+  }
+
+  if (filename.includes('\0')) {
+    return '';
+  }
+
+  return filename;
+};
+
+const resolveUploadRelativePath = (pathRaw, filename) => {
+  const raw = typeof pathRaw === 'string' ? pathRaw.trim() : '';
+  if (!raw) {
+    return filename;
+  }
+
+  const normalized = normalizeRelativeSafePath(raw);
+  if (normalized === null) {
+    return null;
+  }
+
+  if (!normalized) {
+    return filename;
+  }
+
+  if (raw.endsWith('/')) {
+    return `${normalized}/${filename}`;
+  }
+
+  return normalized;
+};
+
+const uploadProjectNextcloudFile = async (user, projectId, request) => {
+  const mapping = resolveHubProjectNextcloudMapping(user, projectId);
+  if (mapping.status !== 200) {
+    return mapping;
+  }
+
+  let form;
+  try {
+    form = await parseMultipartForm(request);
+  } catch (error) {
+    return {
+      status: 400,
+      error: error instanceof Error ? error.message : 'Invalid multipart payload.',
+    };
+  }
+
+  if (!form.file) {
+    return { status: 400, error: 'Multipart payload must include a file field named "file".' };
+  }
+
+  const filename = sanitizeUploadFilename(form.file.filename);
+  if (!filename) {
+    return { status: 400, error: 'Uploaded file requires a valid filename.' };
+  }
+
+  const relativePath = resolveUploadRelativePath(form.fields.path, filename);
+  if (!relativePath) {
+    return { status: 400, error: 'Invalid upload path.' };
+  }
+
+  const absoluteTargetPath = joinAbsolutePath(mapping.nextcloudFolder, relativePath);
+  if (!absoluteTargetPath) {
+    return { status: 400, error: 'Invalid upload target path.' };
+  }
+
+  try {
+    const uploadResponse = await nextcloudDavRequest(absoluteTargetPath, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': form.file.contentType || 'application/octet-stream',
+      },
+      body: form.file.data,
+    });
+
+    if (![200, 201, 204].includes(uploadResponse.status)) {
+      if (uploadResponse.status === 409) {
+        return { status: 409, error: 'Destination path does not exist in Nextcloud.' };
+      }
+
+      return {
+        status: 502,
+        error: `Nextcloud upload failed (${uploadResponse.status}).`,
+      };
+    }
+
+    return {
+      status: 200,
+      uploaded: {
+        ok: true,
+        path: relativePath,
+        size: form.file.data.length,
+      },
+    };
+  } catch (error) {
+    const mapped = mapNextcloudRequestError(error, 'Unable to upload file to Nextcloud.');
+    return { status: mapped.status, error: mapped.error };
+  }
+};
+
+const downloadProjectNextcloudFile = async (user, projectId, relativePathRaw) => {
+  const mapping = resolveHubProjectNextcloudMapping(user, projectId);
+  if (mapping.status !== 200) {
+    return mapping;
+  }
+
+  const relativePath = normalizeRelativeSafePath(relativePathRaw);
+  if (relativePath === null || !relativePath) {
+    return { status: 400, error: 'path query parameter is required and must be a safe relative path.' };
+  }
+
+  const absolutePath = joinAbsolutePath(mapping.nextcloudFolder, relativePath);
+  if (!absolutePath) {
+    return { status: 400, error: 'Invalid download path.' };
+  }
+
+  try {
+    const upstream = await nextcloudDavRequest(absolutePath, { method: 'GET' });
+    if (upstream.status === 404) {
+      return { status: 404, error: 'Requested Nextcloud file not found.' };
+    }
+
+    if (!upstream.ok) {
+      return {
+        status: 502,
+        error: `Nextcloud download failed (${upstream.status}).`,
+      };
+    }
+
+    if (!upstream.body) {
+      return { status: 502, error: 'Nextcloud returned an empty download stream.' };
+    }
+
+    return { status: 200, relativePath, upstream };
+  } catch (error) {
+    const mapped = mapNextcloudRequestError(error, 'Unable to download file from Nextcloud.');
+    return { status: mapped.status, error: mapped.error };
+  }
+};
+
+const deleteProjectNextcloudFile = async (user, projectId, relativePathRaw, allowNonTestOverride = false) => {
+  const mapping = resolveHubProjectNextcloudMapping(user, projectId);
+  if (mapping.status !== 200) {
+    return mapping;
+  }
+
+  const relativePath = normalizeRelativeSafePath(relativePathRaw);
+  if (relativePath === null || !relativePath) {
+    return { status: 400, error: 'path query parameter is required and must be a safe relative path.' };
+  }
+
+  const fileBaseName = fileNameFromRelativePath(relativePath);
+  if (!fileBaseName) {
+    return { status: 400, error: 'Invalid file path.' };
+  }
+
+  const isTestFile = fileBaseName.startsWith(nextcloudTestFilePrefix);
+  if (!isTestFile) {
+    if (!(allowNonTestOverride && user.hub_role === 'owner')) {
+      return {
+        status: 403,
+        error: 'Forbidden: only TEST-nextcloud-* files can be deleted without owner override.',
+      };
+    }
+  }
+
+  const absolutePath = joinAbsolutePath(mapping.nextcloudFolder, relativePath);
+  if (!absolutePath) {
+    return { status: 400, error: 'Invalid delete path.' };
+  }
+
+  try {
+    const deleteResponse = await nextcloudDavRequest(absolutePath, { method: 'DELETE' });
+    if (deleteResponse.status === 404) {
+      return { status: 404, error: 'Requested Nextcloud file not found.' };
+    }
+
+    if (![200, 204].includes(deleteResponse.status)) {
+      return {
+        status: 502,
+        error: `Nextcloud delete failed (${deleteResponse.status}).`,
+      };
+    }
+
+    return {
+      status: 200,
+      deleted: {
+        ok: true,
+        path: relativePath,
+      },
+    };
+  } catch (error) {
+    const mapped = mapNextcloudRequestError(error, 'Unable to delete file from Nextcloud.');
+    return { status: mapped.status, error: mapped.error };
+  }
+};
+
 const mkcol = async (folderPath) => {
   const path = folderPath.split('/').filter(Boolean).map(encodeURIComponent).join('/');
   const url = `${NEXTCLOUD_BASE_URL.replace(/\/$/, '')}/remote.php/dav/files/${encodeURIComponent(NEXTCLOUD_USER)}/${path}`;
@@ -1350,16 +2578,12 @@ const provisionOpenProjectProject = async (projectId, name) => {
     throw new Error('Missing OpenProject credentials for provisioning.');
   }
 
-  const response = await fetch(`${OPENPROJECT_BASE_URL.replace(/\/$/, '')}/api/v3/projects`, {
+  const response = await openProjectRequest('/projects', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${OPENPROJECT_TOKEN}`,
-    },
-    body: JSON.stringify({
+    body: {
       name,
       identifier: projectId,
-    }),
+    },
   });
 
   if (!response.ok) {
@@ -1478,6 +2702,258 @@ const createInvite = (ownerUser, payload) => {
   });
 
   return { status: 200, invite };
+};
+
+const assignProjectMember = (ownerUser, projectId, payload) => {
+  const email = normalizeEmail(payload?.email);
+  const membershipRole = payload?.membershipRole === 'viewer' ? 'viewer' : 'editor';
+
+  if (!projectExistsStmt.get(projectId)) {
+    return { status: 404, error: 'Project not found.' };
+  }
+
+  if (!validateEmail(email)) {
+    return { status: 400, error: 'Valid email is required to assign a project member.' };
+  }
+
+  const existingUser = getUserByEmailStmt.get(email);
+  const inviteCount = anyInvitesByEmailCountStmt.get(email)?.count || 0;
+  if (!existingUser && !inviteCount) {
+    return {
+      status: 400,
+      error: 'Cannot add member: email is not recognized. Create an invite first or use an existing user.',
+    };
+  }
+
+  if (!existingUser) {
+    return {
+      status: 400,
+      error: 'Cannot add member: invite exists but user account has not signed in yet.',
+    };
+  }
+
+  const existingMembership = projectMembershipDetailByUserStmt.get(existingUser.id, projectId);
+  if (existingMembership) {
+    updateProjectMembershipRoleStmt.run(membershipRole, existingUser.id, projectId);
+  } else {
+    createMembership(existingUser.id, projectId, membershipRole);
+  }
+
+  recordAuditEvent(ownerUser.id, 'membership.assign', {
+    projectId,
+    targetType: 'membership',
+    targetId: existingUser.id,
+    email,
+    membershipRole,
+  });
+
+  return {
+    status: 200,
+    member: {
+      userId: existingUser.id,
+      email: existingUser.email,
+      name: existingUser.name,
+      membershipRole,
+      projectId,
+    },
+  };
+};
+
+const removeProjectMember = (ownerUser, projectId, userId) => {
+  if (!projectExistsStmt.get(projectId)) {
+    return { status: 404, error: 'Project not found.' };
+  }
+
+  const membership = projectMembershipDetailByUserStmt.get(userId, projectId);
+  if (!membership) {
+    return { status: 404, error: 'Membership not found for this project.' };
+  }
+
+  if (membership.membership_role === 'owner') {
+    return { status: 400, error: 'Owner membership cannot be removed by this route.' };
+  }
+
+  deleteProjectMembershipByUserStmt.run(userId, projectId);
+  const member = getUserByIdStmt.get(userId);
+  recordAuditEvent(ownerUser.id, 'membership.remove', {
+    projectId,
+    targetType: 'membership',
+    targetId: userId,
+    email: member?.email || null,
+  });
+
+  return {
+    status: 200,
+    member: {
+      userId,
+      email: member?.email || null,
+      projectId,
+      removed: true,
+    },
+  };
+};
+
+const deleteProjectLocalData = (ownerUser, projectId) => {
+  const project = projectExistsStmt.get(projectId);
+  if (!project) {
+    return { status: 404, error: 'Project not found.' };
+  }
+
+  try {
+    db.exec('BEGIN');
+    deleteProjectRecoveryJobsBySnapshotStmt.run(projectId);
+    deleteProjectRecoveryJobsStmt.run(projectId);
+    deleteProjectNoteViewsStmt.run(projectId);
+    deleteProjectNoteRevisionsStmt.run(projectId);
+    deleteProjectNotesStmt.run(projectId);
+    deleteProjectSnapshotsStmt.run(projectId);
+    deleteProjectInvitesStmt.run(projectId);
+    deleteProjectMembershipsStmt.run(projectId);
+    deleteProjectAuditEventsStmt.run(projectId);
+    const deleted = deleteProjectStmt.run(projectId);
+    db.exec('COMMIT');
+
+    if (!deleted?.changes) {
+      return { status: 404, error: 'Project not found.' };
+    }
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // No-op rollback fallback.
+    }
+    return {
+      status: 500,
+      error: error instanceof Error ? error.message : 'Failed to delete project data.',
+    };
+  }
+
+  // TODO: external OpenProject/Nextcloud resources are intentionally not deleted here.
+  recordAuditEvent(ownerUser.id, 'project.delete', {
+    targetType: 'project',
+    targetId: projectId,
+    deletedLocalMappingsOnly: true,
+  });
+
+  return { status: 200, deleted: true };
+};
+
+const deleteInviteById = (ownerUser, inviteId) => {
+  const deleted = deleteInviteByIdStmt.run(inviteId);
+  if (!deleted?.changes) {
+    return { status: 404, error: 'Invite not found.' };
+  }
+
+  recordAuditEvent(ownerUser.id, 'invite.delete', {
+    targetType: 'invite',
+    targetId: inviteId,
+  });
+  return { status: 200, deleted: true };
+};
+
+const checkOpenProjectIntegrationHealth = async () => {
+  if (!OPENPROJECT_BASE_URL || !OPENPROJECT_TOKEN) {
+    return {
+      status: 503,
+      payload: {
+        status: 'error',
+        ok: false,
+        message: 'Missing OPENPROJECT_BASE_URL or OPENPROJECT_TOKEN.',
+      },
+    };
+  }
+
+  try {
+    const response = await openProjectRequest('');
+
+    if (!response.ok) {
+      const upstreamPayload = await response.json().catch(() => ({}));
+      const detail = openProjectErrorMessage(upstreamPayload);
+      return {
+        status: 502,
+        payload: {
+          status: 'error',
+          ok: false,
+          message: detail
+            ? `OpenProject health check failed (${response.status}): ${detail}`
+            : `OpenProject health check failed (${response.status}).`,
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      payload: {
+        status: 'ok',
+        ok: true,
+        message: 'OpenProject integration reachable.',
+      },
+    };
+  } catch (error) {
+    const mapped = mapOpenProjectRequestError(error, 'Unable to reach OpenProject integration endpoint.');
+    return {
+      status: mapped.status,
+      payload: {
+        status: 'error',
+        ok: false,
+        message: mapped.error,
+      },
+    };
+  }
+};
+
+const checkNextcloudIntegrationHealth = async () => {
+  if (!NEXTCLOUD_BASE_URL || !NEXTCLOUD_USER || !NEXTCLOUD_APP_PASSWORD) {
+    return {
+      status: 503,
+      payload: {
+        status: 'error',
+        ok: false,
+        message: 'Missing NEXTCLOUD_BASE_URL, NEXTCLOUD_USER, or NEXTCLOUD_APP_PASSWORD.',
+      },
+    };
+  }
+
+  try {
+    const response = await nextcloudDavRequest('/', {
+      method: 'PROPFIND',
+      headers: {
+        Depth: '0',
+        'Content-Type': 'application/xml; charset=utf-8',
+      },
+      body: nextcloudPropfindPayload,
+    });
+
+    if (![200, 207].includes(response.status)) {
+      return {
+        status: 502,
+        payload: {
+          status: 'error',
+          ok: false,
+          message: `Nextcloud health check failed (${response.status}).`,
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      payload: {
+        status: 'ok',
+        ok: true,
+        message: 'Nextcloud integration reachable.',
+      },
+    };
+  } catch (error) {
+    const mapped = mapNextcloudRequestError(error, 'Unable to reach Nextcloud integration endpoint.');
+    return {
+      status: mapped.status,
+      payload: {
+        status: 'error',
+        ok: false,
+        message: mapped.error,
+      },
+    };
+  }
 };
 
 const listProjectNotes = (user, projectId, searchQuery) => {
@@ -1930,6 +3406,13 @@ const server = createServer(async (request, response) => {
   }
 
   const projectNotesCollectionMatch = requestUrl.pathname.match(/^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/notes$/);
+  const projectItemMatch = requestUrl.pathname.match(/^\/api\/hub\/projects\/([a-z0-9-]{3,40})$/);
+  const projectMembersCollectionMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/members$/,
+  );
+  const projectMemberItemMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/members\/(usr_[a-z0-9-]+)$/,
+  );
   const projectNotesItemMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/notes\/(note_[a-z0-9-]+)$/,
   );
@@ -1945,8 +3428,27 @@ const server = createServer(async (request, response) => {
   const projectNoteNotifyMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/notes\/(note_[a-z0-9-]+)\/notify$/,
   );
+  const projectOpenProjectWorkPackagesMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/openproject\/work-packages$/,
+  );
+  const projectOpenProjectWorkPackageItemMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/openproject\/work-packages\/([0-9]+)$/,
+  );
+  const projectNextcloudFilesMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/nextcloud\/files$/,
+  );
+  const projectNextcloudUploadMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/nextcloud\/upload$/,
+  );
+  const projectNextcloudDownloadMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/nextcloud\/download$/,
+  );
+  const projectIntegrationsStatusMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/integrations\/status$/,
+  );
   const edgeAuthorizeMatch = requestUrl.pathname.match(/^\/api\/hub\/edge\/authorize\/([a-z0-9-]+)$/);
   const edgeOpenMatch = requestUrl.pathname.match(/^\/api\/hub\/edge\/open\/([a-z0-9-]+)$/);
+  const inviteItemMatch = requestUrl.pathname.match(/^\/api\/hub\/invites\/(inv_[a-z0-9-]+)$/);
 
   if (request.method === 'GET' && edgeAuthorizeMatch) {
     const serviceId = normalizeServiceId(edgeAuthorizeMatch[1]);
@@ -2070,6 +3572,30 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (request.method === 'GET' && requestUrl.pathname === '/api/hub/integrations/openproject/health') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = await checkOpenProjectIntegrationHealth();
+    send(response, json(result.status, result.payload));
+    return;
+  }
+
+  if (request.method === 'GET' && requestUrl.pathname === '/api/hub/integrations/nextcloud/health') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = await checkNextcloudIntegrationHealth();
+    send(response, json(result.status, result.payload));
+    return;
+  }
+
   if (request.method === 'GET' && requestUrl.pathname === '/api/hub/me') {
     const identity = await getOrCreateUser(request);
     if (identity.status !== 200) {
@@ -2128,6 +3654,227 @@ const server = createServer(async (request, response) => {
 
     const result = await createProject(identity.user, payload);
     send(response, json(result.status, result.status === 200 ? { project: result.project } : { error: result.error }));
+    return;
+  }
+
+  if (projectItemMatch && request.method === 'DELETE') {
+    const projectId = normalizeProjectId(projectItemMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    try {
+      requireOwner(identity.user);
+    } catch (error) {
+      send(response, json(403, { error: error instanceof Error ? error.message : 'Forbidden.' }));
+      return;
+    }
+
+    const result = deleteProjectLocalData(identity.user, projectId);
+    send(response, json(result.status, result.status === 200 ? { ok: true, deleted: true } : { error: result.error }));
+    return;
+  }
+
+  if (projectMembersCollectionMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectMembersCollectionMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    try {
+      requireOwner(identity.user);
+    } catch (error) {
+      send(response, json(403, { error: error instanceof Error ? error.message : 'Forbidden.' }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = assignProjectMember(identity.user, projectId, payload);
+    send(response, json(result.status, result.status === 200 ? { member: result.member } : { error: result.error }));
+    return;
+  }
+
+  if (projectMemberItemMatch && request.method === 'DELETE') {
+    const projectId = normalizeProjectId(projectMemberItemMatch[1]);
+    const userId = normalizeText(projectMemberItemMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    try {
+      requireOwner(identity.user);
+    } catch (error) {
+      send(response, json(403, { error: error instanceof Error ? error.message : 'Forbidden.' }));
+      return;
+    }
+
+    const result = removeProjectMember(identity.user, projectId, userId);
+    send(response, json(result.status, result.status === 200 ? { member: result.member } : { error: result.error }));
+    return;
+  }
+
+  if (projectIntegrationsStatusMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectIntegrationsStatusMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = readHubProjectIntegrationsStatus(identity.user, projectId);
+    send(response, json(result.status, result.status === 200 ? result.payload : { error: result.error }));
+    return;
+  }
+
+  if (projectOpenProjectWorkPackagesMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectOpenProjectWorkPackagesMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = await listProjectOpenProjectWorkPackages(identity.user, projectId);
+    send(response, json(result.status, result.status === 200 ? result.workPackages : { error: result.error }));
+    return;
+  }
+
+  if (projectOpenProjectWorkPackagesMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectOpenProjectWorkPackagesMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = await createProjectOpenProjectWorkPackage(identity.user, projectId, payload);
+    send(response, json(result.status, result.status === 200 ? result.workPackage : { error: result.error }));
+    return;
+  }
+
+  if (projectOpenProjectWorkPackageItemMatch && request.method === 'DELETE') {
+    const projectId = normalizeProjectId(projectOpenProjectWorkPackageItemMatch[1]);
+    const workPackageId = normalizeText(projectOpenProjectWorkPackageItemMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = await deleteProjectOpenProjectWorkPackage(identity.user, projectId, workPackageId);
+    send(
+      response,
+      json(result.status, result.status === 200 ? { deleted: true, id: result.id } : { error: result.error }),
+    );
+    return;
+  }
+
+  if (projectNextcloudFilesMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectNextcloudFilesMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = await listProjectNextcloudFiles(identity.user, projectId, requestUrl.searchParams.get('path') || '');
+    send(response, json(result.status, result.status === 200 ? result.files : { error: result.error }));
+    return;
+  }
+
+  if (projectNextcloudFilesMatch && request.method === 'DELETE') {
+    const projectId = normalizeProjectId(projectNextcloudFilesMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const allowNonTestOverride = requestUrl.searchParams.get('allowNonTest') === '1';
+    const result = await deleteProjectNextcloudFile(
+      identity.user,
+      projectId,
+      requestUrl.searchParams.get('path'),
+      allowNonTestOverride,
+    );
+    send(response, json(result.status, result.status === 200 ? result.deleted : { error: result.error }));
+    return;
+  }
+
+  if (projectNextcloudUploadMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectNextcloudUploadMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const contentType = normalizeText(request.headers['content-type']);
+    if (!contentType.toLowerCase().startsWith('multipart/form-data')) {
+      send(response, json(400, { error: 'Content-Type must be multipart/form-data.' }));
+      return;
+    }
+
+    const result = await uploadProjectNextcloudFile(identity.user, projectId, request);
+    send(response, json(result.status, result.status === 200 ? result.uploaded : { error: result.error }));
+    return;
+  }
+
+  if (projectNextcloudDownloadMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectNextcloudDownloadMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = await downloadProjectNextcloudFile(identity.user, projectId, requestUrl.searchParams.get('path'));
+    if (result.status !== 200) {
+      send(response, json(result.status, { error: result.error }));
+      return;
+    }
+
+    const contentType = result.upstream.headers.get('content-type') || 'application/octet-stream';
+    const contentLength = result.upstream.headers.get('content-length');
+    const contentDisposition =
+      result.upstream.headers.get('content-disposition') ||
+      `attachment; filename="${fileNameFromRelativePath(result.relativePath) || 'download.bin'}"`;
+    const streamHeaders = {
+      'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+      'Cache-Control': 'no-store',
+      'Content-Type': contentType,
+      'Content-Disposition': contentDisposition,
+    };
+
+    if (contentLength) {
+      streamHeaders['Content-Length'] = contentLength;
+    }
+
+    response.writeHead(200, streamHeaders);
+    Readable.fromWeb(result.upstream.body).on('error', () => {
+      response.destroy();
+    }).pipe(response);
     return;
   }
 
@@ -2542,7 +4289,40 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (inviteItemMatch && request.method === 'DELETE') {
+    const inviteId = normalizeText(inviteItemMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    try {
+      requireOwner(identity.user);
+    } catch (error) {
+      send(response, json(403, { error: error instanceof Error ? error.message : 'Forbidden.' }));
+      return;
+    }
+
+    const result = deleteInviteById(identity.user, inviteId);
+    send(response, json(result.status, result.status === 200 ? { ok: true, deleted: true } : { error: result.error }));
+    return;
+  }
+
   if (request.method === 'POST' && requestUrl.pathname === '/api/postmark/send') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    try {
+      requireOwner(identity.user);
+    } catch (error) {
+      send(response, json(403, { error: error instanceof Error ? error.message : 'Forbidden.' }));
+      return;
+    }
+
     if (!configured()) {
       send(
         response,
@@ -2565,9 +4345,15 @@ const server = createServer(async (request, response) => {
     const to = typeof payload.to === 'string' ? payload.to.trim() : '';
     const subject = typeof payload.subject === 'string' ? payload.subject.trim() : '';
     const textBody = typeof payload.textBody === 'string' ? payload.textBody.trim() : '';
+    const replyTo = typeof payload.replyTo === 'string' ? payload.replyTo.trim() : '';
 
     if (!validateEmail(to)) {
       send(response, json(400, { error: 'Invalid recipient email.' }));
+      return;
+    }
+
+    if (replyTo && !validateEmail(replyTo)) {
+      send(response, json(400, { error: 'Invalid replyTo email.' }));
       return;
     }
 
@@ -2589,6 +4375,7 @@ const server = createServer(async (request, response) => {
           To: to,
           Subject: subject,
           TextBody: textBody,
+          ...(replyTo ? { ReplyTo: replyTo } : {}),
         }),
       });
 
@@ -2624,5 +4411,5 @@ const server = createServer(async (request, response) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   // eslint-disable-next-line no-console
-  console.log(`Hub/Postmark API sidecar listening on ${PORT}`);
+  console.log(`Hub/Postmark API sidecar listening on ${PORT} (schema v${hubSchemaVersion})`);
 });

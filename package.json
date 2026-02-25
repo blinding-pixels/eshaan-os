@@ -18,6 +18,10 @@
     "validate": "npm run typecheck && npm run lint && npm run build && npm run check:a11y && npm run check:authz && npm run check:tokens && npm run check:no-inline-styles && npm run check:css-drift && npm run check:layout-primitives && npm run check:headings",
     "check:authz": "node scripts/check-authz.mjs",
     "check:hub-policy-live": "node scripts/check-hub-policy-live.mjs",
+    "check:openproject-live": "node scripts/check-openproject-live.mjs",
+    "check:nextcloud-live": "node scripts/check-nextcloud-live.mjs",
+    "cleanup:nextcloud-tests": "node scripts/cleanup-nextcloud-test-files.mjs",
+    "cleanup:openproject-tests": "node scripts/cleanup-openproject-test-work-packages.mjs",
     "keycloak:close-club": "node scripts/keycloak-close-club.mjs",
     "keycloak:verify-closed": "node scripts/keycloak-verify-closed.mjs",
     "clean": "node scripts/clean.mjs",
@@ -27,6 +31,7 @@
     "deploy:collab": "bash scripts/deploy-collab.sh",
     "check:collab-preflight": "node scripts/check-collab-preflight.mjs",
     "check:collab-live": "node scripts/check-collab-ws-live.mjs",
+    "check:cleanup-live": "node scripts/cleanup-live-test-entities.mjs",
     "deploy": "npm run deploy:root && npm run deploy:hub-api && npm run deploy:collab"
   },
   "dependencies": {
