@@ -20,6 +20,9 @@
     "validate": "npm run typecheck && npm run lint && npm run build && npm run check:a11y && npm run check:authz && npm run check:tokens && npm run check:no-inline-styles && npm run check:css-drift && npm run check:layout-primitives && npm run check:headings",
     "check:authz": "node scripts/check-authz.mjs",
     "check:authz-runtime": "node scripts/check-authz-runtime.mjs",
+    "check:hub-core-gate": "node scripts/check-hub-core-gate.mjs",
+    "check:hub-core-gate:live": "bash scripts/check-hub-live.sh",
+    "check:hub-live": "bash scripts/check-hub-live.sh",
     "check:hub-policy-live": "node scripts/check-hub-policy-live.mjs",
     "check:openproject-live": "node scripts/check-openproject-live.mjs",
     "check:nextcloud-live": "node scripts/check-nextcloud-live.mjs",
@@ -36,6 +39,9 @@
     "check:collab-live": "node scripts/check-collab-ws-live.mjs",
     "check:cleanup-live": "node scripts/cleanup-live-test-entities.mjs",
     "deploy": "npm run deploy:root && npm run deploy:hub-api && npm run deploy:collab"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "@lexical/link": "^0.40.0",

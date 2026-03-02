@@ -8,6 +8,7 @@ npm-debug.log*
 # Env files and local secrets
 .env
 .env.*
+.env.hub.live.local
 
 # Keys and certificates
 *.pem

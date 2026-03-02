@@ -8,6 +8,8 @@ const baseUrl = (process.env.HUB_BASE_URL || 'https://eshaansood.org').replace(/
 const expectedWsUrl = (process.env.HUB_COLLAB_WS_URL_EXPECTED || 'wss://collab.eshaansood.org').replace(/\/$/, '');
 const sidecarSecret = process.env.HUB_COLLAB_TOKEN_SECRET_SIDECAR || '';
 const socketSecret = process.env.HUB_COLLAB_TOKEN_SECRET_SOCKET || '';
+const requestTimeoutMsRaw = Number(process.env.HUB_REQUEST_TIMEOUT_MS || '15000');
+const requestTimeoutMs = Number.isFinite(requestTimeoutMsRaw) && requestTimeoutMsRaw > 0 ? Math.floor(requestTimeoutMsRaw) : 15000;
 
 const fail = (message) => {
   console.error(message);
@@ -34,7 +36,8 @@ const readEnvValueFromFile = async (filename, key) => {
         continue;
       }
       const name = trimmed.slice(0, separatorIndex).trim();
-      const value = trimmed.slice(separatorIndex + 1).trim();
+      const rawValue = trimmed.slice(separatorIndex + 1).trim();
+      const value = rawValue.replace(/^['"]|['"]$/g, '');
       if (name === key) {
         return value;
       }
@@ -47,9 +50,25 @@ const readEnvValueFromFile = async (filename, key) => {
 };
 
 const request = async (target) => {
-  const response = await fetch(target);
-  const payload = await response.json().catch(() => ({}));
-  return { status: response.status, payload };
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    controller.abort();
+  }, requestTimeoutMs);
+
+  try {
+    const response = await fetch(target, { signal: controller.signal });
+    const payload = await response.json().catch(() => ({}));
+    return { status: response.status, payload };
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'AbortError';
+    return {
+      status: -1,
+      payload: {},
+      networkError: timedOut ? `request timed out after ${String(requestTimeoutMs)}ms` : error instanceof Error ? error.message : 'unknown network error',
+    };
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
 };
 
 if ((sidecarSecret && !socketSecret) || (!sidecarSecret && socketSecret)) {
@@ -67,7 +86,7 @@ if (!sidecarSecret || !socketSecret) {
 }
 
 const health = await request(`${baseUrl}/api/hub/health`);
-assert(health.status === 200, `Hub health check failed (${health.status}).`);
+assert(health.status === 200, `Hub health check failed (${health.status})${health.networkError ? `: ${health.networkError}` : '.'}`);
 
 const mintedWsUrl = String(health.payload?.collaborationWebsocketUrl || '').replace(/\/$/, '');
 assert(mintedWsUrl === expectedWsUrl, `Hub WS URL mismatch: expected=${expectedWsUrl} actual=${mintedWsUrl || 'missing'}`);

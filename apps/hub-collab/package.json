@@ -6,6 +6,9 @@
   "scripts": {
     "start": "node /app/collab-server.mjs"
   },
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "dependencies": {
     "lib0": "^0.2.102",
     "ws": "^8.18.3",

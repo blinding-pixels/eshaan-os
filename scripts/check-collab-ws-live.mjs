@@ -13,7 +13,8 @@ const nonMemberToken = process.env.HUB_NON_MEMBER_ACCESS_TOKEN || '';
 const expiredToken = process.env.HUB_COLLAB_EXPIRED_TOKEN || '';
 const seededNoteId = (process.env.HUB_COLLAB_NOTE_ID || '').trim();
 const projectId = (process.env.HUB_COLLAB_PROJECT_ID || 'backend-pilot').trim();
-const timeoutMs = Number(process.env.HUB_COLLAB_TIMEOUT_MS || '15000');
+const timeoutMsRaw = Number(process.env.HUB_COLLAB_TIMEOUT_MS || process.env.HUB_REQUEST_TIMEOUT_MS || '15000');
+const timeoutMs = Number.isFinite(timeoutMsRaw) && timeoutMsRaw > 0 ? Math.floor(timeoutMsRaw) : 15000;
 
 const fail = (message) => {
   console.error(message);
@@ -44,17 +45,34 @@ const withTimeout = async (promise, label, ms = timeoutMs) => {
 };
 
 const request = async (path, { method = 'GET', token = '', body } = {}) => {
-  const response = await fetch(`${hubBaseUrl}${path}`, {
-    method,
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
 
-  const payload = await response.json().catch(() => ({}));
-  return { status: response.status, payload };
+  try {
+    const response = await fetch(`${hubBaseUrl}${path}`, {
+      method,
+      signal: controller.signal,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    return { status: response.status, payload };
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'AbortError';
+    return {
+      status: -1,
+      payload: {},
+      networkError: timedOut ? `request timed out after ${String(timeoutMs)}ms` : error instanceof Error ? error.message : 'unknown network error',
+    };
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
 };
 
 const roomUrl = (room, params = {}) => {

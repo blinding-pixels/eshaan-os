@@ -4,12 +4,17 @@ import { createServer as createHttpServer } from 'node:http';
 import { generateKeyPairSync, createSign } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { createServer as createNetServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const hubApiEntry = resolve(__dirname, '../apps/hub-api/hub-api.mjs');
 
 const reservePort = async () => {
   const server = createNetServer();
@@ -148,7 +153,7 @@ const jwksServer = createHttpServer((request, response) => {
 jwksServer.listen(jwksPort, '127.0.0.1');
 await once(jwksServer, 'listening');
 
-const hubChild = spawn('node', ['/Users/eshaansood/eshaan-os/apps/hub-api/hub-api.mjs'], {
+const hubChild = spawn('node', [hubApiEntry], {
   env: {
     ...process.env,
     PORT: String(hubPort),
@@ -186,6 +191,17 @@ const collaboratorToken = mintToken({
   audience,
 });
 
+const nonMemberToken = mintToken({
+  privateKey,
+  issuer,
+  email: 'outsider@example.com',
+  subject: 'outsider-sub',
+  name: 'Outsider Example',
+  givenName: 'Outsider',
+  familyName: 'Example',
+  audience,
+});
+
 const baseUrl = `http://127.0.0.1:${hubPort}`;
 
 try {
@@ -193,6 +209,9 @@ try {
 
   const ownerMe = await requestJson(baseUrl, '/api/hub/me', { token: ownerToken });
   expectStatus('owner /me', ownerMe, 200);
+
+  const nonMemberMe = await requestJson(baseUrl, '/api/hub/me', { token: nonMemberToken });
+  expectStatus('non-member /me', nonMemberMe, 403);
 
   const invite = await requestJson(baseUrl, '/api/hub/projects/backend-pilot/invites', {
     method: 'POST',
@@ -271,7 +290,8 @@ try {
     method: 'POST',
     token: ownerToken,
     body: {
-      title: 'Phase3 project event',
+      title: 'Phase3 project, event',
+      description: 'Line one\nLine two, detail;',
       startsAt: '2026-03-10T14:00:00.000Z',
       endsAt: '2026-03-10T15:00:00.000Z',
       location: 'Online',
@@ -282,16 +302,16 @@ try {
   const projectEventId = projectEvent.payload?.event?.id;
   expect('project event id created', typeof projectEventId === 'string' && projectEventId.startsWith('evt_'));
 
-  const projectCalendar = await requestJson(
+  const projectCalendarInitial = await requestJson(
     baseUrl,
     '/api/hub/projects/backend-pilot/calendar?start=2026-03-01T00:00:00.000Z&end=2026-03-31T23:59:59.000Z',
     { token: collaboratorToken },
   );
-  expectStatus('project calendar list', projectCalendar, 200);
+  expectStatus('project calendar list (initial)', projectCalendarInitial, 200);
   expect(
-    'collaborator sees project event',
-    Array.isArray(projectCalendar.payload?.events) &&
-      projectCalendar.payload.events.some((event) => event.id === projectEventId),
+    'collaborator sees project event occurrence',
+    Array.isArray(projectCalendarInitial.payload?.occurrences) &&
+      projectCalendarInitial.payload.occurrences.some((occurrence) => occurrence.eventId === projectEventId),
   );
 
   const updateProjectEvent = await requestJson(
@@ -301,11 +321,67 @@ try {
       method: 'PATCH',
       token: ownerToken,
       body: {
-        title: 'Phase3 project event updated',
+        title: 'Phase3 project, event; updated',
       },
     },
   );
   expectStatus('project calendar update', updateProjectEvent, 200);
+
+  const projectOneOffIngest = await requestJson(baseUrl, '/api/hub/projects/backend-pilot/calendar/ingest', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      sourceText: 'Sprint check-in on 2026-03-11 at 10:00',
+      parsed: {
+        fields: {
+          title: 'Ingested project check-in',
+          description: 'From NLP ingest',
+          date: '2026-03-11',
+          time: '10:00',
+          duration_minutes: 45,
+          location: 'Room A',
+          attendees: ['alice@example.com', 'ALICE@example.com'],
+          alerts: [{ offset_minutes: 30 }],
+        },
+      },
+    },
+  });
+  expectStatus('project calendar ingest one-off', projectOneOffIngest, 200);
+  expect(
+    'project ingest one-off created occurrence',
+    Array.isArray(projectOneOffIngest.payload?.created) &&
+      projectOneOffIngest.payload.created.length === 1 &&
+      typeof projectOneOffIngest.payload.created[0]?.eventId === 'string',
+  );
+
+  const projectSeriesIngest = await requestJson(baseUrl, '/api/hub/projects/backend-pilot/calendar/ingest', {
+    method: 'POST',
+    token: ownerToken,
+    body: {
+      sourceText: 'Every Monday and Wednesday at 08:30 starting 2026-03-02 until 2026-04-30',
+      parsed: {
+        fields: {
+          title: 'Weekly platform sync',
+          description: 'Recurring via NLP',
+          date: '2026-03-02',
+          time: '08:30',
+          location: 'HQ',
+          attendees: ['owner@example.com', 'collab@example.com'],
+          alerts: [{ offset_minutes: 15 }],
+          recurrence: {
+            frequency: 'weekly',
+            interval: 1,
+            days: ['monday', 'wednesday'],
+            end_date: '2026-04-30',
+            exceptions: ['2026-03-16'],
+          },
+        },
+      },
+    },
+  });
+  expectStatus('project calendar ingest recurring', projectSeriesIngest, 200);
+  const ingestedSeriesId = projectSeriesIngest.payload?.series?.id;
+  expect('project ingest recurring created series', typeof ingestedSeriesId === 'string' && ingestedSeriesId.startsWith('ser_'));
 
   const personalEvent = await requestJson(baseUrl, '/api/hub/calendar', {
     method: 'POST',
@@ -318,14 +394,52 @@ try {
   });
   expectStatus('personal calendar create', personalEvent, 200);
 
+  const personalIngest = await requestJson(baseUrl, '/api/hub/calendar/ingest', {
+    method: 'POST',
+    token: collaboratorToken,
+    body: {
+      sourceText: 'Focus block on 2026-03-13 at 11:00',
+      parsed: {
+        fields: {
+          title: 'Ingested personal focus block',
+          date: '2026-03-13',
+          time: '11:00',
+          duration_minutes: 30,
+        },
+      },
+    },
+  });
+  expectStatus('personal calendar ingest one-off', personalIngest, 200);
+
+  const projectCalendar = await requestJson(
+    baseUrl,
+    '/api/hub/projects/backend-pilot/calendar?start=2026-03-01T00:00:00.000Z&end=2026-04-30T23:59:59.000Z',
+    { token: collaboratorToken },
+  );
+  expectStatus('project calendar list', projectCalendar, 200);
+  const projectOccurrences = Array.isArray(projectCalendar.payload?.occurrences) ? projectCalendar.payload.occurrences : [];
+  expect('project calendar returns occurrences', projectOccurrences.length >= 3);
+  expect('collaborator sees updated project one-off occurrence', projectOccurrences.some((occ) => occ.eventId === projectEventId));
+  expect('project calendar includes recurring series occurrences', projectOccurrences.some((occ) => occ.seriesId === ingestedSeriesId));
+
   const personalCalendar = await requestJson(baseUrl, '/api/hub/calendar', {
     token: collaboratorToken,
   });
-  expectStatus('personal calendar list', personalCalendar, 200);
+  expectStatus('personal calendar list default range', personalCalendar, 200);
+
+  const personalCalendarRanged = await requestJson(
+    baseUrl,
+    '/api/hub/calendar?start=2026-03-01T00:00:00.000Z&end=2026-03-31T23:59:59.000Z',
+    {
+      token: collaboratorToken,
+    },
+  );
+  expectStatus('personal calendar list ranged', personalCalendarRanged, 200);
   expect(
-    'personal calendar contains event',
-    Array.isArray(personalCalendar.payload?.events) &&
-      personalCalendar.payload.events.some((event) => event.title === 'Phase3 personal event'),
+    'personal calendar contains manual and ingested occurrences',
+    Array.isArray(personalCalendarRanged.payload?.occurrences) &&
+      personalCalendarRanged.payload.occurrences.some((event) => event.title === 'Phase3 personal event') &&
+      personalCalendarRanged.payload.occurrences.some((event) => event.title === 'Ingested personal focus block'),
   );
 
   const projectIcs = await requestText(baseUrl, '/api/hub/projects/backend-pilot/calendar.ics', {
@@ -333,14 +447,22 @@ try {
   });
   expectStatus('project calendar ICS export', projectIcs, 200);
   expect('project ICS has VCALENDAR', projectIcs.payload.includes('BEGIN:VCALENDAR'));
-  expect('project ICS has updated event title', projectIcs.payload.includes('Phase3 project event updated'));
+  expect('project ICS has escaped summary text', projectIcs.payload.includes('SUMMARY:Phase3 project\\, event\\; updated'));
+  expect('project ICS has escaped newline/comma/semicolon', projectIcs.payload.includes('DESCRIPTION:Line one\\nLine two\\, detail\\;'));
+  expect('project ICS has recurrence rule', projectIcs.payload.includes('RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE'));
+  expect('project ICS has EXDATE for skip exception', projectIcs.payload.includes('EXDATE:'));
+  expect('project ICS uses CRLF line endings', projectIcs.payload.includes('\r\n'));
+  expect('project ICS has no bare LF line endings', !projectIcs.payload.replace(/\r\n/g, '').includes('\n'));
 
   const personalIcs = await requestText(baseUrl, '/api/hub/calendar.ics', {
     token: collaboratorToken,
   });
   expectStatus('personal calendar ICS export', personalIcs, 200);
   expect('personal ICS has VCALENDAR', personalIcs.payload.includes('BEGIN:VCALENDAR'));
-  expect('personal ICS has personal event title', personalIcs.payload.includes('Phase3 personal event'));
+  expect(
+    'personal ICS has personal and ingested titles',
+    personalIcs.payload.includes('Phase3 personal event') && personalIcs.payload.includes('Ingested personal focus block'),
+  );
 
   const noteCreate = await requestJson(baseUrl, '/api/hub/projects/backend-pilot/notes', {
     method: 'POST',
@@ -368,7 +490,9 @@ try {
   const timelineRows = Array.isArray(timeline.payload?.timeline) ? timeline.payload.timeline : [];
   expect('timeline has task entries', timelineRows.some((entry) => entry.entityType === 'task'));
   expect('timeline has event entries', timelineRows.some((entry) => entry.entityType === 'event'));
+  expect('timeline has series entries', timelineRows.some((entry) => entry.entityType === 'series'));
   expect('timeline has note entries', timelineRows.some((entry) => entry.entityType === 'note'));
+  expect('timeline is newest-first', timelineRows.every((entry, index, rows) => index === 0 || entry.createdAt <= rows[index - 1].createdAt));
 
   const notifications = await requestJson(baseUrl, '/api/hub/notifications?unread=1', {
     token: collaboratorToken,
@@ -390,19 +514,27 @@ try {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   const activityCount = Number(
     db
-      .prepare("SELECT COUNT(*) AS count FROM activity_log WHERE type IN ('task.created','task.completed','task.timer.started','task.timer.stopped','event.created','event.updated','note.created')")
+      .prepare("SELECT COUNT(*) AS count FROM activity_log WHERE type IN ('task.created','task.completed','task.timer.started','task.timer.stopped','event.created','event.updated','series.created','note.created')")
       .get()?.count || 0,
   );
   const notificationCount = Number(
     db
-      .prepare("SELECT COUNT(*) AS count FROM notifications WHERE type IN ('task.assigned','task.completed','calendar.event.created','calendar.event.updated','note.updated')")
+      .prepare("SELECT COUNT(*) AS count FROM notifications WHERE type IN ('task.assigned','task.completed','calendar.event.created','calendar.event.updated','calendar.series.created','note.updated')")
       .get()?.count || 0,
+  );
+  const calendarEventCreatedCount = Number(
+    db.prepare("SELECT COUNT(*) AS count FROM notifications WHERE type = 'calendar.event.created'").get()?.count || 0,
+  );
+  const calendarSeriesCreatedCount = Number(
+    db.prepare("SELECT COUNT(*) AS count FROM notifications WHERE type = 'calendar.series.created'").get()?.count || 0,
   );
 
   expect('activity entries written for task mutations', activityCount >= 4);
-  expect('task assignment/completion notifications exist', notificationCount >= 2);
+  expect('task/calendar/note notifications exist', notificationCount >= 4);
+  expect('calendar event created notifications exist', calendarEventCreatedCount >= 1);
+  expect('calendar series created notifications exist', calendarSeriesCreatedCount >= 1);
 
-  console.log('PASS: local task provider harness checks completed.');
+  console.log('PASS: local hub task/calendar/timeline/notification harness checks completed.');
   console.log(`activity_count=${activityCount} notification_count=${notificationCount}`);
 } finally {
   hubChild.kill('SIGTERM');

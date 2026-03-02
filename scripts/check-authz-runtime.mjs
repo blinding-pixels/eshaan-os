@@ -6,6 +6,8 @@ const memberToken = process.env.HUB_ACCESS_TOKEN || '';
 const nonMemberToken = process.env.HUB_NON_MEMBER_ACCESS_TOKEN || '';
 const memberProjectId = (process.env.HUB_PROJECT_ID || '').trim();
 let otherProjectId = (process.env.HUB_OTHER_PROJECT_ID || '').trim();
+const requestTimeoutMsRaw = Number(process.env.HUB_REQUEST_TIMEOUT_MS || '15000');
+const requestTimeoutMs = Number.isFinite(requestTimeoutMsRaw) && requestTimeoutMsRaw > 0 ? Math.floor(requestTimeoutMsRaw) : 15000;
 
 const requiredEnv = [
   ['HUB_OWNER_ACCESS_TOKEN', ownerToken],
@@ -31,9 +33,15 @@ const fail = (check, detail) => addRow('FAIL', check, detail);
 const skip = (check, detail) => addRow('SKIPPED', check, detail);
 
 const requestJson = async (path, { method = 'GET', token = '', body } = {}) => {
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    controller.abort();
+  }, requestTimeoutMs);
+
   try {
     const response = await fetch(`${hubBaseUrl}${path}`, {
       method,
+      signal: controller.signal,
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -44,11 +52,14 @@ const requestJson = async (path, { method = 'GET', token = '', body } = {}) => {
     const payload = await response.json().catch(() => null);
     return { status: response.status, payload };
   } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'AbortError';
     return {
       status: -1,
       payload: null,
-      networkError: error instanceof Error ? error.message : 'unknown network error',
+      networkError: timedOut ? `request timed out after ${String(requestTimeoutMs)}ms` : error instanceof Error ? error.message : 'unknown network error',
     };
+  } finally {
+    clearTimeout(timeoutHandle);
   }
 };
 

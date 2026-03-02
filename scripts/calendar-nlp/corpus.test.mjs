@@ -3,10 +3,7 @@ import test from 'node:test';
 import { existsSync } from 'node:fs';
 import { flattenCorpusExamples, loadCorpus, runCorpusExample } from './corpus-harness.mjs';
 
-const DEFAULT_CORPUS_PATHS = [
-  '/Users/eshaansood/eshaan-os/working files/data set 1.json',
-  '/Users/eshaansood/eshaan-os/working files/data set 2.json',
-];
+const DEFAULT_CORPUS_PATHS = [];
 
 const envPaths = (process.env.CALENDAR_NLP_CORPUS_PATHS || '')
   .split(',')
@@ -17,7 +14,10 @@ const corpusPaths = envPaths.length > 0 ? envPaths : DEFAULT_CORPUS_PATHS;
 const availableCorpusPaths = corpusPaths.filter((entry) => existsSync(entry));
 
 test('calendar nlp corpus snapshots', async (t) => {
-  assert.ok(availableCorpusPaths.length > 0, 'No corpus files found. Set CALENDAR_NLP_CORPUS_PATHS to valid JSON files.');
+  if (availableCorpusPaths.length === 0) {
+    t.skip('No corpus files found. Set CALENDAR_NLP_CORPUS_PATHS to valid JSON files.');
+    return;
+  }
   const maxFailuresToPrint = Number(process.env.CALENDAR_NLP_MAX_FAILURES || 20);
 
   for (const corpusPath of availableCorpusPaths) {

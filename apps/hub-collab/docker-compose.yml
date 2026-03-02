@@ -1,12 +1,12 @@
 services:
   hub-collab:
     build:
-      context: /home/eshaan/deployments/eshaan-os-hub-collab
+      context: .
       dockerfile: Dockerfile
     container_name: eshaan-os-hub-collab
     restart: unless-stopped
     env_file:
-      - /home/eshaan/deployments/eshaan-os-hub-collab/.env
+      - ./.env
     networks:
       - coolify
     mem_limit: 512m

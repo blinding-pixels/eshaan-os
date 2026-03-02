@@ -5,6 +5,8 @@ const ownerToken = process.env.HUB_OWNER_ACCESS_TOKEN || '';
 const collaboratorToken = process.env.HUB_COLLAB_ACCESS_TOKEN || '';
 const expectedOwnerEmail = (process.env.HUB_OWNER_EMAIL_EXPECTED || '').trim().toLowerCase();
 const expectEdgeGate = process.env.HUB_EXPECT_EDGE_GATE === 'true';
+const requestTimeoutMsRaw = Number(process.env.HUB_REQUEST_TIMEOUT_MS || '15000');
+const requestTimeoutMs = Number.isFinite(requestTimeoutMsRaw) && requestTimeoutMsRaw > 0 ? Math.floor(requestTimeoutMsRaw) : 15000;
 
 const fail = (message) => {
   console.error(message);
@@ -18,17 +20,54 @@ const assert = (condition, message) => {
 };
 
 const request = async (path, { method = 'GET', token = '', body } = {}) => {
-  const response = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    controller.abort();
+  }, requestTimeoutMs);
 
-  const payload = await response.json().catch(() => ({}));
-  return { status: response.status, payload };
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      signal: controller.signal,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    return { status: response.status, payload };
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'AbortError';
+    return {
+      status: -1,
+      payload: {},
+      networkError: timedOut ? `request timed out after ${String(requestTimeoutMs)}ms` : error instanceof Error ? error.message : 'unknown network error',
+    };
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+};
+
+const requestExternal = async (target) => {
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    controller.abort();
+  }, requestTimeoutMs);
+
+  try {
+    const response = await fetch(target, { method: 'GET', redirect: 'manual', signal: controller.signal });
+    return { status: response.status };
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'AbortError';
+    return {
+      status: -1,
+      networkError: timedOut ? `request timed out after ${String(requestTimeoutMs)}ms` : error instanceof Error ? error.message : 'unknown network error',
+    };
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
 };
 
 if (!ownerToken) {
@@ -89,10 +128,10 @@ if (collaboratorToken) {
 if (expectEdgeGate) {
   const edgeTargets = ['https://cloud.eshaansood.org', 'https://projects.eshaansood.org'];
   for (const target of edgeTargets) {
-    const response = await fetch(target, { method: 'GET', redirect: 'manual' });
+    const response = await requestExternal(target);
     assert(
       [401, 403].includes(response.status),
-      `Edge gate expected 401/403 for ${target}, got ${response.status}`,
+      `Edge gate expected 401/403 for ${target}, got ${response.status}${response.networkError ? ` (${response.networkError})` : ''}`,
     );
   }
 }
