@@ -154,9 +154,9 @@ if (!otherProjectId) {
     },
   });
 
-  if (createProbe.status === 200) {
+  if (createProbe.status === 200 || createProbe.status === 201) {
     otherProjectId = probeId;
-    pass('Auto-create HUB_OTHER_PROJECT_ID', `created=${probeId}`);
+    pass('Auto-create HUB_OTHER_PROJECT_ID', `created=${probeId} status=${createProbe.status}`);
   } else {
     skip(
       'Member denied from HUB_OTHER_PROJECT_ID integrations/status',
