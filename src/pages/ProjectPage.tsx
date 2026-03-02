@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useParams } from 'react-router-dom';
+import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { DataTable } from '../components/layout/DataTable';
 import { Panel } from '../components/layout/Panel';
 import { LiveRegion } from '../components/ui/LiveRegion';
@@ -17,6 +17,7 @@ import { emptyLexicalState, lexicalStateToPlainText, normalizeLexicalState } fro
 import { useLiveRegion } from '../hooks/useLiveRegion';
 import { env } from '../lib/env';
 import { projectTabs } from '../lib/policy';
+import { serviceRegistry } from '../lib/serviceRegistry';
 import {
   acknowledgeProjectNoteRevision,
   createProjectNote as createProjectNoteRequest,
@@ -55,6 +56,7 @@ const hashNoteContent = async (
 
 export const ProjectPage = () => {
   const { projectId = '' } = useParams();
+  const [searchParams] = useSearchParams();
   const { events } = useActivity();
   const { canProject, accessToken, sessionSummary } = useAuthz();
   const { projects, loading, error } = useProjects();
@@ -84,8 +86,11 @@ export const ProjectPage = () => {
 
   const reconnectTimerRef = useRef<number | null>(null);
   const lastSavedFingerprintRef = useRef('');
+  const deepLinkedNoteRef = useRef('');
 
   const activeTab = visibleTabs.some((tab) => tab.id === requestedTab) ? requestedTab : visibleTabs[0]?.id;
+  const requestedNoteId = (searchParams.get('noteId') || '').trim();
+  const n8nService = serviceRegistry.find((service) => service.id === 'n8n');
 
   const membershipRole = sessionSummary.projectMemberships.find(
     (membership) => membership.projectId === project?.id,
@@ -149,6 +154,19 @@ export const ProjectPage = () => {
 
     setNotes(result.data);
 
+    if (requestedNoteId && project) {
+      const deepLinkKey = `${project.id}:${requestedNoteId}`;
+      if (deepLinkedNoteRef.current !== deepLinkKey) {
+        deepLinkedNoteRef.current = deepLinkKey;
+        const deepLinkedNote = result.data.find((note) => note.id === requestedNoteId);
+        if (deepLinkedNote) {
+          applyNoteSelection(deepLinkedNote);
+          return;
+        }
+        setNoteStatus(`Requested note ${requestedNoteId} was not found in this project.`);
+      }
+    }
+
     if (!selectedNoteId && result.data[0]) {
       applyNoteSelection(result.data[0]);
       return;
@@ -164,7 +182,11 @@ export const ProjectPage = () => {
         setNotePlainText('');
       }
     }
-  }, [accessToken, applyNoteSelection, project, selectedNoteId]);
+  }, [accessToken, applyNoteSelection, project, requestedNoteId, selectedNoteId]);
+
+  useEffect(() => {
+    deepLinkedNoteRef.current = '';
+  }, [project?.id, requestedNoteId]);
 
   useEffect(() => {
     if (!project || !accessToken || activeTab !== 'notes') {
@@ -662,6 +684,7 @@ export const ProjectPage = () => {
                   <div className="space-y-2">
                     <CollaborativeLexicalEditor
                       key={selectedNote.id}
+                      projectId={project.id}
                       noteId={selectedNote.id}
                       initialLexicalState={selectedNote.lexicalState}
                       collaborationSession={collaborationSession}
@@ -700,9 +723,27 @@ export const ProjectPage = () => {
       {activeTab === 'files' ? (
         <Panel title="Project Files" description="File operations stay in-hub; external UI access remains owner-only.">
           <div className="rounded-panel border border-border-muted bg-surface p-3">
-            <p className="text-sm text-muted">
-              File inventory for this project will render from hub-backed storage records.
-            </p>
+            <p className="text-sm text-muted">Nextcloud mapping is loaded from project metadata in hub-api.</p>
+            <dl className="mt-3 grid gap-2 text-sm">
+              <div>
+                <dt className="font-semibold text-primary">Mapped Nextcloud folder</dt>
+                <dd className="text-muted">{project.nextcloudFolder || 'No folder mapping found for this project.'}</dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-primary">Mapped OpenProject id</dt>
+                <dd className="text-muted">{project.openProjectProjectId || 'No OpenProject mapping found.'}</dd>
+              </div>
+            </dl>
+            {project.nextcloudFolder ? (
+              <a
+                href={`${(env.nextcloudBaseUrl || 'https://cloud.eshaansood.org').replace(/\/$/, '')}/apps/files/?dir=${encodeURIComponent(project.nextcloudFolder)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 inline-flex rounded-panel border border-border-muted px-3 py-2 text-sm font-semibold text-primary"
+              >
+                Open Project Folder
+              </a>
+            ) : null}
           </div>
         </Panel>
       ) : null}
@@ -710,7 +751,21 @@ export const ProjectPage = () => {
       {activeTab === 'automations' ? (
         <Panel title="Automations" description="Automation assignments for this project are managed centrally.">
           <div className="rounded-panel border border-border-muted bg-surface p-3">
-            <p className="text-sm text-muted">No project automation metadata has been loaded yet.</p>
+            <p className="text-sm text-muted">
+              {env.n8nWakeWebhook
+                ? 'n8n webhook integration is configured for this environment.'
+                : 'n8n webhook integration is not configured in this environment.'}
+            </p>
+            {n8nService?.appUrl ? (
+              <a
+                href={n8nService.appUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 inline-flex rounded-panel border border-border-muted px-3 py-2 text-sm font-semibold text-primary"
+              >
+                Open n8n Workspace
+              </a>
+            ) : null}
           </div>
         </Panel>
       ) : null}

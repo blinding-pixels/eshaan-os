@@ -53,6 +53,13 @@ const listBefore = await requestJson(listFilesPath);
 assert(listBefore.status === 200, `Nextcloud list files failed (${listBefore.status}).`);
 assert(Array.isArray(listBefore.payload), 'Nextcloud list files payload must be an array.');
 
+const invalidTraversal = await requestJson(`${listFilesPath}?path=${encodeURIComponent('../')}`);
+assert(invalidTraversal.status === 400, `Nextcloud traversal path should return 400, got ${invalidTraversal.status}.`);
+assert(
+  invalidTraversal.payload?.error === 'invalid_path',
+  `Nextcloud traversal path should return error=invalid_path, got ${JSON.stringify(invalidTraversal.payload)}.`,
+);
+
 const timestamp = Date.now();
 const testFilename = `TEST-nextcloud-${timestamp}.txt`;
 const testContent = `nextcloud live test ${new Date(timestamp).toISOString()}\n`;

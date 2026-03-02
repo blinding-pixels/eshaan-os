@@ -32,6 +32,8 @@ interface AuthzContextValue {
 const emptySessionSummary: SessionSummary = {
   userId: anonymousUser.id,
   name: anonymousUser.displayName,
+  firstName: '',
+  lastName: '',
   email: anonymousUser.email,
   role: 'Viewer',
   projectMemberships: [],

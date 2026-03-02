@@ -18,7 +18,6 @@ id_ed25519
 id_ed25519.pub
 
 # Sensitive working artifacts
-working\ files/*
-!working\ files/change-log.md
+working files/
 *.zip
 *.tar.gz

@@ -29,6 +29,7 @@ export interface NoteCollaborationSession {
 }
 
 interface CollaborativeLexicalEditorProps {
+  projectId: string;
   noteId: string;
   initialLexicalState: Record<string, unknown>;
   collaborationSession: NoteCollaborationSession | null;
@@ -77,6 +78,7 @@ const noteAwareNames = (provider: WebsocketProvider): string[] => {
 };
 
 export const CollaborativeLexicalEditor = ({
+  projectId,
   noteId,
   initialLexicalState,
   collaborationSession,
@@ -118,6 +120,7 @@ export const CollaborativeLexicalEditor = ({
         connect: true,
         params: {
           access_token: collaborationSession.token,
+          project_id: projectId,
           room_id: collaborationSession.roomId,
           note_id: noteId,
         },
@@ -126,7 +129,7 @@ export const CollaborativeLexicalEditor = ({
       providerRef.current = provider;
       return provider as unknown as Provider;
     };
-  }, [collaborationSession, noteId]);
+  }, [collaborationSession, noteId, projectId]);
 
   useEffect(() => {
     if (!collaborationSession) {

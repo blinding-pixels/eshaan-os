@@ -1,4 +1,13 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  constants,
+  createHash,
+  createHmac,
+  createPublicKey,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+  verify as verifySignature,
+} from 'node:crypto';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
@@ -8,6 +17,15 @@ const POSTMARK_SERVER_TOKEN = process.env.POSTMARK_SERVER_TOKEN || '';
 const POSTMARK_FROM_EMAIL = process.env.POSTMARK_FROM_EMAIL || '';
 const ALLOWED_ORIGIN = process.env.POSTMARK_ALLOWED_ORIGIN || 'https://eshaansood.org';
 const KEYCLOAK_ISSUER = process.env.KEYCLOAK_ISSUER || 'https://auth.eshaansood.org/realms/eshaan-os';
+const KEYCLOAK_ISSUER_NORMALIZED = KEYCLOAK_ISSUER.replace(/\/+$/, '');
+const KEYCLOAK_AUDIENCES = (process.env.KEYCLOAK_AUDIENCE || 'account,eshaan-os-hub')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
+const KEYCLOAK_JWKS_URL = `${KEYCLOAK_ISSUER_NORMALIZED}/protocol/openid-connect/certs`;
+const KEYCLOAK_JWKS_CACHE_MAX_AGE_MS = Number.isFinite(Number(process.env.KEYCLOAK_JWKS_CACHE_MAX_AGE_MS))
+  ? Math.max(60_000, Number(process.env.KEYCLOAK_JWKS_CACHE_MAX_AGE_MS))
+  : 600_000;
 
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
 const HUB_OWNER_EMAIL = (process.env.HUB_OWNER_EMAIL || '').trim().toLowerCase();
@@ -31,6 +49,10 @@ const OPENPROJECT_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENPROJECT_TI
 const NEXTCLOUD_BASE_URL = (process.env.NEXTCLOUD_BASE_URL || '').trim();
 const NEXTCLOUD_USER = (process.env.NEXTCLOUD_USER || '').trim();
 const NEXTCLOUD_APP_PASSWORD = (process.env.NEXTCLOUD_APP_PASSWORD || '').trim();
+const TASKS_PROVIDER = (process.env.TASKS_PROVIDER || 'sqlite').trim().toLowerCase();
+const CALENDAR_PROVIDER = (process.env.CALENDAR_PROVIDER || 'sqlite').trim().toLowerCase();
+const FILES_PROVIDER = (process.env.FILES_PROVIDER || 'nextcloud').trim().toLowerCase();
+const HUB_DEFAULT_TIMEZONE = (process.env.HUB_DEFAULT_TIMEZONE || 'UTC').trim();
 
 const nowIso = () => new Date().toISOString();
 const normalizeEmail = (value) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
@@ -53,6 +75,13 @@ const defaultCollabWsUrl = () => {
 };
 
 const RESOLVED_HUB_COLLAB_WS_URL = HUB_COLLAB_WS_URL || defaultCollabWsUrl();
+const supportedJwtAlgs = new Set(['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512']);
+const keycloakJwksCache = {
+  keysByKid: new Map(),
+  keyObjectsByKid: new Map(),
+  expiresAtMs: 0,
+  refreshPromise: null,
+};
 
 const parseCookies = (cookieHeader) => {
   if (typeof cookieHeader !== 'string' || !cookieHeader.trim()) {
@@ -96,6 +125,12 @@ const fromBase64Url = (value) => {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
   return Buffer.from(padded, 'base64').toString('utf8');
+};
+
+const fromBase64UrlBuffer = (value) => {
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+  return Buffer.from(padded, 'base64');
 };
 
 const signTokenWithSecret = (payloadBase64, secret) =>
@@ -326,6 +361,8 @@ const HUB_MIGRATIONS = [
           keycloak_sub TEXT UNIQUE,
           email TEXT UNIQUE NOT NULL,
           name TEXT NOT NULL,
+          first_name TEXT NOT NULL,
+          last_name TEXT NOT NULL,
           hub_role TEXT NOT NULL CHECK (hub_role IN ('owner', 'collaborator')),
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
@@ -483,6 +520,212 @@ const HUB_MIGRATIONS = [
       database.exec('CREATE INDEX IF NOT EXISTS idx_notes_latest_revision ON notes(latest_revision_id);');
     },
   },
+  {
+    version: 3,
+    description: 'User first/last name columns with legacy backfill',
+    up(database) {
+      addColumnIfMissing(database, 'users', 'first_name', "TEXT NOT NULL DEFAULT ''");
+      addColumnIfMissing(database, 'users', 'last_name', "TEXT NOT NULL DEFAULT ''");
+
+      database.exec(`
+        UPDATE users
+        SET
+          first_name = CASE
+            WHEN COALESCE(TRIM(first_name), '') <> '' THEN TRIM(first_name)
+            WHEN INSTR(TRIM(name), ' ') > 0 THEN TRIM(SUBSTR(TRIM(name), 1, INSTR(TRIM(name), ' ') - 1))
+            WHEN TRIM(name) <> '' THEN TRIM(name)
+            ELSE '(unknown)'
+          END,
+          last_name = CASE
+            WHEN COALESCE(TRIM(last_name), '') <> '' THEN TRIM(last_name)
+            WHEN INSTR(TRIM(name), ' ') > 0 THEN
+              CASE
+                WHEN TRIM(SUBSTR(TRIM(name), INSTR(TRIM(name), ' ') + 1)) <> '' THEN TRIM(SUBSTR(TRIM(name), INSTR(TRIM(name), ' ') + 1))
+                ELSE '(unknown)'
+              END
+            ELSE '(unknown)'
+          END
+        WHERE COALESCE(TRIM(first_name), '') = ''
+           OR COALESCE(TRIM(last_name), '') = '';
+      `);
+
+      database.exec(`
+        UPDATE users
+        SET first_name = '(unknown)'
+        WHERE COALESCE(TRIM(first_name), '') = '';
+      `);
+      database.exec(`
+        UPDATE users
+        SET last_name = '(unknown)'
+        WHERE COALESCE(TRIM(last_name), '') = '';
+      `);
+    },
+  },
+  {
+    version: 4,
+    description: 'Hub-native tasks, calendar, activity log, and notifications',
+    up(database) {
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          title TEXT NOT NULL,
+          description TEXT,
+          status TEXT NOT NULL CHECK (status IN ('open', 'done')),
+          category TEXT,
+          starts_at TEXT,
+          due_at TEXT,
+          created_by_user_id TEXT NOT NULL,
+          updated_by_user_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          completed_at TEXT,
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(created_by_user_id) REFERENCES users(id),
+          FOREIGN KEY(updated_by_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS task_assignees (
+          task_id TEXT PRIMARY KEY,
+          assignee_user_id TEXT NOT NULL,
+          assigned_by_user_id TEXT NOT NULL,
+          assigned_at TEXT NOT NULL,
+          FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+          FOREIGN KEY(assignee_user_id) REFERENCES users(id),
+          FOREIGN KEY(assigned_by_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS task_time_entries (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          ended_at TEXT,
+          duration_seconds INTEGER,
+          note TEXT,
+          FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+          FOREIGN KEY(user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS calendar_events (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          title TEXT NOT NULL,
+          description TEXT,
+          starts_at TEXT NOT NULL,
+          ends_at TEXT,
+          all_day INTEGER NOT NULL DEFAULT 0 CHECK (all_day IN (0, 1)),
+          location TEXT,
+          created_by_user_id TEXT NOT NULL,
+          updated_by_user_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(created_by_user_id) REFERENCES users(id),
+          FOREIGN KEY(updated_by_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS activity_log (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          actor_user_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(actor_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS notifications (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          project_id TEXT,
+          type TEXT NOT NULL,
+          title TEXT NOT NULL,
+          body TEXT,
+          link_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          read_at TEXT,
+          FOREIGN KEY(user_id) REFERENCES users(id),
+          FOREIGN KEY(project_id) REFERENCES projects(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tasks_project_updated ON tasks(project_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks(status, due_at);
+        CREATE INDEX IF NOT EXISTS idx_tasks_created_by ON tasks(created_by_user_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_task_assignees_assignee ON task_assignees(assignee_user_id, assigned_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_task_time_entries_task_started ON task_time_entries(task_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_task_time_entries_user_started ON task_time_entries(user_id, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_calendar_events_project_start ON calendar_events(project_id, starts_at);
+        CREATE INDEX IF NOT EXISTS idx_calendar_events_creator_start ON calendar_events(created_by_user_id, starts_at);
+        CREATE INDEX IF NOT EXISTS idx_activity_log_project_created ON activity_log(project_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_activity_log_actor_created ON activity_log(actor_user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, read_at, created_at DESC);
+      `);
+    },
+  },
+  {
+    version: 5,
+    description: 'Calendar recurrence model + ingest-forward metadata',
+    up(database) {
+      addColumnIfMissing(database, 'calendar_events', 'timezone', "TEXT NOT NULL DEFAULT 'UTC'");
+      addColumnIfMissing(database, 'calendar_events', 'attendees_json', 'TEXT');
+      addColumnIfMissing(database, 'calendar_events', 'alerts_json', 'TEXT');
+      addColumnIfMissing(database, 'calendar_events', 'source', "TEXT NOT NULL DEFAULT 'manual'");
+      addColumnIfMissing(database, 'calendar_events', 'source_text', 'TEXT');
+
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS calendar_series (
+          id TEXT PRIMARY KEY,
+          project_id TEXT,
+          title TEXT NOT NULL,
+          description TEXT,
+          location TEXT,
+          timezone TEXT NOT NULL,
+          dtstart_local TEXT NOT NULL,
+          duration_minutes INTEGER NOT NULL,
+          all_day INTEGER NOT NULL DEFAULT 0 CHECK (all_day IN (0, 1)),
+          rrule TEXT NOT NULL,
+          source TEXT NOT NULL DEFAULT 'manual',
+          source_text TEXT,
+          attendees_json TEXT,
+          alerts_json TEXT,
+          created_by_user_id TEXT NOT NULL,
+          updated_by_user_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(project_id) REFERENCES projects(id),
+          FOREIGN KEY(created_by_user_id) REFERENCES users(id),
+          FOREIGN KEY(updated_by_user_id) REFERENCES users(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS calendar_series_exceptions (
+          id TEXT PRIMARY KEY,
+          series_id TEXT NOT NULL,
+          exception_dtstart_local TEXT NOT NULL,
+          kind TEXT NOT NULL CHECK (kind IN ('skip', 'override')),
+          override_title TEXT,
+          override_description TEXT,
+          override_location TEXT,
+          override_starts_at TEXT,
+          override_ends_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY(series_id) REFERENCES calendar_series(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_calendar_events_project_start_v2 ON calendar_events(project_id, starts_at);
+        CREATE INDEX IF NOT EXISTS idx_calendar_events_personal_start_v2 ON calendar_events(created_by_user_id, starts_at);
+        CREATE INDEX IF NOT EXISTS idx_calendar_series_project_updated ON calendar_series(project_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_calendar_series_personal_updated ON calendar_series(created_by_user_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_calendar_series_exceptions_series_local ON calendar_series_exceptions(series_id, exception_dtstart_local);
+      `);
+    },
+  },
 ];
 
 const runMigrations = (database, migrations) => {
@@ -610,25 +853,25 @@ const membershipByUserStmt = db.prepare(`
 `);
 
 const getUserByEmailStmt = db.prepare(`
-  SELECT id, keycloak_sub, email, name, hub_role
+  SELECT id, keycloak_sub, email, name, first_name, last_name, hub_role
   FROM users
   WHERE email = ?
 `);
 
 const getUserByIdStmt = db.prepare(`
-  SELECT id, email, name, hub_role
+  SELECT id, email, name, first_name, last_name, hub_role
   FROM users
   WHERE id = ?
 `);
 
 const createUserStmt = db.prepare(`
-  INSERT INTO users (id, keycloak_sub, email, name, hub_role, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO users (id, keycloak_sub, email, name, first_name, last_name, hub_role, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
 const updateUserStmt = db.prepare(`
   UPDATE users
-  SET keycloak_sub = ?, name = ?, hub_role = ?, updated_at = ?
+  SET keycloak_sub = ?, name = ?, first_name = ?, last_name = ?, hub_role = ?, updated_at = ?
   WHERE id = ?
 `);
 
@@ -692,9 +935,26 @@ const ownerMembershipMissingStmt = db.prepare(`
 `);
 
 const projectExistsStmt = db.prepare(`
-  SELECT id, name, summary, status, openproject_project_id, nextcloud_folder
+  SELECT id, name, summary, status, owner_user_id, openproject_project_id, nextcloud_folder, created_at, updated_at
   FROM projects
   WHERE id = ?
+`);
+
+const projectDetailByIdStmt = db.prepare(`
+  SELECT
+    p.id,
+    p.name,
+    p.summary,
+    p.status,
+    p.owner_user_id,
+    p.openproject_project_id,
+    p.nextcloud_folder,
+    p.created_at,
+    p.updated_at,
+    m.membership_role
+  FROM projects p
+  LEFT JOIN memberships m ON m.project_id = p.id AND m.user_id = ?
+  WHERE p.id = ?
 `);
 
 const insertProjectStmt = db.prepare(`
@@ -738,6 +998,22 @@ const listCollaboratorProjectsStmt = db.prepare(`
   JOIN projects p ON p.id = m.project_id
   WHERE m.user_id = ?
   ORDER BY p.created_at DESC
+`);
+
+const listProjectMembersStmt = db.prepare(`
+  SELECT
+    m.user_id,
+    m.project_id,
+    m.membership_role,
+    m.created_at,
+    u.email,
+    u.name,
+    u.first_name,
+    u.last_name
+  FROM memberships m
+  JOIN users u ON u.id = m.user_id
+  WHERE m.project_id = ?
+  ORDER BY m.created_at ASC
 `);
 
 const insertInviteStmt = db.prepare(`
@@ -1089,6 +1365,552 @@ const upsertNoteViewStmt = db.prepare(`
     updated_at = excluded.updated_at
 `);
 
+const insertTaskStmt = db.prepare(`
+  INSERT INTO tasks (
+    id,
+    project_id,
+    title,
+    description,
+    status,
+    category,
+    starts_at,
+    due_at,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at,
+    completed_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const listProjectTasksStmt = db.prepare(`
+  SELECT
+    t.id,
+    t.project_id,
+    t.title,
+    t.description,
+    t.status,
+    t.category,
+    t.starts_at,
+    t.due_at,
+    t.created_by_user_id,
+    t.updated_by_user_id,
+    t.created_at,
+    t.updated_at,
+    t.completed_at,
+    ta.assignee_user_id,
+    ta.assigned_by_user_id,
+    ta.assigned_at
+  FROM tasks t
+  LEFT JOIN task_assignees ta ON ta.task_id = t.id
+  WHERE t.project_id = ?
+  ORDER BY
+    CASE t.status WHEN 'open' THEN 0 ELSE 1 END ASC,
+    COALESCE(t.due_at, '9999-12-31T23:59:59.999Z') ASC,
+    t.updated_at DESC
+  LIMIT 500
+`);
+
+const listMyTasksStmt = db.prepare(`
+  SELECT
+    t.id,
+    t.project_id,
+    t.title,
+    t.description,
+    t.status,
+    t.category,
+    t.starts_at,
+    t.due_at,
+    t.created_by_user_id,
+    t.updated_by_user_id,
+    t.created_at,
+    t.updated_at,
+    t.completed_at,
+    ta.assignee_user_id,
+    ta.assigned_by_user_id,
+    ta.assigned_at
+  FROM tasks t
+  LEFT JOIN task_assignees ta ON ta.task_id = t.id
+  WHERE (t.project_id IS NULL AND t.created_by_user_id = ?)
+     OR (t.project_id IS NOT NULL AND ta.assignee_user_id = ?)
+  ORDER BY
+    CASE t.status WHEN 'open' THEN 0 ELSE 1 END ASC,
+    COALESCE(t.due_at, '9999-12-31T23:59:59.999Z') ASC,
+    t.updated_at DESC
+  LIMIT 500
+`);
+
+const getTaskByIdStmt = db.prepare(`
+  SELECT
+    t.id,
+    t.project_id,
+    t.title,
+    t.description,
+    t.status,
+    t.category,
+    t.starts_at,
+    t.due_at,
+    t.created_by_user_id,
+    t.updated_by_user_id,
+    t.created_at,
+    t.updated_at,
+    t.completed_at,
+    ta.assignee_user_id,
+    ta.assigned_by_user_id,
+    ta.assigned_at
+  FROM tasks t
+  LEFT JOIN task_assignees ta ON ta.task_id = t.id
+  WHERE t.id = ?
+`);
+
+const updateTaskStmt = db.prepare(`
+  UPDATE tasks
+  SET
+    title = ?,
+    description = ?,
+    status = ?,
+    category = ?,
+    starts_at = ?,
+    due_at = ?,
+    updated_by_user_id = ?,
+    updated_at = ?,
+    completed_at = ?
+  WHERE id = ?
+`);
+
+const deleteTaskStmt = db.prepare(`
+  DELETE FROM tasks
+  WHERE id = ?
+`);
+
+const upsertTaskAssigneeStmt = db.prepare(`
+  INSERT INTO task_assignees (task_id, assignee_user_id, assigned_by_user_id, assigned_at)
+  VALUES (?, ?, ?, ?)
+  ON CONFLICT(task_id)
+  DO UPDATE SET
+    assignee_user_id = excluded.assignee_user_id,
+    assigned_by_user_id = excluded.assigned_by_user_id,
+    assigned_at = excluded.assigned_at
+`);
+
+const deleteTaskAssigneeStmt = db.prepare(`
+  DELETE FROM task_assignees
+  WHERE task_id = ?
+`);
+
+const insertTaskTimeEntryStmt = db.prepare(`
+  INSERT INTO task_time_entries (
+    id,
+    task_id,
+    user_id,
+    started_at,
+    ended_at,
+    duration_seconds,
+    note
+  ) VALUES (?, ?, ?, ?, ?, ?, ?)
+`);
+
+const getRunningTaskTimeEntryStmt = db.prepare(`
+  SELECT id, task_id, user_id, started_at, ended_at, duration_seconds, note
+  FROM task_time_entries
+  WHERE task_id = ? AND user_id = ? AND ended_at IS NULL
+  ORDER BY started_at DESC
+  LIMIT 1
+`);
+
+const getTaskTimeEntryByIdStmt = db.prepare(`
+  SELECT id, task_id, user_id, started_at, ended_at, duration_seconds, note
+  FROM task_time_entries
+  WHERE id = ?
+`);
+
+const updateTaskTimeEntryStopStmt = db.prepare(`
+  UPDATE task_time_entries
+  SET ended_at = ?, duration_seconds = ?, note = COALESCE(?, note)
+  WHERE id = ?
+`);
+
+const listTaskTimeEntriesStmt = db.prepare(`
+  SELECT id, task_id, user_id, started_at, ended_at, duration_seconds, note
+  FROM task_time_entries
+  WHERE task_id = ?
+  ORDER BY started_at DESC
+  LIMIT 500
+`);
+
+const insertCalendarEventStmt = db.prepare(`
+  INSERT INTO calendar_events (
+    id,
+    project_id,
+    title,
+    description,
+    starts_at,
+    ends_at,
+    all_day,
+    location,
+    timezone,
+    attendees_json,
+    alerts_json,
+    source,
+    source_text,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const getCalendarEventByIdStmt = db.prepare(`
+  SELECT
+    id,
+    project_id,
+    title,
+    description,
+    starts_at,
+    ends_at,
+    all_day,
+    location,
+    timezone,
+    attendees_json,
+    alerts_json,
+    source,
+    source_text,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  FROM calendar_events
+  WHERE id = ?
+`);
+
+const listProjectCalendarEventsStmt = db.prepare(`
+  SELECT
+    id,
+    project_id,
+    title,
+    description,
+    starts_at,
+    ends_at,
+    all_day,
+    location,
+    timezone,
+    attendees_json,
+    alerts_json,
+    source,
+    source_text,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  FROM calendar_events
+  WHERE project_id = ?
+  ORDER BY starts_at ASC, created_at ASC
+  LIMIT 1000
+`);
+
+const listPersonalCalendarEventsStmt = db.prepare(`
+  SELECT
+    id,
+    project_id,
+    title,
+    description,
+    starts_at,
+    ends_at,
+    all_day,
+    location,
+    timezone,
+    attendees_json,
+    alerts_json,
+    source,
+    source_text,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  FROM calendar_events
+  WHERE project_id IS NULL
+    AND created_by_user_id = ?
+  ORDER BY starts_at ASC, created_at ASC
+  LIMIT 1000
+`);
+
+const updateCalendarEventStmt = db.prepare(`
+  UPDATE calendar_events
+  SET
+    title = ?,
+    description = ?,
+    starts_at = ?,
+    ends_at = ?,
+    all_day = ?,
+    location = ?,
+    timezone = ?,
+    attendees_json = ?,
+    alerts_json = ?,
+    source = ?,
+    source_text = ?,
+    updated_by_user_id = ?,
+    updated_at = ?
+  WHERE id = ?
+`);
+
+const deleteCalendarEventStmt = db.prepare(`
+  DELETE FROM calendar_events
+  WHERE id = ?
+`);
+
+const insertCalendarSeriesStmt = db.prepare(`
+  INSERT INTO calendar_series (
+    id,
+    project_id,
+    title,
+    description,
+    location,
+    timezone,
+    dtstart_local,
+    duration_minutes,
+    all_day,
+    rrule,
+    source,
+    source_text,
+    attendees_json,
+    alerts_json,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const getCalendarSeriesByIdStmt = db.prepare(`
+  SELECT
+    id,
+    project_id,
+    title,
+    description,
+    location,
+    timezone,
+    dtstart_local,
+    duration_minutes,
+    all_day,
+    rrule,
+    source,
+    source_text,
+    attendees_json,
+    alerts_json,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  FROM calendar_series
+  WHERE id = ?
+`);
+
+const listProjectCalendarSeriesStmt = db.prepare(`
+  SELECT
+    id,
+    project_id,
+    title,
+    description,
+    location,
+    timezone,
+    dtstart_local,
+    duration_minutes,
+    all_day,
+    rrule,
+    source,
+    source_text,
+    attendees_json,
+    alerts_json,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  FROM calendar_series
+  WHERE project_id = ?
+  ORDER BY updated_at DESC
+  LIMIT 1000
+`);
+
+const listPersonalCalendarSeriesStmt = db.prepare(`
+  SELECT
+    id,
+    project_id,
+    title,
+    description,
+    location,
+    timezone,
+    dtstart_local,
+    duration_minutes,
+    all_day,
+    rrule,
+    source,
+    source_text,
+    attendees_json,
+    alerts_json,
+    created_by_user_id,
+    updated_by_user_id,
+    created_at,
+    updated_at
+  FROM calendar_series
+  WHERE project_id IS NULL
+    AND created_by_user_id = ?
+  ORDER BY updated_at DESC
+  LIMIT 1000
+`);
+
+const insertCalendarSeriesExceptionStmt = db.prepare(`
+  INSERT INTO calendar_series_exceptions (
+    id,
+    series_id,
+    exception_dtstart_local,
+    kind,
+    override_title,
+    override_description,
+    override_location,
+    override_starts_at,
+    override_ends_at,
+    created_at,
+    updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const listCalendarSeriesExceptionsBySeriesStmt = db.prepare(`
+  SELECT
+    id,
+    series_id,
+    exception_dtstart_local,
+    kind,
+    override_title,
+    override_description,
+    override_location,
+    override_starts_at,
+    override_ends_at,
+    created_at,
+    updated_at
+  FROM calendar_series_exceptions
+  WHERE series_id = ?
+  ORDER BY exception_dtstart_local ASC
+`);
+
+const insertActivityLogStmt = db.prepare(`
+  INSERT INTO activity_log (
+    id,
+    project_id,
+    actor_user_id,
+    type,
+    entity_type,
+    entity_id,
+    summary,
+    payload_json,
+    created_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+
+const insertNotificationStmt = db.prepare(`
+  INSERT INTO notifications (
+    id,
+    user_id,
+    project_id,
+    type,
+    title,
+    body,
+    link_json,
+    created_at,
+    read_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+`);
+
+const listProjectTimelineStmt = db.prepare(`
+  SELECT
+    a.id,
+    a.project_id,
+    a.actor_user_id,
+    a.type,
+    a.entity_type,
+    a.entity_id,
+    a.summary,
+    a.payload_json,
+    a.created_at,
+    u.email AS actor_email,
+    u.name AS actor_name
+  FROM activity_log a
+  JOIN users u ON u.id = a.actor_user_id
+  WHERE a.project_id = ?
+  ORDER BY a.created_at DESC, a.id DESC
+  LIMIT ?
+`);
+
+const listProjectTimelineWithCursorStmt = db.prepare(`
+  SELECT
+    a.id,
+    a.project_id,
+    a.actor_user_id,
+    a.type,
+    a.entity_type,
+    a.entity_id,
+    a.summary,
+    a.payload_json,
+    a.created_at,
+    u.email AS actor_email,
+    u.name AS actor_name
+  FROM activity_log a
+  JOIN users u ON u.id = a.actor_user_id
+  WHERE a.project_id = ?
+    AND (a.created_at < ? OR (a.created_at = ? AND a.id < ?))
+  ORDER BY a.created_at DESC, a.id DESC
+  LIMIT ?
+`);
+
+const listNotificationsByUserStmt = db.prepare(`
+  SELECT
+    id,
+    user_id,
+    project_id,
+    type,
+    title,
+    body,
+    link_json,
+    created_at,
+    read_at
+  FROM notifications
+  WHERE user_id = ?
+  ORDER BY created_at DESC, id DESC
+  LIMIT ?
+`);
+
+const getNotificationByIdStmt = db.prepare(`
+  SELECT
+    id,
+    user_id,
+    project_id,
+    type,
+    title,
+    body,
+    link_json,
+    created_at,
+    read_at
+  FROM notifications
+  WHERE id = ? AND user_id = ?
+`);
+
+const markNotificationReadStmt = db.prepare(`
+  UPDATE notifications
+  SET read_at = ?
+  WHERE id = ? AND user_id = ?
+`);
+
+const listProjectMemberUserIdsStmt = db.prepare(`
+  SELECT m.user_id
+  FROM memberships m
+  WHERE m.project_id = ?
+`);
+
+const userExistsByIdStmt = db.prepare(`
+  SELECT id, email, name, first_name, last_name
+  FROM users
+  WHERE id = ?
+`);
+
 const normalizeProjectId = (value) => {
   if (typeof value !== 'string') {
     return '';
@@ -1104,6 +1926,198 @@ const normalizeLimit = (value, fallback = 100, min = 1, max = 250) => {
   }
 
   return Math.min(Math.max(parsed, min), max);
+};
+
+const normalizeNullableText = (value, { max = 4000 } = {}) => {
+  if (value === undefined || value === null) {
+    return null;
+  }
+
+  const normalized = normalizeText(String(value));
+  if (!normalized) {
+    return null;
+  }
+
+  return normalized.slice(0, max);
+};
+
+const normalizeNullableIso = (value) => {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+
+  const normalized = normalizeText(String(value));
+  if (!normalized || !isIsoTimestamp(normalized)) {
+    return null;
+  }
+
+  return new Date(normalized).toISOString();
+};
+
+const normalizeTaskStatus = (value, fallback = 'open') => {
+  const normalized = normalizeText(String(value || '')).toLowerCase();
+  return normalized === 'done' ? 'done' : fallback;
+};
+
+const normalizeTaskCategory = (value) => normalizeNullableText(value, { max: 120 });
+
+const normalizeBoolean = (value, fallback = false) => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+
+  if (typeof value === 'number') {
+    return value !== 0;
+  }
+
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (['1', 'true', 'yes', 'y', 'on'].includes(normalized)) {
+      return true;
+    }
+    if (['0', 'false', 'no', 'n', 'off'].includes(normalized)) {
+      return false;
+    }
+  }
+
+  return fallback;
+};
+
+const pad2 = (value) => String(value).padStart(2, '0');
+
+const normalizeIsoDate = (value) => {
+  const normalized = normalizeText(String(value || ''));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    return null;
+  }
+  return normalized;
+};
+
+const normalizeIsoTime = (value) => {
+  const normalized = normalizeText(String(value || ''));
+  if (!/^\d{2}:\d{2}$/.test(normalized)) {
+    return null;
+  }
+  const [hour, minute] = normalized.split(':').map((part) => Number(part));
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  return `${pad2(hour)}:${pad2(minute)}`;
+};
+
+const addDaysIsoDate = (isoDate, days) => {
+  const [year, month, day] = String(isoDate || '').split('-').map((part) => Number(part));
+  if (!year || !month || !day) {
+    return isoDate;
+  }
+  const utcMs = Date.UTC(year, month - 1, day) + days * 24 * 60 * 60 * 1000;
+  const adjusted = new Date(utcMs);
+  return `${adjusted.getUTCFullYear()}-${pad2(adjusted.getUTCMonth() + 1)}-${pad2(adjusted.getUTCDate())}`;
+};
+
+const parseLocalDateTime = (value) => {
+  const raw = normalizeText(String(value || ''));
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) {
+    return null;
+  }
+  const date = normalizeIsoDate(match[1]);
+  if (!date) {
+    return null;
+  }
+  const time = normalizeIsoTime(`${match[2]}:${match[3]}`);
+  if (!time) {
+    return null;
+  }
+  const second = match[4] ? Number(match[4]) : 0;
+  if (!Number.isInteger(second) || second < 0 || second > 59) {
+    return null;
+  }
+  return {
+    date,
+    hour: Number(match[2]),
+    minute: Number(match[3]),
+    second,
+  };
+};
+
+const formatLocalDateTime = ({ date, hour, minute, second = 0 }) =>
+  `${date}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}`;
+
+const zonedParts = (date, timezone) => {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone || HUB_DEFAULT_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = formatter.formatToParts(date);
+  const find = (type) => Number(parts.find((part) => part.type === type)?.value || NaN);
+  const year = find('year');
+  const month = find('month');
+  const day = find('day');
+  const hour = find('hour');
+  const minute = find('minute');
+  const second = find('second');
+  if ([year, month, day, hour, minute, second].some((value) => Number.isNaN(value))) {
+    throw new Error(`Unable to resolve zoned date parts for timezone ${timezone}.`);
+  }
+  return { year, month, day, hour, minute, second };
+};
+
+const utcIsoFromLocalDateTime = ({ date, hour, minute, second = 0, timezone }) => {
+  const [year, month, day] = String(date || '').split('-').map((part) => Number(part));
+  if (!year || !month || !day) {
+    return null;
+  }
+
+  let guess = Date.UTC(year, month - 1, day, hour, minute, second);
+  const targetKey = `${year}${pad2(month)}${pad2(day)}${pad2(hour)}${pad2(minute)}${pad2(second)}`;
+
+  for (let attempts = 0; attempts < 4; attempts += 1) {
+    const parts = zonedParts(new Date(guess), timezone || HUB_DEFAULT_TIMEZONE);
+    const currentKey = `${parts.year}${pad2(parts.month)}${pad2(parts.day)}${pad2(parts.hour)}${pad2(parts.minute)}${pad2(parts.second)}`;
+    if (currentKey === targetKey) {
+      return new Date(guess).toISOString();
+    }
+
+    const targetMs = Date.UTC(year, month - 1, day, hour, minute, second);
+    const currentMs = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    guess += targetMs - currentMs;
+  }
+
+  return new Date(guess).toISOString();
+};
+
+const localDateInTimezone = (date = new Date(), timezone = HUB_DEFAULT_TIMEZONE) => {
+  const parts = zonedParts(date, timezone);
+  return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
+};
+
+const providersStatus = () => ({
+  tasks: TASKS_PROVIDER,
+  calendar: CALENDAR_PROVIDER,
+  files: FILES_PROVIDER,
+});
+
+const ensureTasksProviderReady = () => {
+  if (!activeTasksProvider) {
+    return { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+  }
+
+  return { status: 200 };
+};
+
+const ensureCalendarProviderReady = () => {
+  if (!activeCalendarProvider) {
+    return { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+  }
+
+  return { status: 200 };
 };
 
 const ownerConfigured = () => Boolean(HUB_OWNER_EMAIL);
@@ -1122,6 +2136,50 @@ const ensureOwnerConfigured = () => {
 const getMembershipRoleForProject = (userId, projectId) => {
   const row = projectMembershipByUserStmt.get(userId, projectId);
   return row?.membership_role || null;
+};
+
+const isProjectAccessibleByUser = (user, projectId) => {
+  if (!projectId) {
+    return false;
+  }
+
+  if (user.hub_role === 'owner') {
+    return true;
+  }
+
+  return Boolean(getMembershipRoleForProject(user.id, projectId));
+};
+
+const resolveProjectAccessForUser = (user, projectId) => {
+  const normalizedProjectId = normalizeProjectId(projectId);
+  if (!normalizedProjectId) {
+    return { status: 400, error: 'Invalid project id.' };
+  }
+
+  const project = projectExistsStmt.get(normalizedProjectId);
+  if (!project) {
+    return { status: 404, error: 'Project not found.' };
+  }
+
+  if (!isProjectAccessibleByUser(user, normalizedProjectId)) {
+    return { status: 403, error: 'Forbidden: project membership required.' };
+  }
+
+  return { status: 200, project };
+};
+
+const ensureProjectMemberExists = (projectId, userId) => {
+  const user = userExistsByIdStmt.get(userId);
+  if (!user) {
+    return { status: 404, error: 'Assignee user not found.' };
+  }
+
+  const membership = getMembershipRoleForProject(userId, projectId);
+  if (!membership) {
+    return { status: 400, error: 'Assignee must be a collaborator in this project.' };
+  }
+
+  return { status: 200, user };
 };
 
 const hasProjectCapability = (sessionSummary, projectId, capability) =>
@@ -1266,6 +2324,72 @@ const recordAuditEvent = (actorUserId, action, details = {}) => {
     JSON.stringify(detailPayload),
     nowIso(),
   );
+};
+
+const recordActivityEntry = ({
+  projectId = null,
+  actorUserId,
+  type,
+  entityType,
+  entityId,
+  summary,
+  payload = {},
+  createdAt = nowIso(),
+}) => {
+  insertActivityLogStmt.run(
+    `act_${randomUUID()}`,
+    projectId,
+    actorUserId,
+    type,
+    entityType,
+    entityId,
+    summary,
+    JSON.stringify(payload || {}),
+    createdAt,
+  );
+};
+
+const createNotification = ({
+  userId,
+  projectId = null,
+  type,
+  title,
+  body = null,
+  link = {},
+  createdAt = nowIso(),
+}) => {
+  insertNotificationStmt.run(
+    `ntf_${randomUUID()}`,
+    userId,
+    projectId,
+    type,
+    title,
+    body,
+    JSON.stringify(link || {}),
+    createdAt,
+  );
+};
+
+const listProjectNotificationRecipients = (projectId, actorUserId) => {
+  const rows = listProjectMemberUserIdsStmt.all(projectId);
+  const recipients = [];
+  for (const row of rows) {
+    if (!row?.user_id || row.user_id === actorUserId) {
+      continue;
+    }
+    recipients.push(row.user_id);
+  }
+  return recipients;
+};
+
+const applyMutationSideEffects = ({ activity, notifications = [] }) => {
+  if (activity) {
+    recordActivityEntry(activity);
+  }
+
+  for (const notification of notifications) {
+    createNotification(notification);
+  }
 };
 
 const buildEdgeGrantToken = ({ serviceId, ownerEmail }) => {
@@ -1443,6 +2567,8 @@ const buildSessionSummary = (user) => {
   return {
     userId: user.keycloak_sub || user.id,
     name: user.name,
+    firstName: user.first_name,
+    lastName: user.last_name,
     email: user.email,
     role: toSessionRole(user.hub_role),
     projectMemberships: memberships.map((membership) => ({
@@ -1474,19 +2600,317 @@ const requireOwner = (user) => {
   }
 };
 
-const fetchUserInfoFromToken = async (token) => {
-  const response = await fetch(`${KEYCLOAK_ISSUER}/protocol/openid-connect/userinfo`, {
+class TokenVerificationError extends Error {
+  constructor(message, details = undefined) {
+    super(message);
+    this.name = 'TokenVerificationError';
+    this.details = details;
+  }
+}
+
+const logAuthWarning = (message, details = {}) => {
+  const hasDetails = details && Object.keys(details).length > 0;
+  if (hasDetails) {
+    console.warn(`[hub-api auth] ${message}`, details);
+    return;
+  }
+
+  console.warn(`[hub-api auth] ${message}`);
+};
+
+const parseJwtJsonSegment = (segmentBase64, segmentName) => {
+  if (typeof segmentBase64 !== 'string' || !segmentBase64) {
+    throw new TokenVerificationError(`Malformed bearer token (${segmentName}).`);
+  }
+
+  let decoded;
+  try {
+    decoded = fromBase64Url(segmentBase64);
+  } catch {
+    throw new TokenVerificationError(`Malformed bearer token (${segmentName}).`);
+  }
+
+  try {
+    return JSON.parse(decoded);
+  } catch {
+    throw new TokenVerificationError(`Malformed bearer token (${segmentName}).`);
+  }
+};
+
+const parseJwt = (token) => {
+  const segments = String(token || '').split('.');
+  if (segments.length !== 3) {
+    throw new TokenVerificationError('Malformed bearer token.');
+  }
+
+  const [headerBase64, payloadBase64, signatureBase64] = segments;
+  return {
+    header: parseJwtJsonSegment(headerBase64, 'header'),
+    payload: parseJwtJsonSegment(payloadBase64, 'payload'),
+    signingInput: `${headerBase64}.${payloadBase64}`,
+    signature: fromBase64UrlBuffer(signatureBase64),
+  };
+};
+
+const parseAudiences = (audClaim) => {
+  if (typeof audClaim === 'string' && audClaim.trim()) {
+    return [audClaim.trim()];
+  }
+
+  if (Array.isArray(audClaim)) {
+    return audClaim.map((value) => (typeof value === 'string' ? value.trim() : '')).filter(Boolean);
+  }
+
+  return [];
+};
+
+const numericClaim = (value) => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+
+  return NaN;
+};
+
+const verifyTokenExpiryWindow = (claims) => {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const exp = numericClaim(claims.exp);
+  if (!Number.isFinite(exp)) {
+    throw new TokenVerificationError('Token missing valid exp claim.');
+  }
+
+  if (exp <= nowSeconds) {
+    throw new TokenVerificationError('Token is expired.');
+  }
+
+  if (claims.nbf !== undefined) {
+    const nbf = numericClaim(claims.nbf);
+    if (!Number.isFinite(nbf)) {
+      throw new TokenVerificationError('Token has invalid nbf claim.');
+    }
+
+    if (nbf > nowSeconds) {
+      throw new TokenVerificationError('Token is not active yet.');
+    }
+  }
+};
+
+const verifyTokenAudience = (claims) => {
+  const receivedAudiences = parseAudiences(claims.aud);
+  if (!receivedAudiences.length) {
+    logAuthWarning('Audience mismatch (missing aud claim).', {
+      expectedAudiences: KEYCLOAK_AUDIENCES,
+      receivedAudiences,
+    });
+    throw new TokenVerificationError('Token audience mismatch.', {
+      expectedAudiences: KEYCLOAK_AUDIENCES,
+      receivedAudiences,
+    });
+  }
+
+  const matchesExpectedAudience = KEYCLOAK_AUDIENCES.some((expected) => receivedAudiences.includes(expected));
+  if (!matchesExpectedAudience) {
+    logAuthWarning('Audience mismatch.', {
+      expectedAudiences: KEYCLOAK_AUDIENCES,
+      receivedAudiences,
+    });
+    throw new TokenVerificationError('Token audience mismatch.', {
+      expectedAudiences: KEYCLOAK_AUDIENCES,
+      receivedAudiences,
+    });
+  }
+};
+
+const verifyTokenSignature = (algorithm, keyObject, signingInput, signature) => {
+  const payloadBuffer = Buffer.from(signingInput, 'utf8');
+  if (algorithm === 'RS256') {
+    return verifySignature('RSA-SHA256', payloadBuffer, keyObject, signature);
+  }
+  if (algorithm === 'RS384') {
+    return verifySignature('RSA-SHA384', payloadBuffer, keyObject, signature);
+  }
+  if (algorithm === 'RS512') {
+    return verifySignature('RSA-SHA512', payloadBuffer, keyObject, signature);
+  }
+  if (algorithm === 'PS256') {
+    return verifySignature(
+      'RSA-SHA256',
+      payloadBuffer,
+      { key: keyObject, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 },
+      signature,
+    );
+  }
+  if (algorithm === 'PS384') {
+    return verifySignature(
+      'RSA-SHA384',
+      payloadBuffer,
+      { key: keyObject, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: 48 },
+      signature,
+    );
+  }
+  if (algorithm === 'PS512') {
+    return verifySignature(
+      'RSA-SHA512',
+      payloadBuffer,
+      { key: keyObject, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: 64 },
+      signature,
+    );
+  }
+
+  throw new TokenVerificationError(`Unsupported JWT algorithm: ${algorithm}.`);
+};
+
+const fetchKeycloakJwks = async () => {
+  const response = await fetch(KEYCLOAK_JWKS_URL, {
     method: 'GET',
     headers: {
-      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
     },
   });
 
   if (!response.ok) {
-    throw new Error('Token validation failed at Keycloak.');
+    throw new Error(`JWKS endpoint returned ${response.status}.`);
   }
 
-  return response.json();
+  const payload = await response.json();
+  if (!payload || !Array.isArray(payload.keys)) {
+    throw new Error('JWKS response missing keys array.');
+  }
+
+  return payload.keys
+    .filter((jwk) => jwk && typeof jwk.kid === 'string' && jwk.kid.trim())
+    .map((jwk) => ({ ...jwk, kid: jwk.kid.trim() }));
+};
+
+const refreshKeycloakJwks = async (reason) => {
+  if (keycloakJwksCache.refreshPromise) {
+    return keycloakJwksCache.refreshPromise;
+  }
+
+  keycloakJwksCache.refreshPromise = (async () => {
+    try {
+      const keys = await fetchKeycloakJwks();
+      const nextMap = new Map();
+      for (const key of keys) {
+        nextMap.set(key.kid, key);
+      }
+
+      keycloakJwksCache.keysByKid = nextMap;
+      keycloakJwksCache.keyObjectsByKid = new Map();
+      keycloakJwksCache.expiresAtMs = Date.now() + KEYCLOAK_JWKS_CACHE_MAX_AGE_MS;
+      return nextMap;
+    } catch (error) {
+      logAuthWarning('JWKS fetch failed.', {
+        reason,
+        message: error instanceof Error ? error.message : 'Unknown JWKS fetch error.',
+      });
+      if (!keycloakJwksCache.keysByKid.size) {
+        throw new TokenVerificationError('Unable to verify token signature (JWKS unavailable).');
+      }
+
+      return keycloakJwksCache.keysByKid;
+    } finally {
+      keycloakJwksCache.refreshPromise = null;
+    }
+  })();
+
+  return keycloakJwksCache.refreshPromise;
+};
+
+const resolveJwkForKid = async (kid) => {
+  if (!keycloakJwksCache.keysByKid.size || Date.now() >= keycloakJwksCache.expiresAtMs) {
+    await refreshKeycloakJwks('cache-expired');
+  }
+
+  let jwk = keycloakJwksCache.keysByKid.get(kid);
+  if (jwk) {
+    return jwk;
+  }
+
+  const refreshPromise = refreshKeycloakJwks(`kid-miss:${kid}`);
+  await refreshPromise;
+  jwk = keycloakJwksCache.keysByKid.get(kid);
+  if (jwk) {
+    return jwk;
+  }
+
+  throw new TokenVerificationError('Token key id not found in JWKS.', { kid });
+};
+
+const keyObjectForKid = (kid, jwk) => {
+  const cached = keycloakJwksCache.keyObjectsByKid.get(kid);
+  if (cached) {
+    return cached;
+  }
+
+  const keyObject = createPublicKey({
+    key: jwk,
+    format: 'jwk',
+  });
+  keycloakJwksCache.keyObjectsByKid.set(kid, keyObject);
+  return keyObject;
+};
+
+const verifyAccessTokenLocally = async (token) => {
+  const parsed = parseJwt(token);
+  const algorithm = typeof parsed.header?.alg === 'string' ? parsed.header.alg.trim() : '';
+  const kid = typeof parsed.header?.kid === 'string' ? parsed.header.kid.trim() : '';
+
+  if (!algorithm || !supportedJwtAlgs.has(algorithm)) {
+    throw new TokenVerificationError('Unsupported or missing JWT algorithm.');
+  }
+
+  if (!kid) {
+    throw new TokenVerificationError('Missing JWT key id (kid).');
+  }
+
+  const jwk = await resolveJwkForKid(kid);
+  let signatureValid = false;
+  try {
+    signatureValid = verifyTokenSignature(algorithm, keyObjectForKid(kid, jwk), parsed.signingInput, parsed.signature);
+  } catch (error) {
+    throw new TokenVerificationError('Token signature verification failed.', {
+      algorithm,
+      kid,
+      message: error instanceof Error ? error.message : 'Unknown signature verification error.',
+    });
+  }
+
+  if (!signatureValid) {
+    throw new TokenVerificationError('Token signature verification failed.', { algorithm, kid });
+  }
+
+  const receivedIssuer = typeof parsed.payload?.iss === 'string' ? parsed.payload.iss.replace(/\/+$/, '') : '';
+  if (!receivedIssuer || receivedIssuer !== KEYCLOAK_ISSUER_NORMALIZED) {
+    logAuthWarning('Issuer mismatch.', {
+      expectedIssuer: KEYCLOAK_ISSUER_NORMALIZED,
+      receivedIssuer: receivedIssuer || null,
+    });
+    throw new TokenVerificationError('Token issuer mismatch.', {
+      expectedIssuer: KEYCLOAK_ISSUER_NORMALIZED,
+      receivedIssuer: receivedIssuer || null,
+    });
+  }
+
+  verifyTokenExpiryWindow(parsed.payload);
+  verifyTokenAudience(parsed.payload);
+
+  return {
+    sub: typeof parsed.payload?.sub === 'string' ? parsed.payload.sub : '',
+    email: typeof parsed.payload?.email === 'string' ? parsed.payload.email : '',
+    name: typeof parsed.payload?.name === 'string' ? parsed.payload.name : '',
+    preferred_username:
+      typeof parsed.payload?.preferred_username === 'string' ? parsed.payload.preferred_username : '',
+    given_name: typeof parsed.payload?.given_name === 'string' ? parsed.payload.given_name : '',
+    family_name: typeof parsed.payload?.family_name === 'string' ? parsed.payload.family_name : '',
+  };
 };
 
 const getOrCreateUser = async (request) => {
@@ -1504,11 +2928,15 @@ const getOrCreateUser = async (request) => {
 
   let userInfo;
   try {
-    userInfo = await fetchUserInfoFromToken(token);
+    userInfo = await verifyAccessTokenLocally(token);
   } catch (error) {
+    logAuthWarning('Token verification failure.', {
+      message: error instanceof Error ? error.message : 'Unknown token verification failure.',
+      ...(error instanceof TokenVerificationError && error.details ? { details: error.details } : {}),
+    });
     return {
       status: 401,
-      error: error instanceof Error ? error.message : 'Token validation failed at Keycloak.',
+      error: 'Invalid or expired bearer token.',
     };
   }
 
@@ -1517,11 +2945,18 @@ const getOrCreateUser = async (request) => {
     return { status: 403, error: 'Invite-only policy requires an email-bearing identity.' };
   }
 
+  const firstName = normalizeText(userInfo.given_name);
+  const lastName = normalizeText(userInfo.family_name);
+  if (!firstName || !lastName) {
+    return { status: 403, error: 'Profile incomplete: first and last name required.' };
+  }
+
   const isOwner = email === HUB_OWNER_EMAIL;
 
   const existingUser = getUserByEmailStmt.get(email);
   const userName =
-    (typeof userInfo.name === 'string' && userInfo.name.trim()) ||
+    normalizeText(userInfo.name) ||
+    `${firstName} ${lastName}`.trim() ||
     (typeof userInfo.preferred_username === 'string' && userInfo.preferred_username.trim()) ||
     email;
 
@@ -1540,6 +2975,8 @@ const getOrCreateUser = async (request) => {
       typeof userInfo.sub === 'string' ? userInfo.sub : '',
       email,
       userName,
+      firstName,
+      lastName,
       isOwner ? 'owner' : 'collaborator',
       createdAt,
       createdAt,
@@ -1554,6 +2991,8 @@ const getOrCreateUser = async (request) => {
   updateUserStmt.run(
     typeof userInfo.sub === 'string' ? userInfo.sub : user.keycloak_sub,
     userName,
+    firstName,
+    lastName,
     nextRole,
     nowIso(),
     user.id,
@@ -1585,9 +3024,239 @@ const toProjectRecord = (row) => ({
   name: row.name,
   summary: row.summary,
   status: row.status,
+  ownerUserId: row.owner_user_id || null,
   openProjectProjectId: row.openproject_project_id,
   nextcloudFolder: row.nextcloud_folder,
+  membershipRole: row.membership_role || null,
+  createdAt: row.created_at || null,
+  updatedAt: row.updated_at || null,
+});
+
+const toProjectMemberRecord = (row) => ({
+  userId: row.user_id,
+  projectId: row.project_id,
   membershipRole: row.membership_role,
+  email: row.email,
+  name: row.name,
+  firstName: row.first_name,
+  lastName: row.last_name,
+  joinedAt: row.created_at,
+});
+
+const toTaskRecord = (row) => ({
+  id: row.id,
+  projectId: row.project_id || null,
+  title: row.title,
+  description: row.description || null,
+  status: row.status,
+  category: row.category || null,
+  startsAt: row.starts_at || null,
+  dueAt: row.due_at || null,
+  createdByUserId: row.created_by_user_id,
+  updatedByUserId: row.updated_by_user_id,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  completedAt: row.completed_at || null,
+  assigneeUserId: row.assignee_user_id || null,
+  assignedByUserId: row.assigned_by_user_id || null,
+  assignedAt: row.assigned_at || null,
+});
+
+const toTaskTimeEntryRecord = (row) => ({
+  id: row.id,
+  taskId: row.task_id,
+  userId: row.user_id,
+  startedAt: row.started_at,
+  endedAt: row.ended_at || null,
+  durationSeconds: Number.isInteger(row.duration_seconds) ? row.duration_seconds : null,
+  note: row.note || null,
+});
+
+const parseJsonOrNull = (value) => {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+};
+
+const toCalendarEventRecord = (row) => ({
+  id: row.id,
+  projectId: row.project_id || null,
+  title: row.title,
+  description: row.description || null,
+  startsAt: row.starts_at,
+  endsAt: row.ends_at || null,
+  allDay: row.all_day === 1,
+  location: row.location || null,
+  timezone: row.timezone || HUB_DEFAULT_TIMEZONE,
+  attendees: parseJsonOrNull(row.attendees_json),
+  alerts: parseJsonOrNull(row.alerts_json),
+  source: row.source || 'manual',
+  sourceText: row.source_text || null,
+  createdByUserId: row.created_by_user_id,
+  updatedByUserId: row.updated_by_user_id,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const toCalendarSeriesRecord = (row) => ({
+  id: row.id,
+  projectId: row.project_id || null,
+  title: row.title,
+  description: row.description || null,
+  location: row.location || null,
+  timezone: row.timezone || HUB_DEFAULT_TIMEZONE,
+  dtstartLocal: row.dtstart_local,
+  durationMinutes: Number(row.duration_minutes) || 0,
+  allDay: row.all_day === 1,
+  rrule: row.rrule,
+  source: row.source || 'manual',
+  sourceText: row.source_text || null,
+  attendees: parseJsonOrNull(row.attendees_json),
+  alerts: parseJsonOrNull(row.alerts_json),
+  createdByUserId: row.created_by_user_id,
+  updatedByUserId: row.updated_by_user_id,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const toCalendarSeriesExceptionRecord = (row) => ({
+  id: row.id,
+  seriesId: row.series_id,
+  exceptionDtstartLocal: row.exception_dtstart_local,
+  kind: row.kind,
+  overrideTitle: row.override_title || null,
+  overrideDescription: row.override_description || null,
+  overrideLocation: row.override_location || null,
+  overrideStartsAt: row.override_starts_at || null,
+  overrideEndsAt: row.override_ends_at || null,
+});
+
+const toCalendarOccurrenceRecord = (input) => ({
+  occurrenceId: input.occurrenceId,
+  seriesId: input.seriesId || null,
+  eventId: input.eventId || null,
+  title: input.title,
+  startsAt: input.startsAt,
+  endsAt: input.endsAt || null,
+  allDay: Boolean(input.allDay),
+  location: input.location || null,
+  description: input.description || null,
+  source: input.source,
+  timezone: input.timezone || HUB_DEFAULT_TIMEZONE,
+  attendees: input.attendees || null,
+  alerts: input.alerts || null,
+  isException: Boolean(input.isException),
+});
+
+const defaultDeepLink = (projectId, entityType, entityId) => {
+  if (entityType === 'task') {
+    return {
+      path: projectId ? `/projects/${projectId}?tab=tasks&taskId=${entityId}` : `/hub/tasks?taskId=${entityId}`,
+    };
+  }
+
+  if (entityType === 'note') {
+    return {
+      path: projectId ? `/projects/${projectId}?tab=notes&noteId=${entityId}` : '/hub',
+    };
+  }
+
+  if (entityType === 'file') {
+    return {
+      path: projectId ? `/projects/${projectId}?tab=files&path=${encodeURIComponent(entityId)}` : '/hub',
+    };
+  }
+
+  if (entityType === 'event') {
+    return {
+      path: projectId ? `/projects/${projectId}?tab=calendar&eventId=${entityId}` : `/hub/calendar?eventId=${entityId}`,
+    };
+  }
+
+  return {
+    path: projectId ? `/projects/${projectId}` : '/hub',
+  };
+};
+
+const parseJsonObject = (value, fallback = {}) => {
+  if (!value || typeof value !== 'string') {
+    return fallback;
+  }
+
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore parse errors and fall through.
+  }
+
+  return fallback;
+};
+
+const encodeTimelineCursor = (row) => toBase64Url(JSON.stringify({ createdAt: row.created_at, id: row.id }));
+
+const parseTimelineCursor = (cursorRaw) => {
+  const cursor = normalizeText(cursorRaw);
+  if (!cursor) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(fromBase64Url(cursor));
+    if (isIsoTimestamp(parsed?.createdAt) && normalizeText(parsed?.id)) {
+      return {
+        createdAt: parsed.createdAt,
+        id: normalizeText(parsed.id),
+      };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+};
+
+const toTimelineRecord = (row) => {
+  const payload = parseJsonObject(row.payload_json, {});
+  return {
+    id: row.id,
+    projectId: row.project_id || null,
+    actor: {
+      userId: row.actor_user_id,
+      name: row.actor_name,
+      email: row.actor_email,
+    },
+    type: row.type,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    summary: row.summary,
+    payload,
+    link: payload.link && typeof payload.link === 'object'
+      ? payload.link
+      : defaultDeepLink(row.project_id || null, row.entity_type, row.entity_id),
+    createdAt: row.created_at,
+    cursor: encodeTimelineCursor(row),
+  };
+};
+
+const toNotificationRecord = (row) => ({
+  id: row.id,
+  userId: row.user_id,
+  projectId: row.project_id || null,
+  type: row.type,
+  title: row.title,
+  body: row.body || null,
+  link: parseJsonObject(row.link_json, {}),
+  createdAt: row.created_at,
+  readAt: row.read_at || null,
 });
 
 const nextcloudAuthHeader = () => {
@@ -1694,6 +3363,56 @@ const fileNameFromRelativePath = (relativePath) => {
 
   const parts = normalized.split('/').filter(Boolean);
   return parts[parts.length - 1] || '';
+};
+
+const invalidPathResult = () => ({ status: 400, error: 'invalid_path' });
+
+const normalizeNextcloudRelativeInputPath = (value, { requireNonEmpty = false } = {}) => {
+  if (value === undefined || value === null || value === '') {
+    return requireNonEmpty ? null : '';
+  }
+
+  const raw = String(value).trim();
+  if (!raw) {
+    return requireNonEmpty ? null : '';
+  }
+
+  if (raw.includes('\\')) {
+    return null;
+  }
+
+  const normalized = normalizeRelativeSafePath(raw);
+  if (normalized === null) {
+    return null;
+  }
+
+  if (requireNonEmpty && !normalized) {
+    return null;
+  }
+
+  return normalized;
+};
+
+const resolveNextcloudDavTargetPath = (nextcloudFolder, relativePathRaw, { requireNonEmpty = false } = {}) => {
+  const relativePath = normalizeNextcloudRelativeInputPath(relativePathRaw, { requireNonEmpty });
+  if (relativePath === null) {
+    return invalidPathResult();
+  }
+
+  const absolutePath = joinAbsolutePath(nextcloudFolder, relativePath);
+  if (!absolutePath) {
+    return invalidPathResult();
+  }
+
+  if (relativePathFromBase(nextcloudFolder, absolutePath) === null) {
+    return invalidPathResult();
+  }
+
+  return {
+    status: 200,
+    relativePath,
+    absolutePath,
+  };
 };
 
 const resolveHubProjectForUser = (user, projectId) => {
@@ -2217,6 +3936,10 @@ const deleteProjectOpenProjectWorkPackage = async (user, projectId, workPackageI
 };
 
 const resolveHubProjectNextcloudMapping = (user, projectId) => {
+  if (FILES_PROVIDER !== 'nextcloud') {
+    return { status: 503, error: `Unsupported FILES_PROVIDER=${FILES_PROVIDER}.` };
+  }
+
   const projectAccess = resolveHubProjectForUser(user, projectId);
   if (projectAccess.status !== 200) {
     return projectAccess;
@@ -2269,15 +3992,12 @@ const listProjectNextcloudFiles = async (user, projectId, relativePathRaw) => {
     return mapping;
   }
 
-  const requestedRelativePath = normalizeRelativeSafePath(relativePathRaw || '');
-  if (requestedRelativePath === null) {
-    return { status: 400, error: 'Invalid path: path cannot include traversal segments.' };
+  const target = resolveNextcloudDavTargetPath(mapping.nextcloudFolder, relativePathRaw || '');
+  if (target.status !== 200) {
+    return target;
   }
 
-  const requestedAbsolutePath = joinAbsolutePath(mapping.nextcloudFolder, requestedRelativePath);
-  if (!requestedAbsolutePath) {
-    return { status: 400, error: 'Invalid path: unable to resolve folder path.' };
-  }
+  const requestedAbsolutePath = target.absolutePath;
 
   try {
     const response = await nextcloudDavRequest(requestedAbsolutePath, {
@@ -2362,7 +4082,7 @@ const resolveUploadRelativePath = (pathRaw, filename) => {
     return filename;
   }
 
-  const normalized = normalizeRelativeSafePath(raw);
+  const normalized = normalizeNextcloudRelativeInputPath(raw);
   if (normalized === null) {
     return null;
   }
@@ -2405,16 +4125,18 @@ const uploadProjectNextcloudFile = async (user, projectId, request) => {
 
   const relativePath = resolveUploadRelativePath(form.fields.path, filename);
   if (!relativePath) {
-    return { status: 400, error: 'Invalid upload path.' };
+    return invalidPathResult();
   }
 
-  const absoluteTargetPath = joinAbsolutePath(mapping.nextcloudFolder, relativePath);
-  if (!absoluteTargetPath) {
-    return { status: 400, error: 'Invalid upload target path.' };
+  const target = resolveNextcloudDavTargetPath(mapping.nextcloudFolder, relativePath, {
+    requireNonEmpty: true,
+  });
+  if (target.status !== 200) {
+    return target;
   }
 
   try {
-    const uploadResponse = await nextcloudDavRequest(absoluteTargetPath, {
+    const uploadResponse = await nextcloudDavRequest(target.absolutePath, {
       method: 'PUT',
       headers: {
         'Content-Type': form.file.contentType || 'application/octet-stream',
@@ -2432,6 +4154,34 @@ const uploadProjectNextcloudFile = async (user, projectId, request) => {
         error: `Nextcloud upload failed (${uploadResponse.status}).`,
       };
     }
+
+    applyMutationSideEffects({
+      activity: {
+        projectId,
+        actorUserId: user.id,
+        type: 'file.uploaded',
+        entityType: 'file',
+        entityId: relativePath,
+        summary: `${user.name || user.email} uploaded file "${filename}"`,
+        payload: {
+          path: relativePath,
+          size: form.file.data.length,
+          link: defaultDeepLink(projectId, 'file', relativePath),
+        },
+      },
+      notifications: listProjectNotificationRecipients(projectId, user.id).map((recipientId) => ({
+        userId: recipientId,
+        projectId,
+        type: 'file.uploaded',
+        title: `File uploaded: ${filename}`,
+        body: `${user.name || user.email} uploaded a project file.`,
+        link: {
+          entityType: 'file',
+          path: relativePath,
+          projectId,
+        },
+      })),
+    });
 
     return {
       status: 200,
@@ -2453,18 +4203,17 @@ const downloadProjectNextcloudFile = async (user, projectId, relativePathRaw) =>
     return mapping;
   }
 
-  const relativePath = normalizeRelativeSafePath(relativePathRaw);
-  if (relativePath === null || !relativePath) {
-    return { status: 400, error: 'path query parameter is required and must be a safe relative path.' };
+  const target = resolveNextcloudDavTargetPath(mapping.nextcloudFolder, relativePathRaw, {
+    requireNonEmpty: true,
+  });
+  if (target.status !== 200) {
+    return target;
   }
 
-  const absolutePath = joinAbsolutePath(mapping.nextcloudFolder, relativePath);
-  if (!absolutePath) {
-    return { status: 400, error: 'Invalid download path.' };
-  }
+  const relativePath = target.relativePath;
 
   try {
-    const upstream = await nextcloudDavRequest(absolutePath, { method: 'GET' });
+    const upstream = await nextcloudDavRequest(target.absolutePath, { method: 'GET' });
     if (upstream.status === 404) {
       return { status: 404, error: 'Requested Nextcloud file not found.' };
     }
@@ -2493,14 +4242,18 @@ const deleteProjectNextcloudFile = async (user, projectId, relativePathRaw, allo
     return mapping;
   }
 
-  const relativePath = normalizeRelativeSafePath(relativePathRaw);
-  if (relativePath === null || !relativePath) {
-    return { status: 400, error: 'path query parameter is required and must be a safe relative path.' };
+  const target = resolveNextcloudDavTargetPath(mapping.nextcloudFolder, relativePathRaw, {
+    requireNonEmpty: true,
+  });
+  if (target.status !== 200) {
+    return target;
   }
+
+  const relativePath = target.relativePath;
 
   const fileBaseName = fileNameFromRelativePath(relativePath);
   if (!fileBaseName) {
-    return { status: 400, error: 'Invalid file path.' };
+    return invalidPathResult();
   }
 
   const isTestFile = fileBaseName.startsWith(nextcloudTestFilePrefix);
@@ -2513,13 +4266,8 @@ const deleteProjectNextcloudFile = async (user, projectId, relativePathRaw, allo
     }
   }
 
-  const absolutePath = joinAbsolutePath(mapping.nextcloudFolder, relativePath);
-  if (!absolutePath) {
-    return { status: 400, error: 'Invalid delete path.' };
-  }
-
   try {
-    const deleteResponse = await nextcloudDavRequest(absolutePath, { method: 'DELETE' });
+    const deleteResponse = await nextcloudDavRequest(target.absolutePath, { method: 'DELETE' });
     if (deleteResponse.status === 404) {
       return { status: 404, error: 'Requested Nextcloud file not found.' };
     }
@@ -2530,6 +4278,33 @@ const deleteProjectNextcloudFile = async (user, projectId, relativePathRaw, allo
         error: `Nextcloud delete failed (${deleteResponse.status}).`,
       };
     }
+
+    applyMutationSideEffects({
+      activity: {
+        projectId,
+        actorUserId: user.id,
+        type: 'file.deleted',
+        entityType: 'file',
+        entityId: relativePath,
+        summary: `${user.name || user.email} deleted file "${fileBaseName}"`,
+        payload: {
+          path: relativePath,
+          link: defaultDeepLink(projectId, 'file', relativePath),
+        },
+      },
+      notifications: listProjectNotificationRecipients(projectId, user.id).map((recipientId) => ({
+        userId: recipientId,
+        projectId,
+        type: 'file.deleted',
+        title: `File deleted: ${fileBaseName}`,
+        body: `${user.name || user.email} deleted a project file.`,
+        link: {
+          entityType: 'file',
+          path: relativePath,
+          projectId,
+        },
+      })),
+    });
 
     return {
       status: 200,
@@ -2657,7 +4432,48 @@ const createProject = async (user, payload) => {
   };
 };
 
-const createInvite = (ownerUser, payload) => {
+const readProjectDetailForUser = (user, projectId) => {
+  const access = resolveProjectAccessForUser(user, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  const row = projectDetailByIdStmt.get(user.id, normalizeProjectId(projectId));
+  if (!row) {
+    return { status: 404, error: 'Project not found.' };
+  }
+
+  const membershipRole = row.membership_role || (user.hub_role === 'owner' ? 'owner' : null);
+  return {
+    status: 200,
+    project: toProjectRecord({
+      ...row,
+      membership_role: membershipRole,
+    }),
+    integrations: {
+      openproject: {
+        id: normalizeText(row.openproject_project_id) || null,
+        ok: Boolean(normalizeText(row.openproject_project_id)),
+      },
+      nextcloud: {
+        folder: normalizeAbsoluteSafePath(row.nextcloud_folder || '') || null,
+        ok: Boolean(normalizeAbsoluteSafePath(row.nextcloud_folder || '')),
+      },
+    },
+  };
+};
+
+const listProjectMembersForUser = (user, projectId) => {
+  const access = resolveProjectAccessForUser(user, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  const members = listProjectMembersStmt.all(normalizeProjectId(projectId)).map(toProjectMemberRecord);
+  return { status: 200, members };
+};
+
+const createInvite = (actorUser, payload) => {
   const email = normalizeEmail(payload?.email);
   const projectId = normalizeProjectId(payload?.projectId);
   const membershipRole = payload?.membershipRole === 'viewer' ? 'viewer' : 'editor';
@@ -2688,12 +4504,12 @@ const createInvite = (ownerUser, payload) => {
     invite.email,
     invite.projectId,
     invite.membershipRole,
-    ownerUser.id,
+    actorUser.id,
     invite.token,
     invite.createdAt,
     invite.expiresAt,
   );
-  recordAuditEvent(ownerUser.id, 'invite.create', {
+  recordAuditEvent(actorUser.id, 'invite.create', {
     projectId,
     targetType: 'invite',
     targetId: invite.id,
@@ -2704,7 +4520,20 @@ const createInvite = (ownerUser, payload) => {
   return { status: 200, invite };
 };
 
-const assignProjectMember = (ownerUser, projectId, payload) => {
+const createProjectInvite = (actorUser, projectId, payload) => {
+  const access = resolveProjectAccessForUser(actorUser, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  return createInvite(actorUser, {
+    email: payload?.email,
+    projectId: normalizeProjectId(projectId),
+    membershipRole: payload?.membershipRole || 'editor',
+  });
+};
+
+const assignProjectMember = (actorUser, projectId, payload) => {
   const email = normalizeEmail(payload?.email);
   const membershipRole = payload?.membershipRole === 'viewer' ? 'viewer' : 'editor';
 
@@ -2739,7 +4568,7 @@ const assignProjectMember = (ownerUser, projectId, payload) => {
     createMembership(existingUser.id, projectId, membershipRole);
   }
 
-  recordAuditEvent(ownerUser.id, 'membership.assign', {
+  recordAuditEvent(actorUser.id, 'membership.assign', {
     projectId,
     targetType: 'membership',
     targetId: existingUser.id,
@@ -2759,7 +4588,16 @@ const assignProjectMember = (ownerUser, projectId, payload) => {
   };
 };
 
-const removeProjectMember = (ownerUser, projectId, userId) => {
+const addProjectMemberForUser = (actorUser, projectId, payload) => {
+  const access = resolveProjectAccessForUser(actorUser, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  return assignProjectMember(actorUser, normalizeProjectId(projectId), payload);
+};
+
+const removeProjectMember = (actorUser, projectId, userId) => {
   if (!projectExistsStmt.get(projectId)) {
     return { status: 404, error: 'Project not found.' };
   }
@@ -2775,7 +4613,7 @@ const removeProjectMember = (ownerUser, projectId, userId) => {
 
   deleteProjectMembershipByUserStmt.run(userId, projectId);
   const member = getUserByIdStmt.get(userId);
-  recordAuditEvent(ownerUser.id, 'membership.remove', {
+  recordAuditEvent(actorUser.id, 'membership.remove', {
     projectId,
     targetType: 'membership',
     targetId: userId,
@@ -2792,6 +4630,1084 @@ const removeProjectMember = (ownerUser, projectId, userId) => {
     },
   };
 };
+
+const removeProjectMemberForUser = (actorUser, projectId, userId) => {
+  const access = resolveProjectAccessForUser(actorUser, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  const target = getUserByIdStmt.get(userId);
+  if (!target) {
+    return { status: 404, error: 'User not found.' };
+  }
+
+  if (target.email && normalizeEmail(target.email) === normalizeEmail(actorUser.email)) {
+    return { status: 400, error: 'You cannot remove your own project membership.' };
+  }
+
+  return removeProjectMember(actorUser, normalizeProjectId(projectId), userId);
+};
+
+const validTaskRange = (startsAt, dueAt) => {
+  if (!startsAt || !dueAt) {
+    return true;
+  }
+
+  return new Date(startsAt).getTime() <= new Date(dueAt).getTime();
+};
+
+const matchesTaskFilters = (task, filters = {}) => {
+  if (filters.status && task.status !== filters.status) {
+    return false;
+  }
+
+  if (filters.assigneeUserId && task.assigneeUserId !== filters.assigneeUserId) {
+    return false;
+  }
+
+  if (filters.category && (task.category || '') !== filters.category) {
+    return false;
+  }
+
+  if (filters.dueStart) {
+    if (!task.dueAt || new Date(task.dueAt).getTime() < new Date(filters.dueStart).getTime()) {
+      return false;
+    }
+  }
+
+  if (filters.dueEnd) {
+    if (!task.dueAt || new Date(task.dueAt).getTime() > new Date(filters.dueEnd).getTime()) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+const resolveTaskForUser = (user, taskId) => {
+  const task = getTaskByIdStmt.get(taskId);
+  if (!task) {
+    return { status: 404, error: 'Task not found.' };
+  }
+
+  if (task.project_id) {
+    if (!isProjectAccessibleByUser(user, task.project_id)) {
+      return { status: 403, error: 'Forbidden: project membership required.' };
+    }
+    return { status: 200, task };
+  }
+
+  if (user.hub_role === 'owner' || task.created_by_user_id === user.id || task.assignee_user_id === user.id) {
+    return { status: 200, task };
+  }
+
+  return { status: 403, error: 'Forbidden: personal task access denied.' };
+};
+
+const canMutateTask = (user, taskRow) => {
+  if (user.hub_role === 'owner') {
+    return true;
+  }
+
+  if (taskRow.project_id) {
+    return isProjectAccessibleByUser(user, taskRow.project_id);
+  }
+
+  return taskRow.created_by_user_id === user.id;
+};
+
+const listProjectTasksForUser = (user, projectId, filters = {}) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const access = resolveProjectAccessForUser(user, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  const rows = listProjectTasksStmt.all(normalizeProjectId(projectId)).map(toTaskRecord);
+  const tasks = rows.filter((task) => matchesTaskFilters(task, filters));
+  return { status: 200, tasks };
+};
+
+const listMyTasksForUser = (user, filters = {}) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const rows = listMyTasksStmt.all(user.id, user.id).map(toTaskRecord);
+  const tasks = rows.filter((task) => matchesTaskFilters(task, filters));
+  return { status: 200, tasks };
+};
+
+const createTaskBase = (actorUser, payload, { projectId = null, personal = false } = {}) => {
+  const title = normalizeText(payload?.title);
+  if (!title) {
+    return { status: 400, error: 'title is required.' };
+  }
+
+  const description = normalizeNullableText(payload?.description, { max: 4000 });
+  const category = normalizeTaskCategory(payload?.category);
+  const startsAt = normalizeNullableIso(payload?.startsAt);
+  const dueAt = normalizeNullableIso(payload?.dueAt);
+  if ((payload?.startsAt && !startsAt) || (payload?.dueAt && !dueAt)) {
+    return { status: 400, error: 'startsAt/dueAt must be valid ISO timestamps when provided.' };
+  }
+
+  if (!validTaskRange(startsAt, dueAt)) {
+    return { status: 400, error: 'startsAt must be before or equal to dueAt.' };
+  }
+
+  let assigneeUserId = normalizeText(payload?.assigneeUserId || '');
+  if (personal) {
+    if (assigneeUserId && assigneeUserId !== actorUser.id) {
+      return { status: 400, error: 'Personal tasks can only be assigned to yourself.' };
+    }
+    assigneeUserId = actorUser.id;
+  } else if (assigneeUserId) {
+    const assigneeCheck = ensureProjectMemberExists(projectId, assigneeUserId);
+    if (assigneeCheck.status !== 200) {
+      return assigneeCheck;
+    }
+  }
+
+  const id = `task_${randomUUID()}`;
+  const timestamp = nowIso();
+  insertTaskStmt.run(
+    id,
+    projectId,
+    title,
+    description,
+    'open',
+    category,
+    startsAt,
+    dueAt,
+    actorUser.id,
+    actorUser.id,
+    timestamp,
+    timestamp,
+    null,
+  );
+
+  if (assigneeUserId) {
+    upsertTaskAssigneeStmt.run(id, assigneeUserId, actorUser.id, timestamp);
+  }
+
+  const created = getTaskByIdStmt.get(id);
+  const task = created ? toTaskRecord(created) : null;
+  if (!task) {
+    return { status: 500, error: 'Task creation failed.' };
+  }
+
+  const notifications = [];
+  if (task.assigneeUserId && task.assigneeUserId !== actorUser.id) {
+    notifications.push({
+      userId: task.assigneeUserId,
+      projectId: task.projectId,
+      type: 'task.assigned',
+      title: `Task assigned: ${task.title}`,
+      body: `${actorUser.name || actorUser.email} assigned a task to you.`,
+      link: {
+        entityType: 'task',
+        taskId: task.id,
+        projectId: task.projectId,
+      },
+    });
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: task.projectId,
+      actorUserId: actorUser.id,
+      type: 'task.created',
+      entityType: 'task',
+      entityId: task.id,
+      summary: `${actorUser.name || actorUser.email} created task "${task.title}"`,
+      payload: {
+        status: task.status,
+        assigneeUserId: task.assigneeUserId,
+        projectId: task.projectId,
+      },
+    },
+    notifications,
+  });
+
+  return { status: 200, task };
+};
+
+const createProjectTaskForUser = (user, projectId, payload) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const access = resolveProjectAccessForUser(user, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  return createTaskBase(user, payload, { projectId: normalizeProjectId(projectId), personal: false });
+};
+
+const createPersonalTaskForUser = (user, payload) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  return createTaskBase(user, payload, { projectId: null, personal: true });
+};
+
+const updateTaskForUser = (user, taskId, payload, { expectedProjectId = null, muteSideEffects = false } = {}) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const resolved = resolveTaskForUser(user, taskId);
+  if (resolved.status !== 200) {
+    return resolved;
+  }
+
+  const current = resolved.task;
+  if (expectedProjectId !== null && normalizeProjectId(expectedProjectId) !== normalizeProjectId(current.project_id || '')) {
+    return { status: 404, error: 'Task not found for this project.' };
+  }
+
+  if (!canMutateTask(user, current)) {
+    return { status: 403, error: 'Forbidden: task mutation denied.' };
+  }
+
+  const title = payload?.title !== undefined ? normalizeText(payload.title) : current.title;
+  if (!title) {
+    return { status: 400, error: 'title cannot be empty.' };
+  }
+
+  const description =
+    payload?.description !== undefined
+      ? normalizeNullableText(payload.description, { max: 4000 })
+      : current.description || null;
+  const category = payload?.category !== undefined ? normalizeTaskCategory(payload.category) : current.category || null;
+  const startsAt =
+    payload?.startsAt !== undefined
+      ? normalizeNullableIso(payload.startsAt)
+      : current.starts_at || null;
+  const dueAt = payload?.dueAt !== undefined ? normalizeNullableIso(payload.dueAt) : current.due_at || null;
+  if ((payload?.startsAt !== undefined && payload?.startsAt && !startsAt) || (payload?.dueAt !== undefined && payload?.dueAt && !dueAt)) {
+    return { status: 400, error: 'startsAt/dueAt must be valid ISO timestamps when provided.' };
+  }
+
+  if (!validTaskRange(startsAt, dueAt)) {
+    return { status: 400, error: 'startsAt must be before or equal to dueAt.' };
+  }
+
+  let status = current.status;
+  if (payload?.status !== undefined) {
+    status = normalizeTaskStatus(payload.status, status);
+  }
+  if (!['open', 'done'].includes(status)) {
+    return { status: 400, error: 'status must be open or done.' };
+  }
+
+  let assigneeUserId;
+  let assigneeUpdated = false;
+  if (payload?.assigneeUserId !== undefined) {
+    assigneeUpdated = true;
+    assigneeUserId = normalizeText(String(payload.assigneeUserId || ''));
+    if (!current.project_id) {
+      if (assigneeUserId && assigneeUserId !== current.created_by_user_id) {
+        return { status: 400, error: 'Personal task assignee must be the task owner.' };
+      }
+      assigneeUserId = current.created_by_user_id;
+    } else if (assigneeUserId) {
+      const assigneeCheck = ensureProjectMemberExists(current.project_id, assigneeUserId);
+      if (assigneeCheck.status !== 200) {
+        return assigneeCheck;
+      }
+    }
+  } else {
+    assigneeUserId = current.assignee_user_id || null;
+  }
+
+  const timestamp = nowIso();
+  const completedAt = status === 'done' ? current.completed_at || timestamp : null;
+  updateTaskStmt.run(
+    title,
+    description,
+    status,
+    category,
+    startsAt,
+    dueAt,
+    user.id,
+    timestamp,
+    completedAt,
+    taskId,
+  );
+
+  if (assigneeUpdated) {
+    if (assigneeUserId) {
+      upsertTaskAssigneeStmt.run(taskId, assigneeUserId, user.id, timestamp);
+    } else {
+      deleteTaskAssigneeStmt.run(taskId);
+    }
+  }
+
+  const updatedRow = getTaskByIdStmt.get(taskId);
+  const task = updatedRow ? toTaskRecord(updatedRow) : null;
+  if (!task) {
+    return { status: 500, error: 'Task update failed.' };
+  }
+
+  const notifications = [];
+  if (assigneeUpdated && task.assigneeUserId && task.assigneeUserId !== user.id && task.assigneeUserId !== current.assignee_user_id) {
+    notifications.push({
+      userId: task.assigneeUserId,
+      projectId: task.projectId,
+      type: 'task.assigned',
+      title: `Task assigned: ${task.title}`,
+      body: `${user.name || user.email} assigned a task to you.`,
+      link: {
+        entityType: 'task',
+        taskId: task.id,
+        projectId: task.projectId,
+      },
+    });
+  }
+
+  if (!muteSideEffects) {
+    applyMutationSideEffects({
+      activity: {
+        projectId: task.projectId,
+        actorUserId: user.id,
+        type: assigneeUpdated ? 'task.assigned' : 'task.updated',
+        entityType: 'task',
+        entityId: task.id,
+        summary: `${user.name || user.email} updated task "${task.title}"`,
+        payload: {
+          status: task.status,
+          assigneeUserId: task.assigneeUserId,
+        },
+      },
+      notifications,
+    });
+  }
+
+  return { status: 200, task };
+};
+
+const completeTaskForUser = (user, taskId, { expectedProjectId = null } = {}) => {
+  const result = updateTaskForUser(user, taskId, { status: 'done' }, { expectedProjectId, muteSideEffects: true });
+  if (result.status !== 200 || !result.task) {
+    return result;
+  }
+
+  const task = result.task;
+  if (task.projectId) {
+    const recipients = listProjectNotificationRecipients(task.projectId, user.id);
+    for (const recipientId of recipients) {
+      createNotification({
+        userId: recipientId,
+        projectId: task.projectId,
+        type: 'task.completed',
+        title: `Task completed: ${task.title}`,
+        body: `${user.name || user.email} marked a task as done.`,
+        link: {
+          entityType: 'task',
+          taskId: task.id,
+          projectId: task.projectId,
+        },
+      });
+    }
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: task.projectId,
+      actorUserId: user.id,
+      type: 'task.completed',
+      entityType: 'task',
+      entityId: task.id,
+      summary: `${user.name || user.email} completed task "${task.title}"`,
+      payload: {
+        status: task.status,
+      },
+    },
+  });
+
+  return result;
+};
+
+const reopenTaskForUser = (user, taskId, { expectedProjectId = null } = {}) => {
+  const result = updateTaskForUser(user, taskId, { status: 'open' }, { expectedProjectId, muteSideEffects: true });
+  if (result.status !== 200 || !result.task) {
+    return result;
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: result.task.projectId,
+      actorUserId: user.id,
+      type: 'task.reopened',
+      entityType: 'task',
+      entityId: result.task.id,
+      summary: `${user.name || user.email} reopened task "${result.task.title}"`,
+      payload: {
+        status: result.task.status,
+      },
+    },
+  });
+
+  return result;
+};
+
+const deleteTaskForUser = (user, taskId, { expectedProjectId = null } = {}) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const resolved = resolveTaskForUser(user, taskId);
+  if (resolved.status !== 200) {
+    return resolved;
+  }
+
+  const task = resolved.task;
+  if (expectedProjectId !== null && normalizeProjectId(expectedProjectId) !== normalizeProjectId(task.project_id || '')) {
+    return { status: 404, error: 'Task not found for this project.' };
+  }
+
+  if (!canMutateTask(user, task)) {
+    return { status: 403, error: 'Forbidden: task mutation denied.' };
+  }
+
+  const deleted = deleteTaskStmt.run(taskId);
+  if (!deleted?.changes) {
+    return { status: 404, error: 'Task not found.' };
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: task.project_id || null,
+      actorUserId: user.id,
+      type: 'task.deleted',
+      entityType: 'task',
+      entityId: taskId,
+      summary: `${user.name || user.email} deleted task "${task.title}"`,
+      payload: {
+        status: task.status,
+      },
+    },
+  });
+
+  return { status: 200, deleted: true };
+};
+
+const startTaskTimerForUser = (user, taskId) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const resolved = resolveTaskForUser(user, taskId);
+  if (resolved.status !== 200) {
+    return resolved;
+  }
+
+  const running = getRunningTaskTimeEntryStmt.get(taskId, user.id);
+  if (running) {
+    return { status: 409, error: 'Timer is already running for this task.' };
+  }
+
+  const timestamp = nowIso();
+  const entryId = `tte_${randomUUID()}`;
+  insertTaskTimeEntryStmt.run(entryId, taskId, user.id, timestamp, null, null, null);
+  const entry = getTaskTimeEntryByIdStmt.get(entryId);
+  if (!entry) {
+    return { status: 500, error: 'Failed to start timer.' };
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: resolved.task.project_id || null,
+      actorUserId: user.id,
+      type: 'task.timer.started',
+      entityType: 'task',
+      entityId: taskId,
+      summary: `${user.name || user.email} started a task timer`,
+      payload: {
+        taskId,
+        timeEntryId: entryId,
+      },
+    },
+  });
+
+  return { status: 200, timeEntry: toTaskTimeEntryRecord(entry) };
+};
+
+const stopTaskTimerForUser = (user, taskId, payload) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const resolved = resolveTaskForUser(user, taskId);
+  if (resolved.status !== 200) {
+    return resolved;
+  }
+
+  const running = getRunningTaskTimeEntryStmt.get(taskId, user.id);
+  if (!running) {
+    return { status: 404, error: 'No running timer found for this task.' };
+  }
+
+  const endedAt = nowIso();
+  const durationSeconds = Math.max(0, Math.floor((new Date(endedAt).getTime() - new Date(running.started_at).getTime()) / 1000));
+  const note = normalizeNullableText(payload?.note, { max: 600 });
+  updateTaskTimeEntryStopStmt.run(endedAt, durationSeconds, note, running.id);
+  const stopped = getTaskTimeEntryByIdStmt.get(running.id);
+  if (!stopped) {
+    return { status: 500, error: 'Failed to stop timer.' };
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: resolved.task.project_id || null,
+      actorUserId: user.id,
+      type: 'task.timer.stopped',
+      entityType: 'task',
+      entityId: taskId,
+      summary: `${user.name || user.email} stopped a task timer`,
+      payload: {
+        taskId,
+        timeEntryId: running.id,
+        durationSeconds,
+      },
+    },
+  });
+
+  return { status: 200, timeEntry: toTaskTimeEntryRecord(stopped) };
+};
+
+const listTaskTimeEntriesForUser = (user, taskId) => {
+  const providerCheck = ensureTasksProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const resolved = resolveTaskForUser(user, taskId);
+  if (resolved.status !== 200) {
+    return resolved;
+  }
+
+  const entries = listTaskTimeEntriesStmt.all(taskId).map(toTaskTimeEntryRecord);
+  return { status: 200, timeEntries: entries };
+};
+
+const normalizeCalendarRange = (startRaw, endRaw) => {
+  const start = startRaw ? normalizeNullableIso(startRaw) : null;
+  const end = endRaw ? normalizeNullableIso(endRaw) : null;
+  if ((startRaw && !start) || (endRaw && !end)) {
+    return { status: 400, error: 'start/end must be valid ISO timestamps when provided.' };
+  }
+  if (start && end && new Date(start).getTime() > new Date(end).getTime()) {
+    return { status: 400, error: 'start must be before or equal to end.' };
+  }
+  return { status: 200, start, end };
+};
+
+const calendarEventIntersectsRange = (eventRecord, start, end) => {
+  if (!start && !end) {
+    return true;
+  }
+
+  const startsAtMs = new Date(eventRecord.startsAt).getTime();
+  const endsAtMs = new Date(eventRecord.endsAt || eventRecord.startsAt).getTime();
+  const rangeStartMs = start ? new Date(start).getTime() : Number.NEGATIVE_INFINITY;
+  const rangeEndMs = end ? new Date(end).getTime() : Number.POSITIVE_INFINITY;
+
+  return endsAtMs >= rangeStartMs && startsAtMs <= rangeEndMs;
+};
+
+const resolveCalendarEventForUser = (user, eventId) => {
+  const event = getCalendarEventByIdStmt.get(eventId);
+  if (!event) {
+    return { status: 404, error: 'Calendar event not found.' };
+  }
+
+  if (event.project_id) {
+    if (!isProjectAccessibleByUser(user, event.project_id)) {
+      return { status: 403, error: 'Forbidden: project membership required.' };
+    }
+    return { status: 200, event };
+  }
+
+  if (user.hub_role === 'owner' || event.created_by_user_id === user.id) {
+    return { status: 200, event };
+  }
+
+  return { status: 403, error: 'Forbidden: personal calendar access denied.' };
+};
+
+const normalizeCalendarEventInput = (payload, existing = null) => {
+  const title =
+    payload?.title !== undefined
+      ? normalizeText(payload.title)
+      : existing
+        ? existing.title
+        : '';
+  if (!title) {
+    return { status: 400, error: 'title is required.' };
+  }
+
+  const startsAt =
+    payload?.startsAt !== undefined
+      ? normalizeNullableIso(payload.startsAt)
+      : existing
+        ? existing.starts_at
+        : null;
+  if (!startsAt) {
+    return { status: 400, error: 'startsAt is required and must be a valid ISO timestamp.' };
+  }
+
+  const endsAt =
+    payload?.endsAt !== undefined
+      ? normalizeNullableIso(payload.endsAt)
+      : existing
+        ? existing.ends_at
+        : null;
+  if (payload?.endsAt !== undefined && payload?.endsAt && !endsAt) {
+    return { status: 400, error: 'endsAt must be a valid ISO timestamp when provided.' };
+  }
+
+  if (endsAt && new Date(endsAt).getTime() < new Date(startsAt).getTime()) {
+    return { status: 400, error: 'endsAt must be after startsAt.' };
+  }
+
+  const allDay =
+    payload?.allDay !== undefined
+      ? normalizeBoolean(payload.allDay, false)
+      : existing
+        ? existing.all_day === 1
+        : false;
+  const description =
+    payload?.description !== undefined
+      ? normalizeNullableText(payload.description, { max: 5000 })
+      : existing
+        ? existing.description || null
+        : null;
+  const location =
+    payload?.location !== undefined
+      ? normalizeNullableText(payload.location, { max: 500 })
+      : existing
+        ? existing.location || null
+        : null;
+
+  return {
+    status: 200,
+    input: {
+      title,
+      startsAt,
+      endsAt,
+      allDay,
+      description,
+      location,
+    },
+  };
+};
+
+const listProjectCalendarForUser = (user, projectId, { start = null, end = null } = {}) => {
+  const providerCheck = ensureCalendarProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const access = resolveProjectAccessForUser(user, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  const events = listProjectCalendarEventsStmt
+    .all(normalizeProjectId(projectId))
+    .map(toCalendarEventRecord)
+    .filter((event) => calendarEventIntersectsRange(event, start, end));
+  return { status: 200, events };
+};
+
+const listPersonalCalendarForUser = (user, { start = null, end = null } = {}) => {
+  const providerCheck = ensureCalendarProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const events = listPersonalCalendarEventsStmt
+    .all(user.id)
+    .map(toCalendarEventRecord)
+    .filter((event) => calendarEventIntersectsRange(event, start, end));
+  return { status: 200, events };
+};
+
+const createCalendarEventForUser = (user, payload, { projectId = null } = {}) => {
+  const providerCheck = ensureCalendarProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  if (projectId) {
+    const access = resolveProjectAccessForUser(user, projectId);
+    if (access.status !== 200) {
+      return access;
+    }
+  }
+
+  const normalized = normalizeCalendarEventInput(payload);
+  if (normalized.status !== 200) {
+    return normalized;
+  }
+
+  const id = `evt_${randomUUID()}`;
+  const timestamp = nowIso();
+  insertCalendarEventStmt.run(
+    id,
+    projectId,
+    normalized.input.title,
+    normalized.input.description,
+    normalized.input.startsAt,
+    normalized.input.endsAt,
+    normalized.input.allDay ? 1 : 0,
+    normalized.input.location,
+    user.id,
+    user.id,
+    timestamp,
+    timestamp,
+  );
+
+  const created = getCalendarEventByIdStmt.get(id);
+  const event = created ? toCalendarEventRecord(created) : null;
+  if (!event) {
+    return { status: 500, error: 'Calendar event creation failed.' };
+  }
+
+  const notifications = [];
+  if (event.projectId) {
+    const recipients = listProjectNotificationRecipients(event.projectId, user.id);
+    for (const recipientId of recipients) {
+      notifications.push({
+        userId: recipientId,
+        projectId: event.projectId,
+        type: 'calendar.event.created',
+        title: `Calendar event created: ${event.title}`,
+        body: `${user.name || user.email} added a project event.`,
+        link: {
+          entityType: 'calendar_event',
+          eventId: event.id,
+          projectId: event.projectId,
+        },
+      });
+    }
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: event.projectId,
+      actorUserId: user.id,
+      type: 'event.created',
+      entityType: 'event',
+      entityId: event.id,
+      summary: `${user.name || user.email} created event "${event.title}"`,
+      payload: {
+        startsAt: event.startsAt,
+        endsAt: event.endsAt,
+      },
+    },
+    notifications,
+  });
+
+  return { status: 200, event };
+};
+
+const updateCalendarEventForUser = (user, eventId, payload, { expectedProjectId = null } = {}) => {
+  const providerCheck = ensureCalendarProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const resolved = resolveCalendarEventForUser(user, eventId);
+  if (resolved.status !== 200) {
+    return resolved;
+  }
+
+  const current = resolved.event;
+  const currentProjectId = normalizeProjectId(current.project_id || '');
+  if (expectedProjectId !== null && normalizeProjectId(expectedProjectId || '') !== currentProjectId) {
+    return { status: 404, error: 'Calendar event not found for this scope.' };
+  }
+
+  if (!current.project_id && current.created_by_user_id !== user.id && user.hub_role !== 'owner') {
+    return { status: 403, error: 'Forbidden: only the creator can update personal events.' };
+  }
+
+  const normalized = normalizeCalendarEventInput(payload, current);
+  if (normalized.status !== 200) {
+    return normalized;
+  }
+
+  const timestamp = nowIso();
+  updateCalendarEventStmt.run(
+    normalized.input.title,
+    normalized.input.description,
+    normalized.input.startsAt,
+    normalized.input.endsAt,
+    normalized.input.allDay ? 1 : 0,
+    normalized.input.location,
+    user.id,
+    timestamp,
+    eventId,
+  );
+
+  const updated = getCalendarEventByIdStmt.get(eventId);
+  const event = updated ? toCalendarEventRecord(updated) : null;
+  if (!event) {
+    return { status: 500, error: 'Calendar event update failed.' };
+  }
+
+  const notifications = [];
+  if (event.projectId) {
+    const recipients = listProjectNotificationRecipients(event.projectId, user.id);
+    for (const recipientId of recipients) {
+      notifications.push({
+        userId: recipientId,
+        projectId: event.projectId,
+        type: 'calendar.event.updated',
+        title: `Calendar event updated: ${event.title}`,
+        body: `${user.name || user.email} updated a project event.`,
+        link: {
+          entityType: 'calendar_event',
+          eventId: event.id,
+          projectId: event.projectId,
+        },
+      });
+    }
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: event.projectId,
+      actorUserId: user.id,
+      type: 'event.updated',
+      entityType: 'event',
+      entityId: event.id,
+      summary: `${user.name || user.email} updated event "${event.title}"`,
+      payload: {
+        startsAt: event.startsAt,
+        endsAt: event.endsAt,
+      },
+    },
+    notifications,
+  });
+
+  return { status: 200, event };
+};
+
+const deleteCalendarEventForUser = (user, eventId, { expectedProjectId = null } = {}) => {
+  const providerCheck = ensureCalendarProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  const resolved = resolveCalendarEventForUser(user, eventId);
+  if (resolved.status !== 200) {
+    return resolved;
+  }
+
+  const current = resolved.event;
+  const currentProjectId = normalizeProjectId(current.project_id || '');
+  if (expectedProjectId !== null && normalizeProjectId(expectedProjectId || '') !== currentProjectId) {
+    return { status: 404, error: 'Calendar event not found for this scope.' };
+  }
+
+  if (!current.project_id && current.created_by_user_id !== user.id && user.hub_role !== 'owner') {
+    return { status: 403, error: 'Forbidden: only the creator can delete personal events.' };
+  }
+
+  const deleted = deleteCalendarEventStmt.run(eventId);
+  if (!deleted?.changes) {
+    return { status: 404, error: 'Calendar event not found.' };
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: current.project_id || null,
+      actorUserId: user.id,
+      type: 'event.deleted',
+      entityType: 'event',
+      entityId: eventId,
+      summary: `${user.name || user.email} deleted event "${current.title}"`,
+      payload: {
+        startsAt: current.starts_at,
+        endsAt: current.ends_at,
+      },
+    },
+  });
+
+  return { status: 200, deleted: true };
+};
+
+const escapeIcsText = (value) =>
+  String(value || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+
+const toIcsDateTime = (isoTimestamp) => {
+  const iso = new Date(isoTimestamp).toISOString();
+  return iso.replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+};
+
+const toIcsDate = (isoTimestamp) => new Date(isoTimestamp).toISOString().slice(0, 10).replace(/-/g, '');
+
+const nextDayIcsDate = (isoTimestamp) => {
+  const date = new Date(isoTimestamp);
+  date.setUTCDate(date.getUTCDate() + 1);
+  return toIcsDate(date.toISOString());
+};
+
+const buildCalendarIcs = ({ calendarName, events }) => {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Eshaan OS Hub//Calendar//EN',
+    'CALSCALE:GREGORIAN',
+    `X-WR-CALNAME:${escapeIcsText(calendarName)}`,
+  ];
+
+  const stamp = toIcsDateTime(nowIso());
+  for (const event of events) {
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:${escapeIcsText(`${event.id}@eshaan-os`)}`);
+    lines.push(`DTSTAMP:${stamp}`);
+    if (event.allDay) {
+      lines.push(`DTSTART;VALUE=DATE:${toIcsDate(event.startsAt)}`);
+      lines.push(`DTEND;VALUE=DATE:${nextDayIcsDate(event.endsAt || event.startsAt)}`);
+    } else {
+      lines.push(`DTSTART:${toIcsDateTime(event.startsAt)}`);
+      if (event.endsAt) {
+        lines.push(`DTEND:${toIcsDateTime(event.endsAt)}`);
+      }
+    }
+    lines.push(`SUMMARY:${escapeIcsText(event.title)}`);
+    if (event.description) {
+      lines.push(`DESCRIPTION:${escapeIcsText(event.description)}`);
+    }
+    if (event.location) {
+      lines.push(`LOCATION:${escapeIcsText(event.location)}`);
+    }
+    lines.push('END:VEVENT');
+  }
+
+  lines.push('END:VCALENDAR');
+  return `${lines.join('\r\n')}\r\n`;
+};
+
+const listProjectTimelineForUser = (user, projectId, { limit = 50, cursor = null } = {}) => {
+  const access = resolveProjectAccessForUser(user, projectId);
+  if (access.status !== 200) {
+    return access;
+  }
+
+  const safeLimit = normalizeLimit(limit, 50, 1, 100);
+  const fetchLimit = safeLimit + 1;
+  const parsedCursor = parseTimelineCursor(cursor);
+  const rows = parsedCursor
+    ? listProjectTimelineWithCursorStmt.all(
+      normalizeProjectId(projectId),
+      parsedCursor.createdAt,
+      parsedCursor.createdAt,
+      parsedCursor.id,
+      fetchLimit,
+    )
+    : listProjectTimelineStmt.all(normalizeProjectId(projectId), fetchLimit);
+
+  const page = rows.slice(0, safeLimit).map(toTimelineRecord);
+  const hasMore = rows.length > safeLimit;
+  const nextCursor = hasMore && page.length > 0 ? page[page.length - 1].cursor : null;
+  return {
+    status: 200,
+    timeline: page,
+    pageInfo: {
+      hasMore,
+      nextCursor,
+    },
+  };
+};
+
+const listNotificationsForUser = (user, { limit = 100, unreadOnly = false } = {}) => {
+  const safeLimit = normalizeLimit(limit, 100, 1, 250);
+  const rows = listNotificationsByUserStmt.all(user.id, safeLimit).map(toNotificationRecord);
+  const notifications = unreadOnly ? rows.filter((row) => !row.readAt) : rows;
+  return {
+    status: 200,
+    notifications,
+  };
+};
+
+const markNotificationReadForUser = (user, notificationId) => {
+  const existing = getNotificationByIdStmt.get(notificationId, user.id);
+  if (!existing) {
+    return { status: 404, error: 'Notification not found.' };
+  }
+
+  if (!existing.read_at) {
+    markNotificationReadStmt.run(nowIso(), notificationId, user.id);
+  }
+
+  const refreshed = getNotificationByIdStmt.get(notificationId, user.id);
+  return {
+    status: 200,
+    notification: toNotificationRecord(refreshed),
+  };
+};
+
+const sqliteTasksProvider = {
+  id: 'sqlite',
+  listProjectTasks: (user, projectId, filters) => listProjectTasksForUser(user, projectId, filters),
+  listMyTasks: (user, filters) => listMyTasksForUser(user, filters),
+  createProjectTask: (user, projectId, payload) => createProjectTaskForUser(user, projectId, payload),
+  createPersonalTask: (user, payload) => createPersonalTaskForUser(user, payload),
+  updateTask: (user, taskId, payload, options) => updateTaskForUser(user, taskId, payload, options),
+  deleteTask: (user, taskId, options) => deleteTaskForUser(user, taskId, options),
+  completeTask: (user, taskId, options) => completeTaskForUser(user, taskId, options),
+  reopenTask: (user, taskId, options) => reopenTaskForUser(user, taskId, options),
+  startTimer: (user, taskId) => startTaskTimerForUser(user, taskId),
+  stopTimer: (user, taskId, payload) => stopTaskTimerForUser(user, taskId, payload),
+  listTimeEntries: (user, taskId) => listTaskTimeEntriesForUser(user, taskId),
+};
+
+const sqliteCalendarProvider = {
+  id: 'sqlite',
+  listProjectEvents: (user, projectId, range) => listProjectCalendarForUser(user, projectId, range),
+  listPersonalEvents: (user, range) => listPersonalCalendarForUser(user, range),
+  createProjectEvent: (user, projectId, payload) => createCalendarEventForUser(user, payload, { projectId }),
+  createPersonalEvent: (user, payload) => createCalendarEventForUser(user, payload, { projectId: null }),
+  updateProjectEvent: (user, eventId, payload, options) => updateCalendarEventForUser(user, eventId, payload, options),
+  deleteProjectEvent: (user, eventId, options) => deleteCalendarEventForUser(user, eventId, options),
+  buildIcs: ({ calendarName, events }) => buildCalendarIcs({ calendarName, events }),
+};
+
+const tasksProvidersById = {
+  sqlite: sqliteTasksProvider,
+};
+
+const calendarProvidersById = {
+  sqlite: sqliteCalendarProvider,
+};
+
+const activeTasksProvider = tasksProvidersById[TASKS_PROVIDER] || null;
+const activeCalendarProvider = calendarProvidersById[CALENDAR_PROVIDER] || null;
 
 const deleteProjectLocalData = (ownerUser, projectId) => {
   const project = projectExistsStmt.get(projectId);
@@ -3023,6 +5939,32 @@ const createProjectNote = (user, projectId, payload) => {
     title,
     revisionId,
   });
+  applyMutationSideEffects({
+    activity: {
+      projectId,
+      actorUserId: user.id,
+      type: 'note.created',
+      entityType: 'note',
+      entityId: note.id,
+      summary: `${user.name || user.email} created note "${title}"`,
+      payload: {
+        noteId: note.id,
+        link: defaultDeepLink(projectId, 'note', note.id),
+      },
+    },
+    notifications: listProjectNotificationRecipients(projectId, user.id).map((recipientId) => ({
+      userId: recipientId,
+      projectId,
+      type: 'note.updated',
+      title: `Note updated: ${title}`,
+      body: `${user.name || user.email} created a note.`,
+      link: {
+        entityType: 'note',
+        noteId: note.id,
+        projectId,
+      },
+    })),
+  });
   return { status: 200, note: refreshed ? toNoteRecordForUser(refreshed, user.id) : note };
 };
 
@@ -3041,6 +5983,20 @@ const updateProjectNote = (user, projectId, noteId, payload) => {
       targetType: 'note',
       targetId: noteId,
       title: existing.title,
+    });
+    applyMutationSideEffects({
+      activity: {
+        projectId,
+        actorUserId: user.id,
+        type: 'note.archived',
+        entityType: 'note',
+        entityId: noteId,
+        summary: `${user.name || user.email} archived note "${existing.title}"`,
+        payload: {
+          noteId,
+          link: defaultDeepLink(projectId, 'note', noteId),
+        },
+      },
     });
     return { status: 200, note: null };
   }
@@ -3088,6 +6044,33 @@ const updateProjectNote = (user, projectId, noteId, payload) => {
     targetId: noteId,
     title,
     revisionId: revisionId || null,
+  });
+  applyMutationSideEffects({
+    activity: {
+      projectId,
+      actorUserId: user.id,
+      type: 'note.updated',
+      entityType: 'note',
+      entityId: noteId,
+      summary: `${user.name || user.email} updated note "${title}"`,
+      payload: {
+        noteId,
+        revisionId: revisionId || null,
+        link: defaultDeepLink(projectId, 'note', noteId),
+      },
+    },
+    notifications: listProjectNotificationRecipients(projectId, user.id).map((recipientId) => ({
+      userId: recipientId,
+      projectId,
+      type: 'note.updated',
+      title: `Note updated: ${title}`,
+      body: `${user.name || user.email} updated a note.`,
+      link: {
+        entityType: 'note',
+        noteId,
+        projectId,
+      },
+    })),
   });
 
   return { status: 200, note: toNoteRecordForUser(refreshed, user.id) };
@@ -3140,6 +6123,33 @@ const createProjectNoteSnapshot = (user, projectId, noteId, payload) => {
     targetType: 'note',
     targetId: noteId,
     revisionId,
+  });
+  applyMutationSideEffects({
+    activity: {
+      projectId,
+      actorUserId: user.id,
+      type: 'note.updated',
+      entityType: 'note',
+      entityId: noteId,
+      summary: `${user.name || user.email} snapshotted note "${title}"`,
+      payload: {
+        noteId,
+        revisionId,
+        link: defaultDeepLink(projectId, 'note', noteId),
+      },
+    },
+    notifications: listProjectNotificationRecipients(projectId, user.id).map((recipientId) => ({
+      userId: recipientId,
+      projectId,
+      type: 'note.updated',
+      title: `Note updated: ${title}`,
+      body: `${user.name || user.email} updated a note snapshot.`,
+      link: {
+        entityType: 'note',
+        noteId,
+        projectId,
+      },
+    })),
   });
 
   return { status: 200, note: toNoteRecordForUser(refreshed, user.id) };
@@ -3194,6 +6204,33 @@ const createProjectNoteNotifyEvent = (user, projectId, noteId, payload) => {
     targetId: noteId,
     revisionId: existing.latest_revision_id || null,
     message: event.message,
+  });
+  applyMutationSideEffects({
+    activity: {
+      projectId,
+      actorUserId: user.id,
+      type: 'note.updated',
+      entityType: 'note',
+      entityId: noteId,
+      summary: `${user.name || user.email} notified collaborators about note activity`,
+      payload: {
+        noteId,
+        message: event.message,
+        link: defaultDeepLink(projectId, 'note', noteId),
+      },
+    },
+    notifications: listProjectNotificationRecipients(projectId, user.id).map((recipientId) => ({
+      userId: recipientId,
+      projectId,
+      type: 'note.updated',
+      title: 'Note updated',
+      body: `${user.name || user.email} shared a note update.`,
+      link: {
+        entityType: 'note',
+        noteId,
+        projectId,
+      },
+    })),
   });
 
   return { status: 200, event };
@@ -3410,6 +6447,9 @@ const server = createServer(async (request, response) => {
   const projectMembersCollectionMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/members$/,
   );
+  const projectInvitesCollectionMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/invites$/,
+  );
   const projectMemberItemMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/members\/(usr_[a-z0-9-]+)$/,
   );
@@ -3428,6 +6468,30 @@ const server = createServer(async (request, response) => {
   const projectNoteNotifyMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/notes\/(note_[a-z0-9-]+)\/notify$/,
   );
+  const projectTasksCollectionMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/tasks$/,
+  );
+  const projectTaskItemMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/tasks\/(task_[a-z0-9-]+)$/,
+  );
+  const projectTaskCompleteMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/tasks\/(task_[a-z0-9-]+)\/complete$/,
+  );
+  const projectTaskReopenMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/tasks\/(task_[a-z0-9-]+)\/reopen$/,
+  );
+  const projectCalendarCollectionMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/calendar$/,
+  );
+  const projectCalendarItemMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/calendar\/(evt_[a-z0-9-]+)$/,
+  );
+  const projectCalendarIcsMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/calendar\.ics$/,
+  );
+  const taskTimerStartMatch = requestUrl.pathname.match(/^\/api\/hub\/tasks\/(task_[a-z0-9-]+)\/timer\/start$/);
+  const taskTimerStopMatch = requestUrl.pathname.match(/^\/api\/hub\/tasks\/(task_[a-z0-9-]+)\/timer\/stop$/);
+  const taskTimeEntriesMatch = requestUrl.pathname.match(/^\/api\/hub\/tasks\/(task_[a-z0-9-]+)\/time-entries$/);
   const projectOpenProjectWorkPackagesMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/openproject\/work-packages$/,
   );
@@ -3446,9 +6510,13 @@ const server = createServer(async (request, response) => {
   const projectIntegrationsStatusMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/integrations\/status$/,
   );
+  const projectTimelineMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/timeline$/,
+  );
   const edgeAuthorizeMatch = requestUrl.pathname.match(/^\/api\/hub\/edge\/authorize\/([a-z0-9-]+)$/);
   const edgeOpenMatch = requestUrl.pathname.match(/^\/api\/hub\/edge\/open\/([a-z0-9-]+)$/);
   const inviteItemMatch = requestUrl.pathname.match(/^\/api\/hub\/invites\/(inv_[a-z0-9-]+)$/);
+  const notificationReadMatch = requestUrl.pathname.match(/^\/api\/hub\/notifications\/(ntf_[a-z0-9-]+)\/read$/);
 
   if (request.method === 'GET' && edgeAuthorizeMatch) {
     const serviceId = normalizeServiceId(edgeAuthorizeMatch[1]);
@@ -3557,6 +6625,8 @@ const server = createServer(async (request, response) => {
       json(200, {
         ok: true,
         issuer: KEYCLOAK_ISSUER,
+        audience: KEYCLOAK_AUDIENCES,
+        jwksUrl: KEYCLOAK_JWKS_URL,
         inviteOnly: true,
         ownerEmailConfigured: ownerConfigured(),
         ownerInvariant: 'email_only',
@@ -3567,6 +6637,7 @@ const server = createServer(async (request, response) => {
         collaborationWebsocketUrl: RESOLVED_HUB_COLLAB_WS_URL || null,
         recoveryHooksReady: Boolean(HUB_SNAPSHOT_RESTORE_WEBHOOK && HUB_REVERT_WINDOW_WEBHOOK),
         dbPath: HUB_DB_PATH,
+        providers: providersStatus(),
       }),
     );
     return;
@@ -3657,6 +6728,30 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (projectItemMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectItemMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = readProjectDetailForUser(identity.user, projectId);
+    send(
+      response,
+      json(
+        result.status,
+        result.status === 200
+          ? {
+            project: result.project,
+            integrations: result.integrations,
+          }
+          : { error: result.error },
+      ),
+    );
+    return;
+  }
+
   if (projectItemMatch && request.method === 'DELETE') {
     const projectId = normalizeProjectId(projectItemMatch[1]);
     const identity = await getOrCreateUser(request);
@@ -3677,7 +6772,7 @@ const server = createServer(async (request, response) => {
     return;
   }
 
-  if (projectMembersCollectionMatch && request.method === 'POST') {
+  if (projectMembersCollectionMatch && request.method === 'GET') {
     const projectId = normalizeProjectId(projectMembersCollectionMatch[1]);
     const identity = await getOrCreateUser(request);
     if (identity.status !== 200) {
@@ -3685,10 +6780,16 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    try {
-      requireOwner(identity.user);
-    } catch (error) {
-      send(response, json(403, { error: error instanceof Error ? error.message : 'Forbidden.' }));
+    const result = listProjectMembersForUser(identity.user, projectId);
+    send(response, json(result.status, result.status === 200 ? { members: result.members } : { error: result.error }));
+    return;
+  }
+
+  if (projectMembersCollectionMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectMembersCollectionMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
       return;
     }
 
@@ -3700,7 +6801,7 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    const result = assignProjectMember(identity.user, projectId, payload);
+    const result = addProjectMemberForUser(identity.user, projectId, payload);
     send(response, json(result.status, result.status === 200 ? { member: result.member } : { error: result.error }));
     return;
   }
@@ -3714,15 +6815,509 @@ const server = createServer(async (request, response) => {
       return;
     }
 
-    try {
-      requireOwner(identity.user);
-    } catch (error) {
-      send(response, json(403, { error: error instanceof Error ? error.message : 'Forbidden.' }));
+    const result = removeProjectMemberForUser(identity.user, projectId, userId);
+    send(response, json(result.status, result.status === 200 ? { member: result.member } : { error: result.error }));
+    return;
+  }
+
+  if (projectInvitesCollectionMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectInvitesCollectionMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
       return;
     }
 
-    const result = removeProjectMember(identity.user, projectId, userId);
-    send(response, json(result.status, result.status === 200 ? { member: result.member } : { error: result.error }));
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = createProjectInvite(identity.user, projectId, payload);
+    send(response, json(result.status, result.status === 200 ? { invite: result.invite } : { error: result.error }));
+    return;
+  }
+
+  if (requestUrl.pathname === '/api/hub/tasks' && request.method === 'GET') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const status = normalizeText(requestUrl.searchParams.get('status') || '').toLowerCase();
+    const filters = {
+      ...(status === 'open' || status === 'done' ? { status } : {}),
+    };
+    const result = activeTasksProvider
+      ? activeTasksProvider.listMyTasks(identity.user, filters)
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { tasks: result.tasks } : { error: result.error }));
+    return;
+  }
+
+  if (requestUrl.pathname === '/api/hub/tasks' && request.method === 'POST') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.createPersonalTask(identity.user, payload)
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { task: result.task } : { error: result.error }));
+    return;
+  }
+
+  if (projectTasksCollectionMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectTasksCollectionMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const status = normalizeText(requestUrl.searchParams.get('status') || '').toLowerCase();
+    const assigneeUserId = normalizeText(requestUrl.searchParams.get('assignee') || '');
+    const category = normalizeText(requestUrl.searchParams.get('category') || '');
+    const dueStartRaw = requestUrl.searchParams.get('dueStart');
+    const dueEndRaw = requestUrl.searchParams.get('dueEnd');
+    const dueStart = dueStartRaw ? normalizeNullableIso(dueStartRaw) : null;
+    const dueEnd = dueEndRaw ? normalizeNullableIso(dueEndRaw) : null;
+    if ((dueStartRaw && !dueStart) || (dueEndRaw && !dueEnd)) {
+      send(response, json(400, { error: 'dueStart/dueEnd must be valid ISO timestamps when provided.' }));
+      return;
+    }
+
+    const filters = {
+      ...(status === 'open' || status === 'done' ? { status } : {}),
+      ...(assigneeUserId ? { assigneeUserId } : {}),
+      ...(category ? { category } : {}),
+      ...(dueStart ? { dueStart } : {}),
+      ...(dueEnd ? { dueEnd } : {}),
+    };
+    const result = activeTasksProvider
+      ? activeTasksProvider.listProjectTasks(identity.user, projectId, filters)
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { tasks: result.tasks } : { error: result.error }));
+    return;
+  }
+
+  if (projectTasksCollectionMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectTasksCollectionMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.createProjectTask(identity.user, projectId, payload)
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { task: result.task } : { error: result.error }));
+    return;
+  }
+
+  if (projectTaskItemMatch && request.method === 'PATCH') {
+    const projectId = normalizeProjectId(projectTaskItemMatch[1]);
+    const taskId = normalizeText(projectTaskItemMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.updateTask(identity.user, taskId, payload, { expectedProjectId: projectId })
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { task: result.task } : { error: result.error }));
+    return;
+  }
+
+  if (projectTaskItemMatch && request.method === 'DELETE') {
+    const projectId = normalizeProjectId(projectTaskItemMatch[1]);
+    const taskId = normalizeText(projectTaskItemMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.deleteTask(identity.user, taskId, { expectedProjectId: projectId })
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { deleted: true } : { error: result.error }));
+    return;
+  }
+
+  if (projectTaskCompleteMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectTaskCompleteMatch[1]);
+    const taskId = normalizeText(projectTaskCompleteMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.completeTask(identity.user, taskId, { expectedProjectId: projectId })
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { task: result.task } : { error: result.error }));
+    return;
+  }
+
+  if (projectTaskReopenMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectTaskReopenMatch[1]);
+    const taskId = normalizeText(projectTaskReopenMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.reopenTask(identity.user, taskId, { expectedProjectId: projectId })
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { task: result.task } : { error: result.error }));
+    return;
+  }
+
+  if (taskTimerStartMatch && request.method === 'POST') {
+    const taskId = normalizeText(taskTimerStartMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.startTimer(identity.user, taskId)
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { timeEntry: result.timeEntry } : { error: result.error }));
+    return;
+  }
+
+  if (taskTimerStopMatch && request.method === 'POST') {
+    const taskId = normalizeText(taskTimerStopMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      payload = {};
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.stopTimer(identity.user, taskId, payload)
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { timeEntry: result.timeEntry } : { error: result.error }));
+    return;
+  }
+
+  if (taskTimeEntriesMatch && request.method === 'GET') {
+    const taskId = normalizeText(taskTimeEntriesMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = activeTasksProvider
+      ? activeTasksProvider.listTimeEntries(identity.user, taskId)
+      : { status: 503, error: `Unsupported TASKS_PROVIDER=${TASKS_PROVIDER}.` };
+    send(
+      response,
+      json(result.status, result.status === 200 ? { timeEntries: result.timeEntries } : { error: result.error }),
+    );
+    return;
+  }
+
+  if (projectCalendarCollectionMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectCalendarCollectionMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const range = normalizeCalendarRange(requestUrl.searchParams.get('start'), requestUrl.searchParams.get('end'));
+    if (range.status !== 200) {
+      send(response, json(range.status, { error: range.error }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.listProjectEvents(identity.user, projectId, { start: range.start, end: range.end })
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { events: result.events } : { error: result.error }));
+    return;
+  }
+
+  if (projectCalendarCollectionMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectCalendarCollectionMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.createProjectEvent(identity.user, projectId, payload)
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { event: result.event } : { error: result.error }));
+    return;
+  }
+
+  if (projectCalendarItemMatch && request.method === 'PATCH') {
+    const projectId = normalizeProjectId(projectCalendarItemMatch[1]);
+    const eventId = normalizeText(projectCalendarItemMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.updateProjectEvent(identity.user, eventId, payload, { expectedProjectId: projectId })
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { event: result.event } : { error: result.error }));
+    return;
+  }
+
+  if (projectCalendarItemMatch && request.method === 'DELETE') {
+    const projectId = normalizeProjectId(projectCalendarItemMatch[1]);
+    const eventId = normalizeText(projectCalendarItemMatch[2]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.deleteProjectEvent(identity.user, eventId, { expectedProjectId: projectId })
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { deleted: true } : { error: result.error }));
+    return;
+  }
+
+  if (requestUrl.pathname === '/api/hub/calendar' && request.method === 'GET') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const range = normalizeCalendarRange(requestUrl.searchParams.get('start'), requestUrl.searchParams.get('end'));
+    if (range.status !== 200) {
+      send(response, json(range.status, { error: range.error }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.listPersonalEvents(identity.user, { start: range.start, end: range.end })
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { events: result.events } : { error: result.error }));
+    return;
+  }
+
+  if (requestUrl.pathname === '/api/hub/calendar' && request.method === 'POST') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.createPersonalEvent(identity.user, payload)
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    send(response, json(result.status, result.status === 200 ? { event: result.event } : { error: result.error }));
+    return;
+  }
+
+  if (projectCalendarIcsMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectCalendarIcsMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const range = normalizeCalendarRange(requestUrl.searchParams.get('start'), requestUrl.searchParams.get('end'));
+    if (range.status !== 200) {
+      send(response, json(range.status, { error: range.error }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.listProjectEvents(identity.user, projectId, { start: range.start, end: range.end })
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    if (result.status !== 200) {
+      send(response, json(result.status, { error: result.error }));
+      return;
+    }
+
+    const ics = activeCalendarProvider.buildIcs({
+      calendarName: `Project ${projectId}`,
+      events: result.events,
+    });
+    response.writeHead(200, {
+      'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': `attachment; filename=\"project-${projectId}.ics\"`,
+      'Cache-Control': 'no-store',
+    });
+    response.end(ics);
+    return;
+  }
+
+  if (requestUrl.pathname === '/api/hub/calendar.ics' && request.method === 'GET') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const range = normalizeCalendarRange(requestUrl.searchParams.get('start'), requestUrl.searchParams.get('end'));
+    if (range.status !== 200) {
+      send(response, json(range.status, { error: range.error }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.listPersonalEvents(identity.user, { start: range.start, end: range.end })
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+    if (result.status !== 200) {
+      send(response, json(result.status, { error: result.error }));
+      return;
+    }
+
+    const ics = activeCalendarProvider.buildIcs({
+      calendarName: `${identity.user.first_name} ${identity.user.last_name}`.trim() || identity.user.email,
+      events: result.events,
+    });
+    response.writeHead(200, {
+      'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+      'Content-Type': 'text/calendar; charset=utf-8',
+      'Content-Disposition': 'attachment; filename=\"personal-calendar.ics\"',
+      'Cache-Control': 'no-store',
+    });
+    response.end(ics);
+    return;
+  }
+
+  if (projectTimelineMatch && request.method === 'GET') {
+    const projectId = normalizeProjectId(projectTimelineMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const limit = normalizeLimit(requestUrl.searchParams.get('limit'), 50, 1, 100);
+    const cursor = normalizeText(requestUrl.searchParams.get('cursor') || '');
+    const result = listProjectTimelineForUser(identity.user, projectId, { limit, cursor });
+    send(
+      response,
+      json(
+        result.status,
+        result.status === 200
+          ? {
+            timeline: result.timeline,
+            pageInfo: result.pageInfo,
+          }
+          : { error: result.error },
+      ),
+    );
+    return;
+  }
+
+  if (request.method === 'GET' && requestUrl.pathname === '/api/hub/notifications') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const unreadOnly = normalizeBoolean(requestUrl.searchParams.get('unread'), false);
+    const limit = normalizeLimit(requestUrl.searchParams.get('limit'), 100, 1, 250);
+    const result = listNotificationsForUser(identity.user, { limit, unreadOnly });
+    send(
+      response,
+      json(result.status, result.status === 200 ? { notifications: result.notifications } : { error: result.error }),
+    );
+    return;
+  }
+
+  if (notificationReadMatch && request.method === 'POST') {
+    const notificationId = normalizeText(notificationReadMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    const result = markNotificationReadForUser(identity.user, notificationId);
+    send(
+      response,
+      json(result.status, result.status === 200 ? { notification: result.notification } : { error: result.error }),
+    );
     return;
   }
 

@@ -219,6 +219,12 @@ const waitForDocText = (doc, expectedFragment) =>
 if (!memberToken) {
   fail('BLOCKING INPUTS REQUIRED: set HUB_ACCESS_TOKEN to run collab checks.');
 }
+if (!nonMemberToken) {
+  fail('BLOCKING INPUTS REQUIRED: set HUB_NON_MEMBER_ACCESS_TOKEN to validate non-member denial.');
+}
+if (!expiredToken) {
+  fail('BLOCKING INPUTS REQUIRED: set HUB_COLLAB_EXPIRED_TOKEN to validate expired-token denial.');
+}
 
 const nowTag = new Date().toISOString().replace(/[:.]/g, '-');
 const noteA =
@@ -226,7 +232,7 @@ const noteA =
     ? {
         id: seededNoteId,
       }
-    : await createNote(noteAuthorToken, `Collab smoke A ${nowTag}`);
+    : await createNote(noteAuthorToken, `collab.test.smoke-a ${nowTag}`);
 
 if (seededNoteId.length > 0) {
   console.log(`Using seeded note id: ${seededNoteId}`);
@@ -246,47 +252,51 @@ if (collaboratorToken) {
 const wrongRoomSuffix = nowTag.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 64);
 const wrongRoomId = `note_wrongroom-${wrongRoomSuffix}`;
 
-await expectWsDenied(noteA.id, { note_id: noteA.id, room_id: noteA.id }, 'Missing token');
+await expectWsDenied(noteA.id, { projectId, noteId: noteA.id, roomId: noteA.id }, 'Missing token');
 await expectWsDenied(
   wrongRoomId,
   {
     access_token: primarySession.token,
-    note_id: wrongRoomId,
-    room_id: wrongRoomId,
+    projectId,
+    noteId: wrongRoomId,
+    roomId: wrongRoomId,
   },
   'Wrong-room token reuse',
 );
+await expectWsDenied(
+  noteA.id,
+  {
+    access_token: primarySession.token,
+    projectId: `${projectId}-mismatch`,
+    noteId: noteA.id,
+    roomId: noteA.id,
+  },
+  'Project-id mismatch token reuse',
+);
 
-if (expiredToken) {
-  await expectWsDenied(
-    noteA.id,
-    {
-      access_token: expiredToken,
-      note_id: noteA.id,
-      room_id: noteA.id,
-    },
-    'Expired token reuse',
-  );
-} else {
-  console.log('Skipped expired-token check: HUB_COLLAB_EXPIRED_TOKEN not provided.');
-}
+await expectWsDenied(
+  noteA.id,
+  {
+    access_token: expiredToken,
+    projectId,
+    noteId: noteA.id,
+    roomId: noteA.id,
+  },
+  'Expired token reuse',
+);
 
-if (nonMemberToken) {
-  const nonMemberSessionAttempt = await request(
-    `/api/hub/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteA.id)}/collab/session`,
-    {
-      method: 'POST',
-      token: nonMemberToken,
-    },
-  );
+const nonMemberSessionAttempt = await request(
+  `/api/hub/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteA.id)}/collab/session`,
+  {
+    method: 'POST',
+    token: nonMemberToken,
+  },
+);
 
-  assert(
-    nonMemberSessionAttempt.status === 403,
-    `Non-member collab session should be 403, got ${nonMemberSessionAttempt.status}.`,
-  );
-} else {
-  console.log('Skipped non-member session check: HUB_NON_MEMBER_ACCESS_TOKEN not provided.');
-}
+assert(
+  nonMemberSessionAttempt.status === 403,
+  `Non-member collab session should be 403, got ${nonMemberSessionAttempt.status}.`,
+);
 
 const ownerDoc = new Y.Doc();
 const peerDoc = new Y.Doc();
@@ -296,8 +306,9 @@ const ownerProvider = new WebsocketProvider(collabWsUrl, noteA.id, ownerDoc, {
   disableBc: true,
   params: {
     access_token: primarySession.token,
-    note_id: noteA.id,
-    room_id: noteA.id,
+    projectId,
+    noteId: noteA.id,
+    roomId: noteA.id,
   },
 });
 
@@ -306,8 +317,9 @@ const peerProvider = new WebsocketProvider(collabWsUrl, noteA.id, peerDoc, {
   disableBc: true,
   params: {
     access_token: secondSession.token,
-    note_id: noteA.id,
-    room_id: noteA.id,
+    projectId,
+    noteId: noteA.id,
+    roomId: noteA.id,
   },
 });
 
@@ -348,6 +360,8 @@ await waitForDocText(peerDoc, 'after-reconnect|');
 
 ownerProvider.disconnect();
 peerProvider.disconnect();
+ownerProvider.destroy();
+peerProvider.destroy();
 ownerDoc.destroy();
 peerDoc.destroy();
 

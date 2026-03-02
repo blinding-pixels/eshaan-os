@@ -144,6 +144,8 @@ export type SessionRole = 'Owner' | 'Collaborator' | 'Viewer';
 export interface SessionSummary {
   userId: string;
   name: string;
+  firstName: string;
+  lastName: string;
   email: string;
   role: SessionRole;
   projectMemberships: Array<{

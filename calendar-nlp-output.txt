@@ -1,0 +1,754 @@
+INPUT: MEETING WITH BOB EVERY MONDAY AT 7 TILL JULY 24.
+{
+  "fields": {
+    "title": "MEETING WITH BOB",
+    "date": null,
+    "time": "19:00",
+    "end_time": "20:00",
+    "duration_minutes": 60,
+    "location": null,
+    "recurrence": {
+      "frequency": "weekly",
+      "interval": 1,
+      "days": [
+        "monday"
+      ],
+      "exceptions": null,
+      "end_date": "2026-07-24"
+    },
+    "alerts": null,
+    "attendees": null
+  },
+  "meta": {
+    "locale": "en-US",
+    "timezone": "America/New_York",
+    "confidence": {
+      "title": 0.9,
+      "date": 0,
+      "time": 0.78,
+      "end_time": 0.68,
+      "duration_minutes": 0.66,
+      "location": 0,
+      "recurrence": 0.88,
+      "alerts": 0,
+      "attendees": 0
+    },
+    "spans": {
+      "title": [
+        {
+          "start": 0,
+          "end": 7,
+          "text": "MEETING",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 8,
+          "end": 12,
+          "text": "WITH",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 13,
+          "end": 16,
+          "text": "BOB",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 47,
+          "end": 48,
+          "text": ".",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        }
+      ],
+      "date": [],
+      "time": [
+        {
+          "start": 30,
+          "end": 34,
+          "text": "AT 7",
+          "ruleId": "datetime.chrono_time",
+          "confidence": 0.78
+        }
+      ],
+      "end_time": [],
+      "duration_minutes": [],
+      "location": [],
+      "recurrence": [
+        {
+          "start": 35,
+          "end": 47,
+          "text": "TILL JULY 24",
+          "ruleId": "recurrence.end_date",
+          "confidence": 0.84
+        },
+        {
+          "start": 17,
+          "end": 29,
+          "text": "EVERY MONDAY",
+          "ruleId": "recurrence.every_weekday_name",
+          "confidence": 0.88
+        }
+      ],
+      "alerts": [],
+      "attendees": []
+    },
+    "cleanedInput": "MEETING WITH BOB EVERY MONDAY AT 7 TILL JULY 24.",
+    "maskedInput": "MEETING WITH BOB                               .",
+    "debugSteps": [
+      {
+        "pass": "recurrence",
+        "ruleId": "recurrence.end_date",
+        "start": 35,
+        "end": 47,
+        "text": "TILL JULY 24",
+        "confidence": 0.84,
+        "note": "detected recurrence end date from until/till/ending phrase"
+      },
+      {
+        "pass": "recurrence",
+        "ruleId": "recurrence.every_weekday_name",
+        "start": 17,
+        "end": 29,
+        "text": "EVERY MONDAY",
+        "confidence": 0.88,
+        "note": "every <weekday> recurrence"
+      },
+      {
+        "pass": "datetime",
+        "ruleId": "datetime.chrono_time",
+        "start": 30,
+        "end": 34,
+        "text": "AT 7",
+        "confidence": 0.78,
+        "note": "time extracted by chrono parser"
+      },
+      {
+        "pass": "title",
+        "ruleId": "title.leftover",
+        "start": 0,
+        "end": 48,
+        "text": "MEETING WITH BOB",
+        "confidence": 0.9,
+        "note": "title inferred from unmasked leftover text"
+      },
+      {
+        "pass": "postprocess",
+        "ruleId": "postprocess.default_end_time",
+        "start": 0,
+        "end": 48,
+        "text": "19:00",
+        "confidence": 0.68,
+        "note": "defaulted end time to +60 minutes because no explicit end time was provided"
+      }
+    ]
+  },
+  "warnings": null
+}
+
+INPUT: DENTIST TOMORROW
+{
+  "fields": {
+    "title": "DENTIST",
+    "date": "2026-03-01",
+    "time": null,
+    "end_time": null,
+    "duration_minutes": null,
+    "location": null,
+    "recurrence": {
+      "frequency": null,
+      "interval": null,
+      "days": null,
+      "exceptions": null,
+      "end_date": null
+    },
+    "alerts": null,
+    "attendees": null
+  },
+  "meta": {
+    "locale": "en-US",
+    "timezone": "America/New_York",
+    "confidence": {
+      "title": 0.9,
+      "date": 0.95,
+      "time": 0,
+      "end_time": 0,
+      "duration_minutes": 0,
+      "location": 0,
+      "recurrence": 0,
+      "alerts": 0,
+      "attendees": 0
+    },
+    "spans": {
+      "title": [
+        {
+          "start": 0,
+          "end": 7,
+          "text": "DENTIST",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        }
+      ],
+      "date": [
+        {
+          "start": 8,
+          "end": 16,
+          "text": "TOMORROW",
+          "ruleId": "datetime.chrono_date",
+          "confidence": 0.95
+        }
+      ],
+      "time": [],
+      "end_time": [],
+      "duration_minutes": [],
+      "location": [],
+      "recurrence": [],
+      "alerts": [],
+      "attendees": []
+    },
+    "cleanedInput": "DENTIST TOMORROW",
+    "maskedInput": "DENTIST         ",
+    "debugSteps": [
+      {
+        "pass": "datetime",
+        "ruleId": "datetime.chrono_date",
+        "start": 8,
+        "end": 16,
+        "text": "TOMORROW",
+        "confidence": 0.95,
+        "note": "date extracted by chrono parser"
+      },
+      {
+        "pass": "title",
+        "ruleId": "title.leftover",
+        "start": 0,
+        "end": 16,
+        "text": "DENTIST",
+        "confidence": 0.9,
+        "note": "title inferred from unmasked leftover text"
+      }
+    ]
+  },
+  "warnings": null
+}
+
+INPUT: MEETING WITH SHANON 6 PM
+{
+  "fields": {
+    "title": "MEETING WITH SHANON",
+    "date": null,
+    "time": "18:00",
+    "end_time": "19:00",
+    "duration_minutes": 60,
+    "location": null,
+    "recurrence": {
+      "frequency": null,
+      "interval": null,
+      "days": null,
+      "exceptions": null,
+      "end_date": null
+    },
+    "alerts": null,
+    "attendees": null
+  },
+  "meta": {
+    "locale": "en-US",
+    "timezone": "America/New_York",
+    "confidence": {
+      "title": 0.9,
+      "date": 0,
+      "time": 0.92,
+      "end_time": 0.68,
+      "duration_minutes": 0.66,
+      "location": 0,
+      "recurrence": 0,
+      "alerts": 0,
+      "attendees": 0
+    },
+    "spans": {
+      "title": [
+        {
+          "start": 0,
+          "end": 7,
+          "text": "MEETING",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 8,
+          "end": 12,
+          "text": "WITH",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 13,
+          "end": 19,
+          "text": "SHANON",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        }
+      ],
+      "date": [],
+      "time": [
+        {
+          "start": 20,
+          "end": 24,
+          "text": "6 PM",
+          "ruleId": "datetime.chrono_time",
+          "confidence": 0.92
+        }
+      ],
+      "end_time": [],
+      "duration_minutes": [],
+      "location": [],
+      "recurrence": [],
+      "alerts": [],
+      "attendees": []
+    },
+    "cleanedInput": "MEETING WITH SHANON 6 PM",
+    "maskedInput": "MEETING WITH SHANON     ",
+    "debugSteps": [
+      {
+        "pass": "datetime",
+        "ruleId": "datetime.chrono_time",
+        "start": 20,
+        "end": 24,
+        "text": "6 PM",
+        "confidence": 0.92,
+        "note": "time extracted by chrono parser"
+      },
+      {
+        "pass": "title",
+        "ruleId": "title.leftover",
+        "start": 0,
+        "end": 24,
+        "text": "MEETING WITH SHANON",
+        "confidence": 0.9,
+        "note": "title inferred from unmasked leftover text"
+      },
+      {
+        "pass": "postprocess",
+        "ruleId": "postprocess.default_end_time",
+        "start": 0,
+        "end": 24,
+        "text": "18:00",
+        "confidence": 0.68,
+        "note": "defaulted end time to +60 minutes because no explicit end time was provided"
+      }
+    ]
+  },
+  "warnings": null
+}
+
+INPUT: GUITAR LESSON FEBRUARY 25TH
+{
+  "fields": {
+    "title": "GUITAR LESSON",
+    "date": "2027-02-25",
+    "time": null,
+    "end_time": null,
+    "duration_minutes": null,
+    "location": null,
+    "recurrence": {
+      "frequency": null,
+      "interval": null,
+      "days": null,
+      "exceptions": null,
+      "end_date": null
+    },
+    "alerts": null,
+    "attendees": null
+  },
+  "meta": {
+    "locale": "en-US",
+    "timezone": "America/New_York",
+    "confidence": {
+      "title": 0.9,
+      "date": 0.95,
+      "time": 0,
+      "end_time": 0,
+      "duration_minutes": 0,
+      "location": 0,
+      "recurrence": 0,
+      "alerts": 0,
+      "attendees": 0
+    },
+    "spans": {
+      "title": [
+        {
+          "start": 0,
+          "end": 6,
+          "text": "GUITAR",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 7,
+          "end": 13,
+          "text": "LESSON",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        }
+      ],
+      "date": [
+        {
+          "start": 14,
+          "end": 27,
+          "text": "FEBRUARY 25TH",
+          "ruleId": "datetime.chrono_date",
+          "confidence": 0.95
+        }
+      ],
+      "time": [],
+      "end_time": [],
+      "duration_minutes": [],
+      "location": [],
+      "recurrence": [],
+      "alerts": [],
+      "attendees": []
+    },
+    "cleanedInput": "GUITAR LESSON FEBRUARY 25TH",
+    "maskedInput": "GUITAR LESSON              ",
+    "debugSteps": [
+      {
+        "pass": "datetime",
+        "ruleId": "datetime.chrono_date",
+        "start": 14,
+        "end": 27,
+        "text": "FEBRUARY 25TH",
+        "confidence": 0.95,
+        "note": "date extracted by chrono parser"
+      },
+      {
+        "pass": "title",
+        "ruleId": "title.leftover",
+        "start": 0,
+        "end": 27,
+        "text": "GUITAR LESSON",
+        "confidence": 0.9,
+        "note": "title inferred from unmasked leftover text"
+      }
+    ]
+  },
+  "warnings": null
+}
+
+INPUT: SALSA CLASS EVERY OTHER TUESDAY STARTING MARCH 11TH TILL AUGUST 9TH AT 9 PM
+{
+  "fields": {
+    "title": "SALSA CLASS",
+    "date": null,
+    "time": "21:00",
+    "end_time": "22:00",
+    "duration_minutes": 60,
+    "location": null,
+    "recurrence": {
+      "frequency": "weekly",
+      "interval": 2,
+      "days": [
+        "tuesday"
+      ],
+      "exceptions": [],
+      "end_date": "2026-08-09"
+    },
+    "alerts": null,
+    "attendees": null
+  },
+  "meta": {
+    "locale": "en-US",
+    "timezone": "America/New_York",
+    "confidence": {
+      "title": 0.9,
+      "date": 0,
+      "time": 0.92,
+      "end_time": 0.68,
+      "duration_minutes": 0.66,
+      "location": 0,
+      "recurrence": 0.9,
+      "alerts": 0,
+      "attendees": 0
+    },
+    "spans": {
+      "title": [
+        {
+          "start": 0,
+          "end": 5,
+          "text": "SALSA",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 6,
+          "end": 11,
+          "text": "CLASS",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 32,
+          "end": 40,
+          "text": "STARTING",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        }
+      ],
+      "date": [
+        {
+          "start": 41,
+          "end": 75,
+          "text": "MARCH 11TH                 AT 9 PM",
+          "ruleId": "datetime.chrono_date",
+          "confidence": 0.95
+        }
+      ],
+      "time": [
+        {
+          "start": 68,
+          "end": 75,
+          "text": "AT 9 PM",
+          "ruleId": "datetime.chrono_time",
+          "confidence": 0.92
+        }
+      ],
+      "end_time": [],
+      "duration_minutes": [],
+      "location": [],
+      "recurrence": [
+        {
+          "start": 52,
+          "end": 67,
+          "text": "TILL AUGUST 9TH",
+          "ruleId": "recurrence.end_date",
+          "confidence": 0.84
+        },
+        {
+          "start": 12,
+          "end": 31,
+          "text": "EVERY OTHER TUESDAY",
+          "ruleId": "recurrence.every_other_weekday",
+          "confidence": 0.9
+        }
+      ],
+      "alerts": [],
+      "attendees": []
+    },
+    "cleanedInput": "SALSA CLASS EVERY OTHER TUESDAY STARTING MARCH 11TH TILL AUGUST 9TH AT 9 PM",
+    "maskedInput": "SALSA CLASS                     STARTING                                   ",
+    "debugSteps": [
+      {
+        "pass": "recurrence",
+        "ruleId": "recurrence.end_date",
+        "start": 52,
+        "end": 67,
+        "text": "TILL AUGUST 9TH",
+        "confidence": 0.84,
+        "note": "detected recurrence end date from until/till/ending phrase"
+      },
+      {
+        "pass": "recurrence",
+        "ruleId": "recurrence.every_other_weekday",
+        "start": 12,
+        "end": 31,
+        "text": "EVERY OTHER TUESDAY",
+        "confidence": 0.9,
+        "note": "every other specific weekday"
+      },
+      {
+        "pass": "datetime",
+        "ruleId": "datetime.chrono_date",
+        "start": 41,
+        "end": 75,
+        "text": "MARCH 11TH                 AT 9 PM",
+        "confidence": 0.95,
+        "note": "date extracted by chrono parser"
+      },
+      {
+        "pass": "datetime",
+        "ruleId": "datetime.chrono_time",
+        "start": 68,
+        "end": 75,
+        "text": "AT 9 PM",
+        "confidence": 0.92,
+        "note": "time extracted by chrono parser"
+      },
+      {
+        "pass": "title",
+        "ruleId": "title.leftover",
+        "start": 0,
+        "end": 75,
+        "text": "SALSA CLASS",
+        "confidence": 0.9,
+        "note": "title inferred from unmasked leftover text"
+      },
+      {
+        "pass": "postprocess",
+        "ruleId": "postprocess.default_end_time",
+        "start": 0,
+        "end": 75,
+        "text": "21:00",
+        "confidence": 0.68,
+        "note": "defaulted end time to +60 minutes because no explicit end time was provided"
+      },
+      {
+        "pass": "postprocess",
+        "ruleId": "postprocess.recurrence_anchor_date_suppressed",
+        "start": 41,
+        "end": 51,
+        "text": "MARCH 11TH",
+        "confidence": 0.82,
+        "note": "suppressed one-off date because starting/from date acts as recurrence anchor"
+      }
+    ]
+  },
+  "warnings": [
+    {
+      "code": "recurrence_start_weekday_mismatch",
+      "severity": "warning",
+      "message": "Start date doesn't fall on the recurrence weekday; the series will begin on the next matching day.",
+      "fieldHints": [
+        "recurrence"
+      ],
+      "spans": [
+        {
+          "start": 41,
+          "end": 51,
+          "text": "MARCH 11TH"
+        },
+        {
+          "start": 12,
+          "end": 31,
+          "text": "EVERY OTHER TUESDAY"
+        }
+      ],
+      "details": {
+        "anchorDateISO": "2026-03-11",
+        "anchorWeekday": "wednesday",
+        "recurrenceDays": [
+          "tuesday"
+        ],
+        "policy": "snap_forward_no_backwards"
+      }
+    }
+  ]
+}
+
+INPUT: SUDO PARSE AT 11PM DAY AFTER
+{
+  "fields": {
+    "title": "SUDO PARSE DAY AFTER",
+    "date": null,
+    "time": "23:00",
+    "end_time": "00:00",
+    "duration_minutes": 60,
+    "location": null,
+    "recurrence": {
+      "frequency": null,
+      "interval": null,
+      "days": null,
+      "exceptions": null,
+      "end_date": null
+    },
+    "alerts": null,
+    "attendees": null
+  },
+  "meta": {
+    "locale": "en-US",
+    "timezone": "America/New_York",
+    "confidence": {
+      "title": 0.9,
+      "date": 0,
+      "time": 0.92,
+      "end_time": 0.68,
+      "duration_minutes": 0.66,
+      "location": 0,
+      "recurrence": 0,
+      "alerts": 0,
+      "attendees": 0
+    },
+    "spans": {
+      "title": [
+        {
+          "start": 0,
+          "end": 4,
+          "text": "SUDO",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 5,
+          "end": 10,
+          "text": "PARSE",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 19,
+          "end": 22,
+          "text": "DAY",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        },
+        {
+          "start": 23,
+          "end": 28,
+          "text": "AFTER",
+          "ruleId": "title.leftover",
+          "confidence": 0.9
+        }
+      ],
+      "date": [],
+      "time": [
+        {
+          "start": 11,
+          "end": 18,
+          "text": "AT 11PM",
+          "ruleId": "datetime.chrono_time",
+          "confidence": 0.92
+        }
+      ],
+      "end_time": [],
+      "duration_minutes": [],
+      "location": [],
+      "recurrence": [],
+      "alerts": [],
+      "attendees": []
+    },
+    "cleanedInput": "SUDO PARSE AT 11PM DAY AFTER",
+    "maskedInput": "SUDO PARSE         DAY AFTER",
+    "debugSteps": [
+      {
+        "pass": "datetime",
+        "ruleId": "datetime.chrono_time",
+        "start": 11,
+        "end": 18,
+        "text": "AT 11PM",
+        "confidence": 0.92,
+        "note": "time extracted by chrono parser"
+      },
+      {
+        "pass": "title",
+        "ruleId": "title.leftover",
+        "start": 0,
+        "end": 28,
+        "text": "SUDO PARSE DAY AFTER",
+        "confidence": 0.9,
+        "note": "title inferred from unmasked leftover text"
+      },
+      {
+        "pass": "postprocess",
+        "ruleId": "postprocess.default_end_time",
+        "start": 0,
+        "end": 28,
+        "text": "23:00",
+        "confidence": 0.68,
+        "note": "defaulted end time to +60 minutes because no explicit end time was provided"
+      }
+    ]
+  },
+  "warnings": null
+}
+

@@ -3,12 +3,18 @@
 ## Phase 1 - Canonical Owner Invariant (Hub Authority)
 
 1. Set `HUB_OWNER_EMAIL` in `/home/eshaan/deployments/eshaan-os-hub-api/.env`.
-2. Deploy sidecar: `npm run deploy:hub-api`.
-3. Verify health flags:
+2. Set sidecar auth env:
+   - `KEYCLOAK_ISSUER=https://auth.eshaansood.org/realms/eshaan-os`
+   - `KEYCLOAK_AUDIENCE=account,eshaan-os-hub`
+3. Deploy sidecar: `npm run deploy:hub-api`.
+4. Verify health flags:
    - `GET https://eshaansood.org/api/hub/health`
    - Expect `ownerInvariant: "email_only"` and `ownerInvariantReady: true`.
-4. Run live checks:
+5. Run live checks:
    - `HUB_OWNER_ACCESS_TOKEN=... HUB_OWNER_EMAIL_EXPECTED=<owner-email> npm run check:hub-policy-live`
+6. Verify hub DB schema migration state:
+   - `sqlite3 /data/hub.sqlite "SELECT version, updated_at FROM schema_version WHERE id = 1;"`
+   - Expected `version = 3` (see `docs/hub-db-migrations.md`).
 
 ## Phase 2 - Keycloak Closed Club
 

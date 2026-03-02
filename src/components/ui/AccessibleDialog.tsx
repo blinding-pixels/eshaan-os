@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { cn } from '../../lib/cn';
 
 const focusSelector =
   'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
@@ -11,6 +12,9 @@ export const AccessibleDialog = ({
   onClose,
   children,
   triggerRef,
+  hideHeader = false,
+  panelClassName,
+  contentClassName,
 }: {
   open: boolean;
   title: string;
@@ -18,6 +22,9 @@ export const AccessibleDialog = ({
   onClose: () => void;
   children: React.ReactNode;
   triggerRef: React.RefObject<HTMLElement | null>;
+  hideHeader?: boolean;
+  panelClassName?: string;
+  contentClassName?: string;
 }) => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const dialogId = useId();
@@ -84,15 +91,18 @@ export const AccessibleDialog = ({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
-        className="w-full max-w-xl rounded-panel border border-border-muted bg-surface-elevated p-5"
+        className={cn(
+          'w-full max-w-xl rounded-panel border border-border-muted bg-surface-elevated p-5',
+          panelClassName,
+        )}
       >
-        <h2 id={titleId} className="heading-2 text-primary">
+        <h2 id={titleId} className={cn('heading-2 text-primary', hideHeader && 'sr-only')}>
           {title}
         </h2>
-        <p id={descriptionId} className="mt-2 text-muted">
+        <p id={descriptionId} className={cn('mt-2 text-muted', hideHeader && 'sr-only')}>
           {description}
         </p>
-        <div className="mt-4">{children}</div>
+        <div className={cn(!hideHeader && 'mt-4', contentClassName)}>{children}</div>
       </div>
     </div>,
     document.body,

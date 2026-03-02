@@ -22,7 +22,7 @@ const defaultCollabWsUrl = (): string => {
 };
 
 export const env = {
-  useMocks: read('VITE_USE_MOCKS') !== 'false',
+  useMocks: read('VITE_USE_MOCKS').toLowerCase() === 'true',
   keycloakUrl: read('VITE_KEYCLOAK_URL'),
   keycloakRealm: read('VITE_KEYCLOAK_REALM'),
   keycloakClientId: read('VITE_KEYCLOAK_CLIENT_ID'),

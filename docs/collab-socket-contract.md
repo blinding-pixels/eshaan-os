@@ -1,6 +1,6 @@
 # Hub Collaboration Socket Contract
 
-Last updated: 2026-02-24 UTC
+Last updated: 2026-02-25 UTC
 
 ## Scope
 
@@ -29,6 +29,7 @@ Token required claims:
 
 - `userId`
 - `email`
+- `projectId`
 - `noteId`
 - `roomId`
 - `expiresAt`
@@ -37,6 +38,8 @@ Required properties:
 
 - Signature must validate (`HUB_COLLAB_TOKEN_SECRET`).
 - `expiresAt` must be in the future.
+- Upgrade request must include `project_id` (query param or `x-hub-project-id` header).
+- `project_id` must equal token `projectId`.
 - `noteId` and `roomId` must equal the requested room in the WS URL path.
 
 ## WS auth enforcement
@@ -75,3 +78,10 @@ Logs must not print raw token payloads.
 - `HUB_COLLAB_ALLOWED_ORIGINS`
 - `HUB_COLLAB_REQUIRE_ORIGIN`
 - `HUB_COLLAB_LOG_LEVEL`
+
+## Persistence behavior
+
+- Yjs doc state is persisted to local disk by `hub-collab` under `.data/yjs-docs/`.
+- On first open, the room snapshot is loaded before sync starts.
+- During collaboration, saves are debounced and written atomically.
+- On last disconnect for a room, pending writes are flushed before doc teardown.
