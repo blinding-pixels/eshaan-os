@@ -8,6 +8,7 @@ const memberProjectId = (process.env.HUB_PROJECT_ID || '').trim();
 let otherProjectId = (process.env.HUB_OTHER_PROJECT_ID || '').trim();
 const requestTimeoutMsRaw = Number(process.env.HUB_REQUEST_TIMEOUT_MS || '15000');
 const requestTimeoutMs = Number.isFinite(requestTimeoutMsRaw) && requestTimeoutMsRaw > 0 ? Math.floor(requestTimeoutMsRaw) : 15000;
+const failOnSkipped = process.env.HUB_AUTHZ_FAIL_ON_SKIPPED === 'true';
 
 const requiredEnv = [
   ['HUB_OWNER_ACCESS_TOKEN', ownerToken],
@@ -232,5 +233,10 @@ const skippedCount = rows.filter((row) => row.result === 'SKIPPED').length;
 console.log(`Summary: pass=${passCount} fail=${failCount} skipped=${skippedCount}`);
 
 if (failCount > 0) {
+  process.exit(1);
+}
+
+if (failOnSkipped && skippedCount > 0) {
+  console.error('Strict authz runtime mode enabled and skipped checks were detected.');
   process.exit(1);
 }

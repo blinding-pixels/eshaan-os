@@ -21,6 +21,7 @@
     "check:authz": "node scripts/check-authz.mjs",
     "check:authz-runtime": "node scripts/check-authz-runtime.mjs",
     "check:hub-core-gate": "node scripts/check-hub-core-gate.mjs",
+    "check:hub-sqlite-lock": "node scripts/check-hub-sqlite-lock.mjs",
     "check:hub-core-gate:live": "bash scripts/check-hub-live.sh",
     "check:hub-live": "bash scripts/check-hub-live.sh",
     "check:hub-policy-live": "node scripts/check-hub-policy-live.mjs",
