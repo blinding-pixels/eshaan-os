@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import App from './App';
 import { ActivityProvider } from './context/ActivityContext';
 import { AuthzProvider } from './context/AuthzContext';
+import { ProjectsProvider } from './context/ProjectsContext';
 import { SmartWakeProvider } from './context/SmartWakeContext';
 import '../reset.css';
 import '../tokens.css';
@@ -13,11 +14,13 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <AuthzProvider>
-        <SmartWakeProvider>
-          <ActivityProvider>
-            <App />
-          </ActivityProvider>
-        </SmartWakeProvider>
+        <ProjectsProvider>
+          <SmartWakeProvider>
+            <ActivityProvider>
+              <App />
+            </ActivityProvider>
+          </SmartWakeProvider>
+        </ProjectsProvider>
       </AuthzProvider>
     </BrowserRouter>
   </StrictMode>,

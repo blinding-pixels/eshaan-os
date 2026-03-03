@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { Project } from '../../types/domain';
+import type { ProjectRecord } from '../../types/domain';
 import { DataList } from './DataList';
 import { Panel } from './Panel';
 import { PageHeader } from './PageHeader';
@@ -9,7 +9,7 @@ export const ProjectShell = ({
   project,
   children,
 }: {
-  project: Project;
+  project: ProjectRecord;
   children: ReactNode;
 }) => (
   <div>
@@ -21,9 +21,7 @@ export const ProjectShell = ({
           <Panel title="Project Metadata" headingLevel={3}>
             <DataList
               items={[
-                { label: 'Owner', value: project.metadata.owner },
-                { label: 'Priority', value: project.metadata.priority },
-                { label: 'Created', value: project.metadata.createdAt },
+                { label: 'Membership', value: project.membershipRole },
                 { label: 'Status', value: project.status },
               ]}
             />
@@ -32,11 +30,9 @@ export const ProjectShell = ({
           <Panel title="Linked External IDs" headingLevel={3}>
             <DataList
               items={[
-                { label: 'Keycloak Client', value: project.linkedExternalIds.keycloakClientId },
-                { label: 'OpenProject Project', value: project.linkedExternalIds.openProjectProjectId },
-                { label: 'Nextcloud Folder', value: project.linkedExternalIds.nextcloudFolder },
-                { label: 'HedgeDoc Team', value: project.linkedExternalIds.hedgeDocTeam },
-                { label: 'Invoice Client', value: project.linkedExternalIds.invoiceClientId },
+                { label: 'OpenProject Project', value: project.openProjectProjectId || 'pending' },
+                { label: 'Nextcloud Folder', value: project.nextcloudFolder || 'pending' },
+                { label: 'Notes Space', value: 'Hub-managed notes (internal)' },
               ]}
             />
           </Panel>

@@ -9,8 +9,8 @@ export const anonymousUser: UserIdentity = {
 };
 
 export const globalCapabilitiesByRole: Record<UserIdentity['role'], GlobalCapability[]> = {
-  owner: ['hub.view', 'projects.view', 'lessons.view', 'media.view', 'dev.view', 'blockedInputs.view'],
-  admin: ['hub.view', 'projects.view', 'lessons.view', 'media.view', 'dev.view', 'blockedInputs.view'],
+  owner: ['hub.view', 'projects.view', 'lessons.view', 'media.view', 'dev.view', 'blockedInputs.view', 'services.external.view'],
+  admin: ['hub.view', 'projects.view', 'lessons.view', 'media.view', 'dev.view', 'blockedInputs.view', 'services.external.view'],
   operator: ['hub.view', 'projects.view', 'lessons.view', 'media.view'],
   viewer: ['hub.view', 'projects.view'],
 };

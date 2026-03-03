@@ -19,6 +19,7 @@ interface AuthzContextValue {
   authReady: boolean;
   keycloakConfigured: boolean;
   authError?: string;
+  accessToken?: string;
   globalCapabilities: GlobalCapability[];
   memberships: ProjectMembership[];
   canGlobal: (capability: GlobalCapability) => boolean;
@@ -31,6 +32,8 @@ interface AuthzContextValue {
 const emptySessionSummary: SessionSummary = {
   userId: anonymousUser.id,
   name: anonymousUser.displayName,
+  firstName: '',
+  lastName: '',
   email: anonymousUser.email,
   role: 'Viewer',
   projectMemberships: [],
@@ -60,6 +63,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
       : 'Keycloak is not configured. Set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, and VITE_KEYCLOAK_CLIENT_ID.',
   );
   const [sessionSummary, setSessionSummary] = useState<SessionSummary>(emptySessionSummary);
+  const [accessToken, setAccessToken] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     const keycloak = getKeycloak();
@@ -86,6 +90,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
         if (!authenticated || !keycloak.token) {
           setSignedIn(false);
           setSessionSummary(emptySessionSummary);
+          setAccessToken(undefined);
           setAuthError(undefined);
           setAuthReady(true);
           return;
@@ -98,6 +103,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
           }
 
           setSessionSummary(serverSessionSummary);
+          setAccessToken(keycloak.token);
           setSignedIn(true);
           setAuthError(undefined);
           setAuthReady(true);
@@ -109,7 +115,12 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
           console.error('Session summary fetch failed', error);
           setSignedIn(false);
           setSessionSummary(emptySessionSummary);
-          setAuthError('Authenticated with Keycloak but failed to load hub session from server.');
+          setAccessToken(undefined);
+          setAuthError(
+            error instanceof Error
+              ? error.message
+              : 'Authenticated with Keycloak but failed to load hub session from server.',
+          );
           setAuthReady(true);
         }
       })
@@ -121,6 +132,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
         console.error('Keycloak init failed', error);
         setSignedIn(false);
         setSessionSummary(emptySessionSummary);
+        setAccessToken(undefined);
         setAuthError('Unable to initialize Keycloak authentication.');
         setAuthReady(true);
       });
@@ -145,10 +157,12 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
 
         const serverSessionSummary = await fetchSessionSummary(keycloak.token);
         setSessionSummary(serverSessionSummary);
+        setAccessToken(keycloak.token);
       } catch (error) {
         console.error('Token/session refresh failed', error);
         setSignedIn(false);
         setSessionSummary(emptySessionSummary);
+        setAccessToken(undefined);
       }
     };
 
@@ -193,6 +207,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
       authReady,
       keycloakConfigured,
       authError,
+      accessToken,
       globalCapabilities,
       memberships,
       canGlobal: (capability) => hasGlobalCapability(sessionSummary.globalCapabilities, capability),
@@ -217,17 +232,19 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
         if (!keycloak) {
           setSignedIn(false);
           setSessionSummary(emptySessionSummary);
+          setAccessToken(undefined);
           return;
         }
 
         setSignedIn(false);
         setSessionSummary(emptySessionSummary);
+        setAccessToken(undefined);
         await keycloak.logout({
           redirectUri: window.location.origin,
         });
       },
     }),
-    [authError, authReady, globalCapabilities, keycloakConfigured, memberships, sessionSummary, signedIn, user],
+    [accessToken, authError, authReady, globalCapabilities, keycloakConfigured, memberships, sessionSummary, signedIn, user],
   );
 
   return <AuthzContext.Provider value={value}>{children}</AuthzContext.Provider>;

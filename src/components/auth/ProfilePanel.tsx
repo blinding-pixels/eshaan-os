@@ -1,12 +1,25 @@
 import { useRef, useState } from 'react';
 import { useAuthz } from '../../context/AuthzContext';
+import { useProjects } from '../../context/ProjectsContext';
 import { AccessibleDialog } from '../ui/AccessibleDialog';
-import { Cluster } from '../layout/Cluster';
+
+const projectToneClasses = [
+  'bg-info-subtle text-primary-strong',
+  'bg-muted-subtle text-text',
+  'bg-success-subtle text-text',
+] as const;
 
 export const ProfilePanel = () => {
   const { sessionSummary, signOut } = useAuthz();
+  const { projects } = useProjects();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const avatarSeed = encodeURIComponent(sessionSummary.name || sessionSummary.email || sessionSummary.userId);
+  const avatarUrl = `https://api.dicebear.com/9.x/initials/svg?seed=${avatarSeed}`;
+  const projectNames =
+    projects.length > 0
+      ? projects.map((project) => project.name)
+      : sessionSummary.projectMemberships.map((membership) => membership.projectId);
 
   const onSignOut = () => {
     void signOut();
@@ -27,38 +40,55 @@ export const ProfilePanel = () => {
 
       <AccessibleDialog
         open={open}
-        title="Profile Panel"
-        description="Session identity and account actions."
+        title={`${sessionSummary.name} profile`}
+        description="Account details, current projects, and sign out action."
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
+        hideHeader
+        panelClassName="w-full max-w-sm rounded-panel bg-surface-elevated p-6 shadow-soft"
       >
-        <div className="space-y-3">
-          <p className="text-sm text-text">
-            <span className="font-semibold text-primary">Name:</span> {sessionSummary.name}
-          </p>
-          <p className="text-sm text-text">
-            <span className="font-semibold text-primary">Role:</span> {sessionSummary.role}
-          </p>
-          <p className="text-sm text-text">
-            <span className="font-semibold text-primary">Email:</span> {sessionSummary.email}
-          </p>
+        <div className="flex flex-col items-center">
+          <img
+            src={avatarUrl}
+            alt={`${sessionSummary.name} profile`}
+            className="h-24 w-24 rounded-full border-4 border-surface object-cover"
+          />
+          <h2 className="heading-2 mt-4 text-primary-strong">{sessionSummary.name}</h2>
+          <p className="mt-1 text-sm text-muted">{sessionSummary.role}</p>
+        </div>
 
-          <Cluster gap="sm">
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="rounded-panel bg-danger px-3 py-2 text-sm font-semibold text-on-primary"
-            >
-              Sign out
-            </button>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="rounded-panel border border-border-muted px-3 py-2 text-sm font-semibold text-primary"
-            >
-              Close
-            </button>
-          </Cluster>
+        <hr className="my-6 border-border-muted opacity-50" />
+
+        <div>
+          <h3 className="heading-3 mb-3 text-primary-strong">Projects</h3>
+          <ul className="space-y-2">
+            {projectNames.length > 0 ? (
+              projectNames.map((projectName, index) => (
+                <li
+                  key={`profile-project-${projectName}-${index}`}
+                  className={`rounded-panel px-4 py-3 text-sm font-medium ${
+                    projectToneClasses[index % projectToneClasses.length]
+                  }`}
+                >
+                  {projectName}
+                </li>
+              ))
+            ) : (
+              <li className="rounded-panel bg-muted-subtle px-4 py-3 text-sm font-medium text-muted">
+                No projects assigned
+              </li>
+            )}
+          </ul>
+        </div>
+
+        <div className="mt-8">
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="w-full rounded-panel bg-danger py-2.5 text-sm font-semibold text-on-primary transition-colors hover:bg-danger-subtle hover:text-danger"
+          >
+            Log Out
+          </button>
         </div>
       </AccessibleDialog>
     </>

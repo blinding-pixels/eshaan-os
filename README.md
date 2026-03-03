@@ -3,12 +3,11 @@
 ## Repository Layout
 
 - `src/`: React app source (UI, features, services, policy, auth)
+- `apps/hub-api/`: Hub API sidecar service (`hub-api.mjs`) deploy assets
+- `apps/hub-collab/`: Dedicated Yjs/Lexical collaboration WebSocket service
 - `scripts/`: validation and compliance checks
-- `working files/`: non-Hub assets and operational material
-- `working files/deploy/`: deploy artifacts (server-side support services)
-- `working files/docs/`: planning/context docs
-- `working files/ops/`: infrastructure notes and runbooks
-- `working files/ssh/`: deployment SSH keys used for droplet access
+- `docs/`: architecture contracts and runbooks
+- `working files/`: local-only sensitive context and secrets (git-ignored)
 
 ## Styling System
 
@@ -43,8 +42,48 @@ Generated files (`dist`, `node_modules`, `tsconfig.app.tsbuildinfo`) are build/r
 
 ### Create an account
 
-1. Open:
-   `https://auth.eshaansood.org/realms/eshaan-os/protocol/openid-connect/registrations?client_id=eshaan-os-hub&response_type=code&scope=openid%20profile%20email&redirect_uri=https%3A%2F%2Feshaansood.org`
-2. Register with email/password.
-3. Sign in at `https://eshaansood.org`.
-4. (Optional admin step) promote a user to `owner`/`admin`/`operator` in Keycloak realm `eshaan-os` for elevated capabilities.
+Access is invite-only at the hub policy layer.
+
+1. Owner creates an invite for your email from the hub owner panel.
+2. Sign in at `https://eshaansood.org` with your Keycloak account.
+3. Pending invites are consumed by the hub policy service to grant project membership.
+
+### Owner Invariant
+
+- Hub authorization is owner-email anchored: set `HUB_OWNER_EMAIL` in the sidecar env.
+- The owner role is derived only from that canonical email, not Keycloak realm roles.
+- If `HUB_OWNER_EMAIL` is missing, authenticated hub policy endpoints fail closed with `503`.
+
+## Security + Governance Endpoints
+
+- Edge gate grant flow (owner only): `POST /api/hub/edge/grants`
+- Notes (project-scoped, async): `GET/POST /api/hub/projects/:projectId/notes`, `PATCH /api/hub/projects/:projectId/notes/:noteId`
+- Notes collaboration session mint (project-scoped): `POST /api/hub/projects/:projectId/notes/:noteId/collab/session`
+- Governance trail (owner): `GET /api/hub/audit`
+- Snapshot registry (owner): `GET/POST /api/hub/snapshots`
+- Recovery workflows (owner): `POST /api/hub/recovery/restore-snapshot`, `POST /api/hub/recovery/revert-window`, `GET /api/hub/recovery/jobs`
+
+## Collaboration Socket (Yjs/Lexical)
+
+- Canonical public WS endpoint: `wss://collab.eshaansood.org`
+- Hub sidecar mints short-lived scoped tokens with room scope (`noteId`) for this endpoint.
+- Dedicated collab deploy assets:
+  - `apps/hub-collab`
+  - `docs/collab-socket-contract.md`
+
+### Deploy commands
+
+- Hub API sidecar deploy: `npm run deploy:hub-api`
+- Collab service deploy: `npm run deploy:collab`
+- Full deploy: `npm run deploy`
+
+### Live verification
+
+- Hub policy checks: `npm run check:hub-policy-live`
+- Collaboration preflight parity checks: `npm run check:collab-preflight`
+- Collaboration WS checks: `npm run check:collab-live`
+
+## Change Log Policy
+
+- For any task that touches more than one file, add a short summary entry to `working files/change-log.md`.
+- Minimum entry fields: UTC timestamp, one-line scope summary, and key files changed.

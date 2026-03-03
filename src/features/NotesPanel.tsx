@@ -1,135 +1,101 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { DataTable } from '../components/layout/DataTable';
 import { Panel } from '../components/layout/Panel';
-import { useActivity } from '../context/ActivityContext';
-import { useSmartWakeContext } from '../context/SmartWakeContext';
-import { archiveNoteToNextcloud, createNote, listNotes } from '../services/hedgeDocService';
-import type { HubNote } from '../types/domain';
+import { useAuthz } from '../context/AuthzContext';
+import { useProjects } from '../context/ProjectsContext';
+import { listProjectNotes } from '../services/projectsService';
+import type { HubProjectNote } from '../types/domain';
 
 export const NotesPanel = () => {
-  const { addEvent } = useActivity();
-  const { ensureReady, runWorkflow, touchService } = useSmartWakeContext();
-  const [title, setTitle] = useState('Service Outage Retrospective');
-  const [notes, setNotes] = useState<HubNote[]>([]);
-  const [status, setStatus] = useState('Loading notes...');
+  const { accessToken, signedIn } = useAuthz();
+  const { projects } = useProjects();
+  const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [notes, setNotes] = useState<HubProjectNote[]>([]);
+  const [status, setStatus] = useState('Select a project to load notes.');
+
+  const selectedProject = useMemo(() => {
+    const effectiveProjectId = selectedProjectId || projects[0]?.id || '';
+    return projects.find((project) => project.id === effectiveProjectId) || null;
+  }, [projects, selectedProjectId]);
 
   useEffect(() => {
+    if (!signedIn || !accessToken || !selectedProject) {
+      return;
+    }
+
+    let cancelled = false;
     void (async () => {
-      touchService('hedgedoc');
-      const wakeError = await ensureReady('hedgedoc');
-      if (wakeError) {
-        setStatus(wakeError);
+      const result = await listProjectNotes(accessToken, selectedProject.id);
+      if (cancelled) {
         return;
       }
-
-      const result = await runWorkflow(listNotes);
-      if (result.blockedReason || result.error || !result.data) {
-        setStatus(result.blockedReason || result.error || 'Unable to load notes');
+      if (result.error || !result.data) {
+        setNotes([]);
+        setStatus(result.error || 'Unable to load notes from hub-api.');
         return;
       }
 
       setNotes(result.data);
-      setStatus('Notes loaded');
+      setStatus(result.data.length > 0 ? `Loaded ${String(result.data.length)} notes.` : 'No notes found for this project.');
     })();
-  }, [ensureReady, runWorkflow, touchService]);
 
-  const onCreate = async () => {
-    touchService('hedgedoc');
-    const wakeError = await ensureReady('hedgedoc');
-    if (wakeError) {
-      setStatus(wakeError);
-      return;
-    }
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, selectedProject, signedIn]);
 
-    const result = await runWorkflow(() => createNote(title));
-    if (result.blockedReason || result.error || !result.data) {
-      setStatus(result.blockedReason || result.error || 'Unable to create note');
-      return;
-    }
+  const statusMessage = !signedIn || !accessToken
+    ? 'Sign in to load project notes.'
+    : !selectedProject
+      ? 'No project available for note listing.'
+      : status;
 
-    setNotes((existing) => [result.data as HubNote, ...existing]);
-    setStatus('Workflow complete');
-    addEvent({ category: 'note', message: `Created note ${title}` });
-  };
-
-  const onArchive = async (noteId: string) => {
-    touchService('hedgedoc');
-    const wakeError = await ensureReady('hedgedoc');
-    if (wakeError) {
-      setStatus(wakeError);
-      return;
-    }
-
-    const result = await runWorkflow(() => archiveNoteToNextcloud(noteId));
-    if (result.blockedReason || result.error) {
-      setStatus(result.blockedReason || result.error || 'Archive failed');
-      return;
-    }
-
-    setStatus('Workflow complete');
-    addEvent({ category: 'note', message: `Archived note ${noteId} to Nextcloud` });
-  };
+  const rows = !signedIn || !accessToken || !selectedProject ? [] : notes;
 
   return (
-    <Panel
-      title="HedgeDoc Notes"
-      description="Phase 7: note list/create, native editor links, and archive-to-Nextcloud automation."
-    >
+    <Panel title="Notes (Hub)" description="Latest project notes from hub-api. Open any note in the project editor.">
       <p className="mb-3 text-sm text-muted" aria-live="polite">
-        {status}
+        {statusMessage}
       </p>
-
-      <div className="mb-4 flex flex-wrap items-end gap-3">
-        <div className="flex min-w-72 flex-1 flex-col gap-1">
-          <label className="text-sm font-semibold text-primary" htmlFor="note-title">
-            New note title
-          </label>
-          <input
-            id="note-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            className="rounded-panel border border-border-muted bg-surface px-3 py-2"
-          />
-        </div>
-        <button
-          type="button"
-          onClick={onCreate}
-          className="rounded-panel bg-primary px-3 py-2 text-sm font-semibold text-on-primary"
+      <div className="mb-3">
+        <label htmlFor="hub-notes-project" className="text-sm font-semibold text-primary">
+          Project
+        </label>
+        <select
+          id="hub-notes-project"
+          value={selectedProject?.id || ''}
+          onChange={(event) => setSelectedProjectId(event.target.value)}
+          className="mt-1 w-full rounded-panel border border-border-muted bg-surface px-3 py-2 text-sm"
         >
-          Create Note
-        </button>
+          {projects.map((project) => (
+            <option key={project.id} value={project.id}>
+              {project.name}
+            </option>
+          ))}
+        </select>
       </div>
-
       <DataTable
-        caption="HedgeDoc notes"
+        caption="Project notes"
         columns={[
-          { id: 'title', header: 'Title', render: (note: HubNote) => note.title },
-          { id: 'updated', header: 'Updated', render: (note: HubNote) => note.updatedAt },
           {
-            id: 'actions',
-            header: 'Actions',
-            render: (note: HubNote) => (
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href={note.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+            id: 'title',
+            header: 'Title',
+            render: (note: HubProjectNote) =>
+              selectedProject ? (
+                <Link
+                  to={`/projects/${selectedProject.id}?noteId=${encodeURIComponent(note.id)}`}
+                  className="font-semibold text-primary underline"
                 >
-                  Open in Native Editor
-                </a>
-                <button
-                  type="button"
-                  onClick={() => onArchive(note.id)}
-                  className="rounded-panel bg-info-subtle px-2 py-1 text-xs font-semibold text-primary"
-                >
-                  Archive to Nextcloud
-                </button>
-              </div>
-            ),
+                  {note.title}
+                </Link>
+              ) : (
+                note.title
+              ),
           },
+          { id: 'updatedAt', header: 'Updated', render: (note: HubProjectNote) => note.updatedAt },
         ]}
-        rows={notes}
+        rows={rows}
         rowKey={(note) => note.id}
       />
     </Panel>

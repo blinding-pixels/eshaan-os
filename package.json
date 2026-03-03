@@ -8,6 +8,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test:nlp": "node --experimental-strip-types --test scripts/calendar-nlp/corpus.test.mjs scripts/calendar-nlp/weekday-semantics.test.mjs scripts/calendar-nlp/enhancements.test.mjs",
+    "parse-cli": "node --experimental-strip-types scripts/calendar-nlp/parse-cli.mjs",
     "lint": "eslint .",
     "check:a11y": "node scripts/check-a11y.mjs",
     "check:tokens": "node scripts/check-token-compliance.mjs",
@@ -17,16 +19,45 @@
     "check:headings": "node scripts/check-headings.mjs",
     "validate": "npm run typecheck && npm run lint && npm run build && npm run check:a11y && npm run check:authz && npm run check:tokens && npm run check:no-inline-styles && npm run check:css-drift && npm run check:layout-primitives && npm run check:headings",
     "check:authz": "node scripts/check-authz.mjs",
+    "check:authz-runtime": "node scripts/check-authz-runtime.mjs",
+    "check:hub-core-gate": "node scripts/check-hub-core-gate.mjs",
+    "check:hub-core-gate:live": "bash scripts/check-hub-live.sh",
+    "check:hub-live": "bash scripts/check-hub-live.sh",
+    "check:hub-policy-live": "node scripts/check-hub-policy-live.mjs",
+    "check:openproject-live": "node scripts/check-openproject-live.mjs",
+    "check:nextcloud-live": "node scripts/check-nextcloud-live.mjs",
+    "cleanup:nextcloud-tests": "node scripts/cleanup-nextcloud-test-files.mjs",
+    "cleanup:openproject-tests": "node scripts/cleanup-openproject-test-work-packages.mjs",
+    "keycloak:close-club": "node scripts/keycloak-close-club.mjs",
+    "keycloak:verify-closed": "node scripts/keycloak-verify-closed.mjs",
     "clean": "node scripts/clean.mjs",
     "deploy:root": "bash scripts/deploy-root.sh",
-    "deploy:postmark": "bash scripts/deploy-postmark.sh",
-    "deploy": "npm run deploy:root && npm run deploy:postmark"
+    "deploy:hub-api": "bash scripts/deploy-hub-api.sh",
+    "deploy:postmark": "npm run deploy:hub-api",
+    "deploy:collab": "bash scripts/deploy-collab.sh",
+    "check:collab-preflight": "node scripts/check-collab-preflight.mjs",
+    "check:collab-live": "node scripts/check-collab-ws-live.mjs",
+    "check:cleanup-live": "node scripts/cleanup-live-test-entities.mjs",
+    "deploy": "npm run deploy:root && npm run deploy:hub-api && npm run deploy:collab"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   },
   "dependencies": {
+    "@lexical/link": "^0.40.0",
+    "@lexical/list": "^0.40.0",
+    "@lexical/markdown": "^0.40.0",
+    "@lexical/react": "^0.40.0",
+    "@lexical/rich-text": "^0.40.0",
+    "@lexical/yjs": "^0.40.0",
+    "chrono-node": "^2.9.0",
     "keycloak-js": "^26.2.3",
+    "lexical": "^0.40.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "react-router-dom": "^7.13.0"
+    "react-router-dom": "^7.13.0",
+    "y-websocket": "^3.0.0",
+    "yjs": "^13.6.29"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.3",
@@ -42,6 +73,7 @@
     "tailwindcss": "^4.2.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.56.0",
-    "vite": "^7.3.1"
+    "vite": "^7.3.1",
+    "ws": "^8.18.3"
   }
 }
