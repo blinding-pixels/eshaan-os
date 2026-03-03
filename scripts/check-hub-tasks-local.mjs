@@ -18,6 +18,9 @@ const hubApiEntry = resolve(__dirname, '../apps/hub-api/hub-api.mjs');
 const PROJECT_ID = 'backend-pilot';
 const projectPath = `/api/hub/projects/${PROJECT_ID}`;
 const nextcloudUser = 'codex-user';
+const REQUEST_TIMEOUT_MS = Number.isFinite(Number(process.env.HUB_REQUEST_TIMEOUT_MS))
+  ? Math.max(1_000, Number(process.env.HUB_REQUEST_TIMEOUT_MS))
+  : 15_000;
 
 const reservePort = async () => {
   const server = createNetServer();
@@ -104,11 +107,24 @@ const requestMultipart = async (baseUrl, path, { token = '', fields = {}, file }
     );
   }
 
-  const response = await fetch(`${baseUrl}${path}`, {
-    method: 'POST',
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    body: form,
-  });
+  const controller = new globalThis.AbortController();
+  const timeoutHandle = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: form,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error(`Multipart request timed out after ${REQUEST_TIMEOUT_MS}ms: ${path}`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
 
   const contentType = String(response.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('application/json')) {
@@ -767,10 +783,18 @@ try {
   }
   throw error;
 } finally {
-  hubChild.kill('SIGTERM');
-  await new Promise((resolveWait) => setTimeout(resolveWait, 120));
-  if (!hubChild.killed) {
-    hubChild.kill('SIGKILL');
+  if (hubChild.exitCode === null && hubChild.signalCode === null) {
+    hubChild.kill('SIGTERM');
+    const exited = await Promise.race([
+      once(hubChild, 'exit').then(() => true),
+      new Promise((resolveWait) => setTimeout(() => resolveWait(false), 1000)),
+    ]);
+    if (!exited && hubChild.exitCode === null && hubChild.signalCode === null) {
+      hubChild.kill('SIGKILL');
+      if (hubChild.exitCode === null && hubChild.signalCode === null) {
+        await once(hubChild, 'exit');
+      }
+    }
   }
   jwksServer.close();
   await once(jwksServer, 'close');

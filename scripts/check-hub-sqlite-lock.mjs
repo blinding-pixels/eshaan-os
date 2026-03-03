@@ -6,6 +6,7 @@ const requiredAuthzEnv = [
   'HUB_ACCESS_TOKEN',
   'HUB_NON_MEMBER_ACCESS_TOKEN',
   'HUB_PROJECT_ID',
+  'HUB_OTHER_PROJECT_ID',
 ];
 
 const run = (label, command, args, { env = process.env } = {}) =>

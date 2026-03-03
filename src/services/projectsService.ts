@@ -11,7 +11,6 @@ import type {
   ProjectMembership,
   ProjectRecord,
 } from '../types/domain';
-import { parseEventInput, shouldFallbackToPlainSearch } from '../lib/calendar-nlp';
 
 interface NoteResponse {
   note?: HubProjectNote | null;
@@ -141,23 +140,7 @@ export const listProjectNotes = async (
   query?: string,
 ): Promise<IntegrationOutcome<HubProjectNote[]>> => {
   try {
-    const normalizedQuery = query?.trim() || '';
-    let effectiveQuery = normalizedQuery;
-
-    if (normalizedQuery) {
-      const parseResult = parseEventInput(normalizedQuery, {
-        locale: typeof navigator !== 'undefined' ? navigator.language : 'en-US',
-        timezone:
-          typeof Intl !== 'undefined'
-            ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-            : 'UTC',
-      });
-
-      if (!shouldFallbackToPlainSearch(parseResult) && parseResult.fields.title) {
-        effectiveQuery = parseResult.fields.title;
-      }
-    }
-
+    const effectiveQuery = query?.trim() || '';
     const search = effectiveQuery ? `?q=${encodeURIComponent(effectiveQuery)}` : '';
     const response = await fetch(`/api/hub/projects/${encodeURIComponent(projectId)}/notes${search}`, {
       method: 'GET',

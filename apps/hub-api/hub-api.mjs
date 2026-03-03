@@ -2044,6 +2044,19 @@ const parseLocalDateTime = (value) => {
 const formatLocalDateTime = ({ date, hour, minute, second = 0 }) =>
   `${date}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}`;
 
+const isValidIanaTimezone = (value) => {
+  const timezone = normalizeText(value);
+  if (!timezone) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const zonedParts = (date, timezone) => {
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone || HUB_DEFAULT_TIMEZONE,
@@ -3176,6 +3189,12 @@ const defaultDeepLink = (projectId, entityType, entityId) => {
   if (entityType === 'event') {
     return {
       path: projectId ? `/projects/${projectId}?tab=calendar&eventId=${entityId}` : `/hub/calendar?eventId=${entityId}`,
+    };
+  }
+
+  if (entityType === 'series') {
+    return {
+      path: projectId ? `/projects/${projectId}?tab=calendar&seriesId=${entityId}` : `/hub/calendar?seriesId=${entityId}`,
     };
   }
 
@@ -5219,6 +5238,40 @@ const normalizeCalendarRange = (startRaw, endRaw) => {
   return { status: 200, start, end };
 };
 
+const normalizeCalendarSource = (value, fallback = 'manual') => {
+  const normalized = normalizeText(String(value || '')).toLowerCase();
+  if (['manual', 'nlp', 'ingest'].includes(normalized)) {
+    return normalized;
+  }
+  return fallback;
+};
+
+const normalizeCalendarAlerts = (value) => {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const alerts = value
+    .map((item) => {
+      const offset = Number(item?.offset_minutes);
+      if (!Number.isFinite(offset)) {
+        return null;
+      }
+      return { offset_minutes: Math.trunc(offset) };
+    })
+    .filter(Boolean);
+  return alerts.length > 0 ? alerts : null;
+};
+
+const normalizeCalendarAttendees = (value) => {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const attendees = value
+    .map((item) => normalizeText(String(item || '')).toLowerCase())
+    .filter((item) => item.includes('@'));
+  return attendees.length > 0 ? [...new Set(attendees)] : null;
+};
+
 const calendarEventIntersectsRange = (eventRecord, start, end) => {
   if (!start && !end) {
     return true;
@@ -5305,6 +5358,36 @@ const normalizeCalendarEventInput = (payload, existing = null) => {
       : existing
         ? existing.location || null
         : null;
+  const timezone =
+    payload?.timezone !== undefined
+      ? normalizeText(payload.timezone)
+      : existing
+        ? normalizeText(existing.timezone || HUB_DEFAULT_TIMEZONE)
+        : HUB_DEFAULT_TIMEZONE;
+  const attendees =
+    payload?.attendees !== undefined
+      ? normalizeCalendarAttendees(payload.attendees)
+      : existing
+        ? normalizeCalendarAttendees(parseJsonOrNull(existing.attendees_json))
+        : null;
+  const alerts =
+    payload?.alerts !== undefined
+      ? normalizeCalendarAlerts(payload.alerts)
+      : existing
+        ? normalizeCalendarAlerts(parseJsonOrNull(existing.alerts_json))
+        : null;
+  const source =
+    payload?.source !== undefined
+      ? normalizeCalendarSource(payload.source, existing ? normalizeCalendarSource(existing.source, 'manual') : 'manual')
+      : existing
+        ? normalizeCalendarSource(existing.source, 'manual')
+        : 'manual';
+  const sourceText =
+    payload?.sourceText !== undefined
+      ? normalizeNullableText(payload.sourceText, { max: 4000 })
+      : existing
+        ? normalizeNullableText(existing.source_text, { max: 4000 })
+        : null;
 
   return {
     status: 200,
@@ -5315,7 +5398,372 @@ const normalizeCalendarEventInput = (payload, existing = null) => {
       allDay,
       description,
       location,
+      timezone: timezone || HUB_DEFAULT_TIMEZONE,
+      attendees,
+      alerts,
+      source,
+      sourceText,
     },
+  };
+};
+
+const parseRRule = (rruleText) => {
+  const tokens = String(rruleText || '')
+    .split(';')
+    .map((token) => token.trim())
+    .filter(Boolean);
+  const out = {};
+  for (const token of tokens) {
+    const [key, ...rest] = token.split('=');
+    if (!key || rest.length === 0) {
+      continue;
+    }
+    out[key.toUpperCase()] = rest.join('=').trim();
+  }
+  return out;
+};
+
+const parseRRuleUntilToIso = (untilText) => {
+  const until = normalizeText(untilText).toUpperCase();
+  if (!until) {
+    return null;
+  }
+
+  const match = until.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z?)?$/);
+  if (!match) {
+    return null;
+  }
+
+  const [, year, month, day, hour = '00', minute = '00', second = '00'] = match;
+  const yearNum = Number(year);
+  const monthNum = Number(month);
+  const dayNum = Number(day);
+  const hourNum = Number(hour);
+  const minuteNum = Number(minute);
+  const secondNum = Number(second);
+  const candidate = new Date(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
+  if (
+    Number.isNaN(candidate.getTime()) ||
+    candidate.getUTCFullYear() !== yearNum ||
+    candidate.getUTCMonth() + 1 !== monthNum ||
+    candidate.getUTCDate() !== dayNum ||
+    candidate.getUTCHours() !== hourNum ||
+    candidate.getUTCMinutes() !== minuteNum ||
+    candidate.getUTCSeconds() !== secondNum
+  ) {
+    return null;
+  }
+  return candidate.toISOString();
+};
+
+const weekdayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const weekdayToByDay = {
+  sunday: 'SU',
+  monday: 'MO',
+  tuesday: 'TU',
+  wednesday: 'WE',
+  thursday: 'TH',
+  friday: 'FR',
+  saturday: 'SA',
+};
+const byDayToWeekdayIndex = {
+  SU: 0,
+  MO: 1,
+  TU: 2,
+  WE: 3,
+  TH: 4,
+  FR: 5,
+  SA: 6,
+};
+
+const byDayFromLowercaseWeekdays = (days) => {
+  if (!Array.isArray(days)) {
+    return [];
+  }
+  const mapped = days
+    .map((day) => weekdayToByDay[normalizeText(day).toLowerCase()])
+    .filter(Boolean);
+  return [...new Set(mapped)];
+};
+
+const buildRRuleFromRecurrence = ({ recurrence, timezone, localStart }) => {
+  if (!recurrence?.frequency) {
+    return null;
+  }
+
+  const frequency = normalizeText(recurrence.frequency).toLowerCase();
+  const freqToken =
+    frequency === 'daily'
+      ? 'DAILY'
+      : frequency === 'weekly'
+        ? 'WEEKLY'
+        : frequency === 'monthly'
+          ? 'MONTHLY'
+          : frequency === 'yearly'
+            ? 'YEARLY'
+            : null;
+  if (!freqToken) {
+    return null;
+  }
+
+  const interval = Number(recurrence.interval);
+  const safeInterval = Number.isInteger(interval) && interval > 0 ? interval : 1;
+  const parts = [`FREQ=${freqToken}`, `INTERVAL=${safeInterval}`];
+
+  if (freqToken === 'WEEKLY') {
+    const byDay = byDayFromLowercaseWeekdays(recurrence.days);
+    if (byDay.length > 0) {
+      parts.push(`BYDAY=${byDay.join(',')}`);
+    } else {
+      const parsed = parseLocalDateTime(localStart);
+      if (parsed) {
+        const weekdayIndex = new Date(`${parsed.date}T00:00:00Z`).getUTCDay();
+        const fallback = weekdayToByDay[weekdayNames[weekdayIndex]];
+        if (fallback) {
+          parts.push(`BYDAY=${fallback}`);
+        }
+      }
+    }
+  }
+
+  const endDate = normalizeIsoDate(recurrence.end_date);
+  if (endDate) {
+    const untilIso =
+      utcIsoFromLocalDateTime({
+        date: endDate,
+        hour: 23,
+        minute: 59,
+        second: 59,
+        timezone: timezone || HUB_DEFAULT_TIMEZONE,
+      }) || `${endDate}T23:59:59.000Z`;
+    parts.push(`UNTIL=${toIcsDateTime(untilIso)}`);
+  }
+
+  return parts.join(';');
+};
+
+const resolveCalendarWindow = ({ start, end, timezone }) => {
+  if (start || end) {
+    return {
+      start: start || null,
+      end: end || null,
+    };
+  }
+
+  const now = new Date();
+  const defaultStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const defaultEnd = new Date(now.getTime() + 120 * 24 * 60 * 60 * 1000).toISOString();
+  return {
+    start: defaultStart,
+    end: defaultEnd,
+    timezone,
+  };
+};
+
+const expandSeriesOccurrences = ({ series, exceptions, rangeStartIso, rangeEndIso, limit = 1500 }) => {
+  const parsedStart = parseLocalDateTime(series.dtstartLocal);
+  if (!parsedStart) {
+    return [];
+  }
+
+  const exceptionSet = new Set((exceptions || []).map((row) => row.exceptionDtstartLocal));
+  const rrule = parseRRule(series.rrule);
+  const freq = normalizeText(rrule.FREQ || '').toUpperCase();
+  const interval = Number(rrule.INTERVAL);
+  const safeInterval = Number.isInteger(interval) && interval > 0 ? interval : 1;
+  const untilIso = parseRRuleUntilToIso(rrule.UNTIL);
+  const rangeStartMs = rangeStartIso ? new Date(rangeStartIso).getTime() : Number.NEGATIVE_INFINITY;
+  const rangeEndMs = rangeEndIso ? new Date(rangeEndIso).getTime() : Number.POSITIVE_INFINITY;
+
+  const startLocalDateUtc = new Date(`${parsedStart.date}T${pad2(parsedStart.hour)}:${pad2(parsedStart.minute)}:${pad2(parsedStart.second)}Z`);
+  const occurrences = [];
+  let guard = 0;
+  const maxGuard = 12000;
+
+  const pushOccurrence = (localDateUtc) => {
+    const localDate = `${localDateUtc.getUTCFullYear()}-${pad2(localDateUtc.getUTCMonth() + 1)}-${pad2(localDateUtc.getUTCDate())}`;
+    const localTime = `${pad2(localDateUtc.getUTCHours())}:${pad2(localDateUtc.getUTCMinutes())}:${pad2(localDateUtc.getUTCSeconds())}`;
+    const localDateTime = `${localDate}T${localTime}`;
+    if (exceptionSet.has(localDateTime)) {
+      return;
+    }
+
+    const startsAtIso =
+      utcIsoFromLocalDateTime({
+        date: localDate,
+        hour: localDateUtc.getUTCHours(),
+        minute: localDateUtc.getUTCMinutes(),
+        second: localDateUtc.getUTCSeconds(),
+        timezone: series.timezone,
+      }) || new Date(localDateUtc.getTime()).toISOString();
+    const endsAtIso = new Date(new Date(startsAtIso).getTime() + Math.max(1, series.durationMinutes) * 60 * 1000).toISOString();
+
+    const startsAtMs = new Date(startsAtIso).getTime();
+    const endsAtMs = new Date(endsAtIso).getTime();
+    if (untilIso && startsAtMs > new Date(untilIso).getTime()) {
+      return;
+    }
+    if (endsAtMs < rangeStartMs || startsAtMs > rangeEndMs) {
+      return;
+    }
+
+    occurrences.push(
+      toCalendarOccurrenceRecord({
+        occurrenceId: `occ_series_${series.id}_${localDateTime.replace(/[^0-9]/g, '')}`,
+        seriesId: series.id,
+        eventId: null,
+        title: series.title,
+        startsAt: startsAtIso,
+        endsAt: endsAtIso,
+        allDay: series.allDay,
+        location: series.location,
+        description: series.description,
+        source: 'series',
+        timezone: series.timezone,
+        attendees: series.attendees,
+        alerts: series.alerts,
+        isException: false,
+      }),
+    );
+  };
+
+  if (freq === 'DAILY' || !freq) {
+    let cursor = new Date(startLocalDateUtc.getTime());
+    while (guard < maxGuard && occurrences.length < limit) {
+      guard += 1;
+      pushOccurrence(cursor);
+      if (untilIso && cursor.getTime() > new Date(untilIso).getTime()) {
+        break;
+      }
+      cursor = new Date(cursor.getTime() + safeInterval * 24 * 60 * 60 * 1000);
+      if (rangeEndIso && cursor.getTime() - 60 * 1000 > new Date(rangeEndIso).getTime() + 366 * 24 * 60 * 60 * 1000) {
+        break;
+      }
+    }
+  } else if (freq === 'WEEKLY') {
+    const byDayTokens = String(rrule.BYDAY || '')
+      .split(',')
+      .map((token) => normalizeText(token).toUpperCase())
+      .filter(Boolean);
+    const byDayIndexes = byDayTokens.length > 0
+      ? [...new Set(byDayTokens.map((token) => byDayToWeekdayIndex[token]).filter((value) => Number.isInteger(value)))].sort((a, b) => a - b)
+      : [startLocalDateUtc.getUTCDay()];
+
+    const anchorWeekStart = new Date(startLocalDateUtc.getTime() - startLocalDateUtc.getUTCDay() * 24 * 60 * 60 * 1000);
+    for (let weekStep = 0; weekStep < maxGuard && occurrences.length < limit; weekStep += 1) {
+      const weekBase = new Date(anchorWeekStart.getTime() + weekStep * safeInterval * 7 * 24 * 60 * 60 * 1000);
+      for (const dayIndex of byDayIndexes) {
+        const localDateUtc = new Date(weekBase.getTime() + dayIndex * 24 * 60 * 60 * 1000);
+        localDateUtc.setUTCHours(startLocalDateUtc.getUTCHours(), startLocalDateUtc.getUTCMinutes(), startLocalDateUtc.getUTCSeconds(), 0);
+        if (localDateUtc.getTime() < startLocalDateUtc.getTime()) {
+          continue;
+        }
+        pushOccurrence(localDateUtc);
+      }
+      if (untilIso && weekBase.getTime() > new Date(untilIso).getTime()) {
+        break;
+      }
+      if (rangeEndIso && weekBase.getTime() > new Date(rangeEndIso).getTime() + 370 * 24 * 60 * 60 * 1000) {
+        break;
+      }
+    }
+  } else if (freq === 'MONTHLY') {
+    let cursor = new Date(startLocalDateUtc.getTime());
+    while (guard < maxGuard && occurrences.length < limit) {
+      guard += 1;
+      pushOccurrence(cursor);
+      if (untilIso && cursor.getTime() > new Date(untilIso).getTime()) {
+        break;
+      }
+      const year = cursor.getUTCFullYear();
+      const month = cursor.getUTCMonth();
+      const day = startLocalDateUtc.getUTCDate();
+      const targetMonth = month + safeInterval;
+      const monthStart = new Date(Date.UTC(year, targetMonth, 1, cursor.getUTCHours(), cursor.getUTCMinutes(), cursor.getUTCSeconds()));
+      const lastDay = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0)).getUTCDate();
+      cursor = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth(), Math.min(day, lastDay), cursor.getUTCHours(), cursor.getUTCMinutes(), cursor.getUTCSeconds()));
+      if (rangeEndIso && cursor.getTime() > new Date(rangeEndIso).getTime() + 750 * 24 * 60 * 60 * 1000) {
+        break;
+      }
+    }
+  } else if (freq === 'YEARLY') {
+    let cursor = new Date(startLocalDateUtc.getTime());
+    while (guard < maxGuard && occurrences.length < limit) {
+      guard += 1;
+      pushOccurrence(cursor);
+      if (untilIso && cursor.getTime() > new Date(untilIso).getTime()) {
+        break;
+      }
+      cursor = new Date(Date.UTC(cursor.getUTCFullYear() + safeInterval, cursor.getUTCMonth(), cursor.getUTCDate(), cursor.getUTCHours(), cursor.getUTCMinutes(), cursor.getUTCSeconds()));
+      if (rangeEndIso && cursor.getTime() > new Date(rangeEndIso).getTime() + 5 * 366 * 24 * 60 * 60 * 1000) {
+        break;
+      }
+    }
+  }
+
+  return occurrences;
+};
+
+const loadCalendarCollectionsForUser = (user, { projectId = null, start = null, end = null } = {}) => {
+  const hasExplicitRange = Boolean(start || end);
+  const range = resolveCalendarWindow({ start, end, timezone: HUB_DEFAULT_TIMEZONE });
+  const oneOffEvents = projectId
+    ? listProjectCalendarEventsStmt.all(projectId).map(toCalendarEventRecord)
+    : listPersonalCalendarEventsStmt.all(user.id).map(toCalendarEventRecord);
+  const seriesRecords = projectId
+    ? listProjectCalendarSeriesStmt.all(projectId).map(toCalendarSeriesRecord)
+    : listPersonalCalendarSeriesStmt.all(user.id).map(toCalendarSeriesRecord);
+
+  const filteredOneOffEvents = oneOffEvents.filter((event) => calendarEventIntersectsRange(event, range.start, range.end));
+  const oneOffOccurrences = filteredOneOffEvents.map((event) =>
+    toCalendarOccurrenceRecord({
+      occurrenceId: `occ_event_${event.id}`,
+      seriesId: null,
+      eventId: event.id,
+      title: event.title,
+      startsAt: event.startsAt,
+      endsAt: event.endsAt,
+      allDay: event.allDay,
+      location: event.location,
+      description: event.description,
+      source: 'oneoff',
+      timezone: event.timezone,
+      attendees: event.attendees,
+      alerts: event.alerts,
+      isException: false,
+    }),
+  );
+
+  const exceptionsBySeriesId = {};
+  const seriesOccurrences = [];
+  const filteredSeriesRecords = [];
+  for (const series of seriesRecords) {
+    const exceptions = listCalendarSeriesExceptionsBySeriesStmt.all(series.id).map(toCalendarSeriesExceptionRecord);
+    const expanded = expandSeriesOccurrences({
+      series,
+      exceptions,
+      rangeStartIso: range.start,
+      rangeEndIso: range.end,
+      limit: 1200,
+    });
+    const includeSeries = !hasExplicitRange || expanded.length > 0;
+    if (includeSeries) {
+      filteredSeriesRecords.push(series);
+      exceptionsBySeriesId[series.id] = exceptions;
+    }
+    seriesOccurrences.push(...expanded);
+  }
+
+  const occurrences = [...oneOffOccurrences, ...seriesOccurrences].sort(
+    (left, right) => new Date(left.startsAt).getTime() - new Date(right.startsAt).getTime(),
+  );
+
+  return {
+    range,
+    oneOffEvents: filteredOneOffEvents,
+    seriesRecords: filteredSeriesRecords,
+    exceptionsBySeriesId,
+    occurrences,
   };
 };
 
@@ -5330,11 +5778,12 @@ const listProjectCalendarForUser = (user, projectId, { start = null, end = null 
     return access;
   }
 
-  const events = listProjectCalendarEventsStmt
-    .all(normalizeProjectId(projectId))
-    .map(toCalendarEventRecord)
-    .filter((event) => calendarEventIntersectsRange(event, start, end));
-  return { status: 200, events };
+  const collections = loadCalendarCollectionsForUser(user, {
+    projectId: normalizeProjectId(projectId),
+    start,
+    end,
+  });
+  return { status: 200, ...collections };
 };
 
 const listPersonalCalendarForUser = (user, { start = null, end = null } = {}) => {
@@ -5343,11 +5792,12 @@ const listPersonalCalendarForUser = (user, { start = null, end = null } = {}) =>
     return providerCheck;
   }
 
-  const events = listPersonalCalendarEventsStmt
-    .all(user.id)
-    .map(toCalendarEventRecord)
-    .filter((event) => calendarEventIntersectsRange(event, start, end));
-  return { status: 200, events };
+  const collections = loadCalendarCollectionsForUser(user, {
+    projectId: null,
+    start,
+    end,
+  });
+  return { status: 200, ...collections };
 };
 
 const createCalendarEventForUser = (user, payload, { projectId = null } = {}) => {
@@ -5379,6 +5829,11 @@ const createCalendarEventForUser = (user, payload, { projectId = null } = {}) =>
     normalized.input.endsAt,
     normalized.input.allDay ? 1 : 0,
     normalized.input.location,
+    normalized.input.timezone,
+    JSON.stringify(normalized.input.attendees || []),
+    JSON.stringify(normalized.input.alerts || []),
+    normalized.input.source,
+    normalized.input.sourceText,
     user.id,
     user.id,
     timestamp,
@@ -5421,6 +5876,7 @@ const createCalendarEventForUser = (user, payload, { projectId = null } = {}) =>
       payload: {
         startsAt: event.startsAt,
         endsAt: event.endsAt,
+        link: defaultDeepLink(event.projectId, 'event', event.id),
       },
     },
     notifications,
@@ -5463,6 +5919,11 @@ const updateCalendarEventForUser = (user, eventId, payload, { expectedProjectId 
     normalized.input.endsAt,
     normalized.input.allDay ? 1 : 0,
     normalized.input.location,
+    normalized.input.timezone,
+    JSON.stringify(normalized.input.attendees || []),
+    JSON.stringify(normalized.input.alerts || []),
+    normalized.input.source,
+    normalized.input.sourceText,
     user.id,
     timestamp,
     eventId,
@@ -5556,6 +6017,368 @@ const deleteCalendarEventForUser = (user, eventId, { expectedProjectId = null } 
   return { status: 200, deleted: true };
 };
 
+const createCalendarSeriesForUser = (user, payload, { projectId = null } = {}) => {
+  if (projectId) {
+    const access = resolveProjectAccessForUser(user, projectId);
+    if (access.status !== 200) {
+      return access;
+    }
+  }
+
+  const title = normalizeText(payload?.title);
+  const timezone = normalizeText(payload?.timezone || HUB_DEFAULT_TIMEZONE) || HUB_DEFAULT_TIMEZONE;
+  const parsedDtstartLocal = parseLocalDateTime(normalizeText(payload?.dtstartLocal));
+  const dtstartLocal = parsedDtstartLocal ? formatLocalDateTime(parsedDtstartLocal) : '';
+  const durationMinutes = Number(payload?.durationMinutes);
+  const rrule = normalizeText(payload?.rrule);
+  const parsedRRule = parseRRule(rrule);
+  const source = normalizeCalendarSource(payload?.source, 'nlp');
+  const sourceText = normalizeNullableText(payload?.sourceText, { max: 4000 });
+  const attendees = normalizeCalendarAttendees(payload?.attendees);
+  const alerts = normalizeCalendarAlerts(payload?.alerts);
+  const exceptions = Array.isArray(payload?.exceptions) ? payload.exceptions : [];
+
+  if (!title) {
+    return { status: 400, error: 'title is required for recurring series.' };
+  }
+  if (!isValidIanaTimezone(timezone)) {
+    return { status: 400, error: 'timezone must be a valid IANA timezone.' };
+  }
+  if (!dtstartLocal) {
+    return { status: 400, error: 'dtstartLocal must be a valid local datetime (YYYY-MM-DDTHH:MM:SS).' };
+  }
+  if (!Number.isInteger(durationMinutes) || durationMinutes <= 0) {
+    return { status: 400, error: 'durationMinutes must be a positive integer.' };
+  }
+  if (!rrule || !parsedRRule.FREQ || (parsedRRule.UNTIL && !parseRRuleUntilToIso(parsedRRule.UNTIL))) {
+    return { status: 400, error: 'rrule is required and must include FREQ.' };
+  }
+
+  const id = `ser_${randomUUID()}`;
+  const timestamp = nowIso();
+  insertCalendarSeriesStmt.run(
+    id,
+    projectId,
+    title,
+    normalizeNullableText(payload?.description, { max: 5000 }),
+    normalizeNullableText(payload?.location, { max: 500 }),
+    timezone,
+    dtstartLocal,
+    durationMinutes,
+    normalizeBoolean(payload?.allDay, false) ? 1 : 0,
+    rrule,
+    source,
+    sourceText,
+    JSON.stringify(attendees || []),
+    JSON.stringify(alerts || []),
+    user.id,
+    user.id,
+    timestamp,
+    timestamp,
+  );
+
+  for (const exception of exceptions) {
+    const parsedExceptionLocal = parseLocalDateTime(normalizeText(String(exception || '')));
+    if (!parsedExceptionLocal) {
+      continue;
+    }
+    const exceptionLocal = formatLocalDateTime(parsedExceptionLocal);
+    insertCalendarSeriesExceptionStmt.run(
+      `srex_${randomUUID()}`,
+      id,
+      exceptionLocal,
+      'skip',
+      null,
+      null,
+      null,
+      null,
+      null,
+      timestamp,
+      timestamp,
+    );
+  }
+
+  const created = getCalendarSeriesByIdStmt.get(id);
+  const series = created ? toCalendarSeriesRecord(created) : null;
+  if (!series) {
+    return { status: 500, error: 'Calendar series creation failed.' };
+  }
+
+  const notifications = [];
+  if (series.projectId) {
+    const recipients = listProjectNotificationRecipients(series.projectId, user.id);
+    for (const recipientId of recipients) {
+      notifications.push({
+        userId: recipientId,
+        projectId: series.projectId,
+        type: 'calendar.series.created',
+        title: `Recurring event created: ${series.title}`,
+        body: `${user.name || user.email} added a recurring schedule.`,
+        link: {
+          entityType: 'calendar_series',
+          seriesId: series.id,
+          projectId: series.projectId,
+        },
+      });
+    }
+  }
+
+  applyMutationSideEffects({
+    activity: {
+      projectId: series.projectId,
+      actorUserId: user.id,
+      type: 'series.created',
+      entityType: 'series',
+      entityId: series.id,
+      summary: `${user.name || user.email} created recurring series "${series.title}"`,
+      payload: {
+        seriesId: series.id,
+        rrule: series.rrule,
+        link: defaultDeepLink(series.projectId, 'series', series.id),
+      },
+    },
+    notifications,
+  });
+
+  return { status: 200, series };
+};
+
+const inferAnchorDateFromParsed = (parsed, sourceText, timezone) => {
+  const warnings = Array.isArray(parsed?.warnings) ? parsed.warnings : [];
+  for (const warning of warnings) {
+    const candidate = normalizeIsoDate(warning?.details?.anchorDateISO);
+    if (candidate) {
+      return candidate;
+    }
+  }
+
+  const source = normalizeText(sourceText || '');
+  const startMatch = source.match(/\b(?:starting|from)\s+(\d{4}-\d{2}-\d{2})\b/i);
+  if (startMatch && normalizeIsoDate(startMatch[1])) {
+    return startMatch[1];
+  }
+
+  return localDateInTimezone(new Date(), timezone || HUB_DEFAULT_TIMEZONE);
+};
+
+const buildIngestLocalTiming = ({ parsed, timezone, sourceText }) => {
+  const fields = parsed?.fields || {};
+  const recurrence = fields.recurrence || {};
+  const hasRecurrence = Boolean(normalizeText(recurrence.frequency));
+
+  const dateFromFields = normalizeIsoDate(fields.date);
+  const date = dateFromFields || (hasRecurrence ? inferAnchorDateFromParsed(parsed, sourceText, timezone) : localDateInTimezone(new Date(), timezone));
+  const time = normalizeIsoTime(fields.time);
+  const allDay = !time;
+  const hour = allDay ? 0 : Number(time.split(':')[0]);
+  const minute = allDay ? 0 : Number(time.split(':')[1]);
+  const startLocal = formatLocalDateTime({
+    date,
+    hour,
+    minute,
+    second: 0,
+  });
+
+  const endTime = normalizeIsoTime(fields.end_time);
+  const parsedDuration = Number(fields.duration_minutes);
+  const durationMinutes = Number.isInteger(parsedDuration) && parsedDuration > 0
+    ? parsedDuration
+    : endTime
+      ? null
+      : allDay
+        ? 24 * 60
+        : 60;
+
+  let endsAtLocal = null;
+  if (endTime) {
+    const endHour = Number(endTime.split(':')[0]);
+    const endMinute = Number(endTime.split(':')[1]);
+    let endDate = date;
+    if (endHour < hour || (endHour === hour && endMinute <= minute)) {
+      endDate = addDaysIsoDate(date, 1);
+    }
+    endsAtLocal = formatLocalDateTime({
+      date: endDate,
+      hour: endHour,
+      minute: endMinute,
+      second: 0,
+    });
+  } else if (durationMinutes) {
+    const startUtc = new Date(`${date}T${pad2(hour)}:${pad2(minute)}:00Z`);
+    const endUtc = new Date(startUtc.getTime() + durationMinutes * 60 * 1000);
+    const endDate = `${endUtc.getUTCFullYear()}-${pad2(endUtc.getUTCMonth() + 1)}-${pad2(endUtc.getUTCDate())}`;
+    endsAtLocal = formatLocalDateTime({
+      date: endDate,
+      hour: endUtc.getUTCHours(),
+      minute: endUtc.getUTCMinutes(),
+      second: 0,
+    });
+  }
+
+  return {
+    date,
+    time,
+    allDay,
+    startLocal,
+    endsAtLocal,
+    durationMinutes: durationMinutes || null,
+  };
+};
+
+const ingestCalendarForUser = (user, payload, { projectId = null } = {}) => {
+  const providerCheck = ensureCalendarProviderReady();
+  if (providerCheck.status !== 200) {
+    return providerCheck;
+  }
+
+  if (projectId) {
+    const access = resolveProjectAccessForUser(user, projectId);
+    if (access.status !== 200) {
+      return access;
+    }
+  }
+
+  const parsed = payload?.parsed;
+  if (!parsed || typeof parsed !== 'object') {
+    return { status: 400, error: 'parsed payload is required for calendar ingest.' };
+  }
+
+  const fields = parsed.fields || {};
+  const timezone = normalizeText(payload?.options?.timezone || parsed?.meta?.timezone || HUB_DEFAULT_TIMEZONE) || HUB_DEFAULT_TIMEZONE;
+  const sourceText = normalizeNullableText(payload?.sourceText || payload?.source_text || null, { max: 4000 });
+  const title = normalizeNullableText(fields.title, { max: 240 }) || 'Untitled Event';
+  const recurrence = fields.recurrence || {};
+  const hasRecurrence = Boolean(normalizeText(recurrence.frequency));
+  const timing = buildIngestLocalTiming({ parsed, timezone, sourceText });
+  const attendees = normalizeCalendarAttendees(fields.attendees);
+  const alerts = normalizeCalendarAlerts(fields.alerts);
+  const warnings = Array.isArray(parsed?.warnings) ? parsed.warnings : [];
+
+  if (!hasRecurrence) {
+    const startsAt =
+      utcIsoFromLocalDateTime({
+        date: timing.date,
+        hour: parseLocalDateTime(timing.startLocal)?.hour || 0,
+        minute: parseLocalDateTime(timing.startLocal)?.minute || 0,
+        second: 0,
+        timezone,
+      }) || nowIso();
+    const endsAt = timing.endsAtLocal
+      ? utcIsoFromLocalDateTime({
+        date: parseLocalDateTime(timing.endsAtLocal)?.date,
+        hour: parseLocalDateTime(timing.endsAtLocal)?.hour || 0,
+        minute: parseLocalDateTime(timing.endsAtLocal)?.minute || 0,
+        second: 0,
+        timezone,
+      })
+      : null;
+
+    const created = createCalendarEventForUser(
+      user,
+      {
+        title,
+        description: normalizeNullableText(fields.description, { max: 5000 }) || null,
+        startsAt,
+        endsAt,
+        allDay: timing.allDay,
+        location: fields.location,
+        timezone,
+        attendees,
+        alerts,
+        source: 'nlp',
+        sourceText,
+      },
+      { projectId },
+    );
+    if (created.status !== 200) {
+      return created;
+    }
+    return {
+      status: 200,
+      created: [
+        toCalendarOccurrenceRecord({
+          occurrenceId: `occ_event_${created.event.id}`,
+          seriesId: null,
+          eventId: created.event.id,
+          title: created.event.title,
+          startsAt: created.event.startsAt,
+          endsAt: created.event.endsAt,
+          allDay: created.event.allDay,
+          location: created.event.location,
+          description: created.event.description,
+          source: 'oneoff',
+          timezone: created.event.timezone,
+          attendees: created.event.attendees,
+          alerts: created.event.alerts,
+          isException: false,
+        }),
+      ],
+      warnings,
+    };
+  }
+
+  const rrule = buildRRuleFromRecurrence({
+    recurrence,
+    timezone,
+    localStart: timing.startLocal,
+  });
+  if (!rrule) {
+    return { status: 400, error: 'Unable to derive recurrence rule from parsed payload.' };
+  }
+
+  const recurrenceExceptions = Array.isArray(recurrence.exceptions) ? recurrence.exceptions : [];
+  const exceptionLocalStarts = recurrenceExceptions
+    .map((isoDate) => normalizeIsoDate(isoDate))
+    .filter(Boolean)
+    .map((isoDate) => {
+      const parsedStart = parseLocalDateTime(timing.startLocal);
+      return formatLocalDateTime({
+        date: isoDate,
+        hour: parsedStart?.hour || 0,
+        minute: parsedStart?.minute || 0,
+        second: parsedStart?.second || 0,
+      });
+    });
+
+  const createdSeries = createCalendarSeriesForUser(
+    user,
+    {
+      title,
+      description: normalizeNullableText(fields.description, { max: 5000 }) || null,
+      location: fields.location,
+      timezone,
+      dtstartLocal: timing.startLocal,
+      durationMinutes: timing.durationMinutes || 60,
+      allDay: timing.allDay,
+      rrule,
+      source: 'nlp',
+      sourceText,
+      attendees,
+      alerts,
+      exceptions: exceptionLocalStarts,
+    },
+    { projectId },
+  );
+  if (createdSeries.status !== 200) {
+    return createdSeries;
+  }
+
+  const firstOccurrences = expandSeriesOccurrences({
+    series: createdSeries.series,
+    exceptions: listCalendarSeriesExceptionsBySeriesStmt.all(createdSeries.series.id).map(toCalendarSeriesExceptionRecord),
+    rangeStartIso: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    rangeEndIso: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
+    limit: 10,
+  });
+
+  return {
+    status: 200,
+    created: firstOccurrences,
+    series: createdSeries.series,
+    warnings,
+  };
+};
+
 const escapeIcsText = (value) =>
   String(value || '')
     .replace(/\\/g, '\\\\')
@@ -5576,7 +6399,7 @@ const nextDayIcsDate = (isoTimestamp) => {
   return toIcsDate(date.toISOString());
 };
 
-const buildCalendarIcs = ({ calendarName, events }) => {
+const buildCalendarIcs = ({ calendarName, events = [], oneOffEvents = [], seriesRecords = [], exceptionsBySeriesId = {} }) => {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -5586,7 +6409,8 @@ const buildCalendarIcs = ({ calendarName, events }) => {
   ];
 
   const stamp = toIcsDateTime(nowIso());
-  for (const event of events) {
+  const oneOffList = oneOffEvents.length > 0 ? oneOffEvents : events;
+  for (const event of oneOffList) {
     lines.push('BEGIN:VEVENT');
     lines.push(`UID:${escapeIcsText(`${event.id}@eshaan-os`)}`);
     lines.push(`DTSTAMP:${stamp}`);
@@ -5605,6 +6429,74 @@ const buildCalendarIcs = ({ calendarName, events }) => {
     }
     if (event.location) {
       lines.push(`LOCATION:${escapeIcsText(event.location)}`);
+    }
+    lines.push('END:VEVENT');
+  }
+
+  for (const series of seriesRecords) {
+    const parsed = parseLocalDateTime(series.dtstartLocal);
+    if (!parsed) {
+      continue;
+    }
+    const startIso = utcIsoFromLocalDateTime({
+      date: parsed.date,
+      hour: parsed.hour,
+      minute: parsed.minute,
+      second: parsed.second,
+      timezone: series.timezone,
+    });
+    if (!startIso) {
+      continue;
+    }
+
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:${escapeIcsText(`${series.id}@eshaan-os`)}`);
+    lines.push(`DTSTAMP:${stamp}`);
+    if (series.allDay) {
+      lines.push(`DTSTART;VALUE=DATE:${parsed.date.replace(/-/g, '')}`);
+      lines.push(`DTEND;VALUE=DATE:${addDaysIsoDate(parsed.date, 1).replace(/-/g, '')}`);
+    } else {
+      lines.push(`DTSTART:${toIcsDateTime(startIso)}`);
+      const endIso = new Date(new Date(startIso).getTime() + Math.max(1, series.durationMinutes) * 60 * 1000).toISOString();
+      lines.push(`DTEND:${toIcsDateTime(endIso)}`);
+    }
+    lines.push(`RRULE:${series.rrule}`);
+
+    const exceptions = exceptionsBySeriesId[series.id] || [];
+    const exDates = [];
+    for (const exception of exceptions) {
+      if (exception.kind !== 'skip') {
+        continue;
+      }
+      const parsedException = parseLocalDateTime(exception.exceptionDtstartLocal);
+      if (!parsedException) {
+        continue;
+      }
+      if (series.allDay) {
+        exDates.push(parsedException.date.replace(/-/g, ''));
+        continue;
+      }
+      const exceptionIso = utcIsoFromLocalDateTime({
+        date: parsedException.date,
+        hour: parsedException.hour,
+        minute: parsedException.minute,
+        second: parsedException.second,
+        timezone: series.timezone,
+      });
+      if (exceptionIso) {
+        exDates.push(toIcsDateTime(exceptionIso));
+      }
+    }
+    if (exDates.length > 0) {
+      lines.push(series.allDay ? `EXDATE;VALUE=DATE:${exDates.join(',')}` : `EXDATE:${exDates.join(',')}`);
+    }
+
+    lines.push(`SUMMARY:${escapeIcsText(series.title)}`);
+    if (series.description) {
+      lines.push(`DESCRIPTION:${escapeIcsText(series.description)}`);
+    }
+    if (series.location) {
+      lines.push(`LOCATION:${escapeIcsText(series.location)}`);
     }
     lines.push('END:VEVENT');
   }
@@ -5689,13 +6581,16 @@ const sqliteTasksProvider = {
 
 const sqliteCalendarProvider = {
   id: 'sqlite',
-  listProjectEvents: (user, projectId, range) => listProjectCalendarForUser(user, projectId, range),
-  listPersonalEvents: (user, range) => listPersonalCalendarForUser(user, range),
+  listProjectCalendar: (user, projectId, range) => listProjectCalendarForUser(user, projectId, range),
+  listPersonalCalendar: (user, range) => listPersonalCalendarForUser(user, range),
   createProjectEvent: (user, projectId, payload) => createCalendarEventForUser(user, payload, { projectId }),
   createPersonalEvent: (user, payload) => createCalendarEventForUser(user, payload, { projectId: null }),
+  ingestProjectCalendar: (user, projectId, payload) => ingestCalendarForUser(user, payload, { projectId }),
+  ingestPersonalCalendar: (user, payload) => ingestCalendarForUser(user, payload, { projectId: null }),
   updateProjectEvent: (user, eventId, payload, options) => updateCalendarEventForUser(user, eventId, payload, options),
   deleteProjectEvent: (user, eventId, options) => deleteCalendarEventForUser(user, eventId, options),
-  buildIcs: ({ calendarName, events }) => buildCalendarIcs({ calendarName, events }),
+  buildIcs: ({ calendarName, oneOffEvents, seriesRecords, exceptionsBySeriesId }) =>
+    buildCalendarIcs({ calendarName, oneOffEvents, seriesRecords, exceptionsBySeriesId }),
 };
 
 const tasksProvidersById = {
@@ -6483,6 +7378,9 @@ const server = createServer(async (request, response) => {
   const projectCalendarCollectionMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/calendar$/,
   );
+  const projectCalendarIngestMatch = requestUrl.pathname.match(
+    /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/calendar\/ingest$/,
+  );
   const projectCalendarItemMatch = requestUrl.pathname.match(
     /^\/api\/hub\/projects\/([a-z0-9-]{3,40})\/calendar\/(evt_[a-z0-9-]+)$/,
   );
@@ -7080,9 +7978,20 @@ const server = createServer(async (request, response) => {
     }
 
     const result = activeCalendarProvider
-      ? activeCalendarProvider.listProjectEvents(identity.user, projectId, { start: range.start, end: range.end })
+      ? activeCalendarProvider.listProjectCalendar(identity.user, projectId, { start: range.start, end: range.end })
       : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
-    send(response, json(result.status, result.status === 200 ? { events: result.events } : { error: result.error }));
+    send(
+      response,
+      json(
+        result.status,
+        result.status === 200
+          ? {
+            occurrences: result.occurrences,
+            range: result.range,
+          }
+          : { error: result.error },
+      ),
+    );
     return;
   }
 
@@ -7149,6 +8058,42 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (projectCalendarIngestMatch && request.method === 'POST') {
+    const projectId = normalizeProjectId(projectCalendarIngestMatch[1]);
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.ingestProjectCalendar(identity.user, projectId, payload)
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+
+    send(
+      response,
+      json(
+        result.status,
+        result.status === 200
+          ? {
+            created: result.created,
+            series: result.series || null,
+            warnings: result.warnings || [],
+          }
+          : { error: result.error },
+      ),
+    );
+    return;
+  }
+
   if (requestUrl.pathname === '/api/hub/calendar' && request.method === 'GET') {
     const identity = await getOrCreateUser(request);
     if (identity.status !== 200) {
@@ -7163,9 +8108,20 @@ const server = createServer(async (request, response) => {
     }
 
     const result = activeCalendarProvider
-      ? activeCalendarProvider.listPersonalEvents(identity.user, { start: range.start, end: range.end })
+      ? activeCalendarProvider.listPersonalCalendar(identity.user, { start: range.start, end: range.end })
       : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
-    send(response, json(result.status, result.status === 200 ? { events: result.events } : { error: result.error }));
+    send(
+      response,
+      json(
+        result.status,
+        result.status === 200
+          ? {
+            occurrences: result.occurrences,
+            range: result.range,
+          }
+          : { error: result.error },
+      ),
+    );
     return;
   }
 
@@ -7191,6 +8147,41 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (requestUrl.pathname === '/api/hub/calendar/ingest' && request.method === 'POST') {
+    const identity = await getOrCreateUser(request);
+    if (identity.status !== 200) {
+      send(response, json(identity.status, { error: identity.error }));
+      return;
+    }
+
+    let payload;
+    try {
+      payload = await parseBody(request);
+    } catch {
+      send(response, json(400, { error: 'Invalid JSON body.' }));
+      return;
+    }
+
+    const result = activeCalendarProvider
+      ? activeCalendarProvider.ingestPersonalCalendar(identity.user, payload)
+      : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
+
+    send(
+      response,
+      json(
+        result.status,
+        result.status === 200
+          ? {
+            created: result.created,
+            series: result.series || null,
+            warnings: result.warnings || [],
+          }
+          : { error: result.error },
+      ),
+    );
+    return;
+  }
+
   if (projectCalendarIcsMatch && request.method === 'GET') {
     const projectId = normalizeProjectId(projectCalendarIcsMatch[1]);
     const identity = await getOrCreateUser(request);
@@ -7206,7 +8197,7 @@ const server = createServer(async (request, response) => {
     }
 
     const result = activeCalendarProvider
-      ? activeCalendarProvider.listProjectEvents(identity.user, projectId, { start: range.start, end: range.end })
+      ? activeCalendarProvider.listProjectCalendar(identity.user, projectId, { start: range.start, end: range.end })
       : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
     if (result.status !== 200) {
       send(response, json(result.status, { error: result.error }));
@@ -7215,7 +8206,9 @@ const server = createServer(async (request, response) => {
 
     const ics = activeCalendarProvider.buildIcs({
       calendarName: `Project ${projectId}`,
-      events: result.events,
+      oneOffEvents: result.oneOffEvents,
+      seriesRecords: result.seriesRecords,
+      exceptionsBySeriesId: result.exceptionsBySeriesId,
     });
     response.writeHead(200, {
       'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
@@ -7241,7 +8234,7 @@ const server = createServer(async (request, response) => {
     }
 
     const result = activeCalendarProvider
-      ? activeCalendarProvider.listPersonalEvents(identity.user, { start: range.start, end: range.end })
+      ? activeCalendarProvider.listPersonalCalendar(identity.user, { start: range.start, end: range.end })
       : { status: 503, error: `Unsupported CALENDAR_PROVIDER=${CALENDAR_PROVIDER}.` };
     if (result.status !== 200) {
       send(response, json(result.status, { error: result.error }));
@@ -7250,7 +8243,9 @@ const server = createServer(async (request, response) => {
 
     const ics = activeCalendarProvider.buildIcs({
       calendarName: `${identity.user.first_name} ${identity.user.last_name}`.trim() || identity.user.email,
-      events: result.events,
+      oneOffEvents: result.oneOffEvents,
+      seriesRecords: result.seriesRecords,
+      exceptionsBySeriesId: result.exceptionsBySeriesId,
     });
     response.writeHead(200, {
       'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
