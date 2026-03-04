@@ -1,11 +1,11 @@
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { ProjectRouteGuard } from './components/auth/ProjectRouteGuard';
 import { useAuthz } from './context/AuthzContext';
 import { HubPage } from './pages/HubPage';
 import { ProjectsPage } from './pages/ProjectsPage';
-import { ProjectPage } from './pages/ProjectPage';
+import { ProjectSpacePage } from './pages/ProjectSpacePage';
 import { LessonsPage } from './pages/LessonsPage';
 import { MediaPage } from './pages/MediaPage';
 import { DevPage } from './pages/DevPage';
@@ -52,15 +52,36 @@ const App = () => {
           }
         />
         <Route
-          path="/projects/:projectId"
+          path="/projects/:projectId/overview"
           element={
             <ProtectedRoute capability="projects.view">
               <ProjectRouteGuard>
-                <ProjectPage />
+                <ProjectSpacePage activeTab="overview" />
               </ProjectRouteGuard>
             </ProtectedRoute>
           }
         />
+        <Route
+          path="/projects/:projectId/work/:paneId"
+          element={
+            <ProtectedRoute capability="projects.view">
+              <ProjectRouteGuard>
+                <ProjectSpacePage activeTab="work" />
+              </ProjectRouteGuard>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/projects/:projectId/tools"
+          element={
+            <ProtectedRoute capability="projects.view">
+              <ProjectRouteGuard>
+                <ProjectSpacePage activeTab="tools" />
+              </ProjectRouteGuard>
+            </ProtectedRoute>
+          }
+        />
+        <Route path="/projects/:projectId" element={<Navigate to="overview" replace />} />
         <Route
           path="/lessons"
           element={

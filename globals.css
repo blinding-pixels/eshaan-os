@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Merriweather:wght@700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&family=Outfit:wght@400;500;600;700&display=swap');
 
 body {
   min-height: 100vh;
@@ -14,8 +14,8 @@ body {
 }
 
 ::selection {
-  background: var(--color-info-subtle);
-  color: var(--color-primary-strong);
+  background: var(--color-warning-subtle);
+  color: var(--color-text);
 }
 
 .hub-editor__root {

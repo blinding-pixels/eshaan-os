@@ -1,33 +1,65 @@
 @config "./tailwind.config.js";
 @import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&family=Outfit:wght@400;500;600;700&display=swap');
 
 :root {
   --leading-normal: 1.5;
 
-  --color-surface: rgb(245 239 230);
-  --color-surface-elevated: rgb(255 252 247);
-  --color-text: rgb(18 42 92);
-  --color-primary: rgb(42 79 156);
-  --color-primary-strong: rgb(18 42 92);
-  --color-on-primary: rgb(245 239 230);
-  --color-danger: rgb(183 74 65);
-  --color-muted: rgb(64 78 111);
-  --color-info-subtle: rgb(214 225 245);
-  --color-danger-subtle: rgb(242 215 213);
-  --color-success-subtle: rgb(221 238 223);
-  --color-muted-subtle: rgb(232 226 217);
-  --color-border-muted: rgb(180 176 170);
-  --color-overlay: rgb(18 42 92 / 0.35);
+  /* Base Dark Denim Backgrounds */
+  --color-surface: rgb(28 36 48);
+  --color-surface-elevated: rgb(38 48 64);
+
+  /* Text & Accents */
+  --color-text: rgb(240 244 248);
+  --color-primary: rgb(255 163 205);
+  --color-primary-strong: rgb(255 122 181);
+  --color-on-primary: rgb(28 36 48);
+
+  /* Warnings (Keeping the reds, removing green) */
+  --color-danger: rgb(220 53 69);
+  --color-danger-subtle: rgb(220 53 69 / 0.15);
+  --color-warning-subtle: rgb(255 193 7 / 0.15);
+
+  /* UI Elements */
+  --color-muted: rgb(100 116 139);
+  --color-muted-subtle: var(--color-surface-elevated);
+  --color-border-muted: rgb(51 65 85);
+  --color-overlay: rgb(15 23 42 / 0.6);
+  --color-elevated: var(--color-surface-elevated);
+  --color-subtle: var(--color-muted-subtle);
+  --color-accent: var(--color-primary);
+  --color-border-subtle: var(--color-border-muted);
 
   --radius-panel: 0.75rem;
+  --radius-control: 0.625rem;
 
-  --font-body: 'Inter', 'Segoe UI', sans-serif;
-  --font-heading: 'Merriweather', Georgia, serif;
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2rem;
+
+  --font-body: 'DM Sans', sans-serif;
+  --font-heading: 'Outfit', sans-serif;
+  --font-logo: 'Outfit', sans-serif;
 
   --text-heading-1: 2rem;
   --text-heading-2: 1.5rem;
   --text-heading-3: 1.25rem;
   --text-heading-4: 1rem;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --color-surface: rgb(244 247 250);
+    --color-surface-elevated: rgb(255 255 255);
+    --color-text: rgb(28 36 48);
+    --color-primary: rgb(184 24 99);
+    --color-primary-strong: rgb(148 16 78);
+    --color-on-primary: rgb(255 255 255);
+    --color-border-muted: rgb(203 213 225);
+  }
 }
 
 @theme {
@@ -39,19 +71,31 @@
   --color-on-primary: var(--color-on-primary);
   --color-danger: var(--color-danger);
   --color-muted: var(--color-muted);
-  --color-info-subtle: var(--color-info-subtle);
+  --color-warning-subtle: var(--color-warning-subtle);
   --color-danger-subtle: var(--color-danger-subtle);
-  --color-success-subtle: var(--color-success-subtle);
   --color-muted-subtle: var(--color-muted-subtle);
   --color-border-muted: var(--color-border-muted);
   --color-overlay: var(--color-overlay);
+  --color-elevated: var(--color-elevated);
+  --color-subtle: var(--color-subtle);
+  --color-accent: var(--color-accent);
+  --color-border-subtle: var(--color-border-subtle);
 
   --font-sans: var(--font-body);
   --font-serif: var(--font-heading);
+  --font-logo: var(--font-logo);
 
   --radius-panel: var(--radius-panel);
+  --radius-control: var(--radius-control);
+  --spacing-2xs: var(--space-2xs);
+  --spacing-xs: var(--space-xs);
+  --spacing-sm: var(--space-sm);
+  --spacing-md: var(--space-md);
+  --spacing-lg: var(--space-lg);
+  --spacing-xl: var(--space-xl);
 
   --shadow-soft: 0 0.25rem 0.75rem rgb(18 42 92 / 0.1);
+  --shadow-wireframe: 0 0 0 1px rgb(255 255 255 / 0.08);
 }
 
 @utility heading-1 {

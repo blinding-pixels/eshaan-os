@@ -24,7 +24,7 @@ export const ProjectsPage = () => {
               id: 'name',
               header: 'Project',
               render: (project: ProjectRecord) => (
-                <Link to={`/projects/${project.id}`} className="font-semibold text-primary underline">
+                <Link to={`/projects/${project.id}/overview`} className="font-semibold text-primary underline">
                   {project.name}
                 </Link>
               ),
