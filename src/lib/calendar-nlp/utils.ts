@@ -208,6 +208,7 @@ export const weekdayFromIsoDate = (isoDate: string): number | null => {
 };
 
 export const weekdayOfISODate = (isoDate: string, timezone: string): string | null => {
+  // Timezone is kept for API consistency; ISO calendar date weekday is timezone-independent.
   void timezone;
   const weekday = weekdayFromIsoDate(isoDate);
   if (weekday === null) {

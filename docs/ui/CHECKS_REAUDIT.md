@@ -1,7 +1,7 @@
 # Checks Re-Audit
 
 Date: 2026-03-04
-Workspace: `/Users/eshaansood/eshaan-os-ui`
+Workspace: `<repo-root>`
 Scope: `npm run lint`, `npm run check:layout-primitives`, and baseline `npm run typecheck`.
 
 ## Phase 0 Baseline (No code changes)

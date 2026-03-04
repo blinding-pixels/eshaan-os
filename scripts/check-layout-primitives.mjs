@@ -72,22 +72,30 @@ if (
 
   if (unexpectedLayoutFiles.length > 0) {
     console.error('Unexpected layout primitives detected:');
-    unexpectedLayoutFiles.forEach((file) => console.error(`- ${file}`));
+    unexpectedLayoutFiles.forEach((file) => {
+      console.error(`- ${file}`);
+    });
   }
 
   if (pagesMissingLayoutImports.length > 0) {
     console.error('Non-project pages must import from components/layout. Missing imports in:');
-    pagesMissingLayoutImports.forEach((file) => console.error(`- ${file}`));
+    pagesMissingLayoutImports.forEach((file) => {
+      console.error(`- ${file}`);
+    });
   }
 
   if (pagesImportingUiDirectly.length > 0) {
     console.error('Pages must not import components/ui directly. Violations in:');
-    pagesImportingUiDirectly.forEach((file) => console.error(`- ${file}`));
+    pagesImportingUiDirectly.forEach((file) => {
+      console.error(`- ${file}`);
+    });
   }
 
   if (projectSpaceContractErrors.length > 0) {
     console.error('ProjectSpacePage contract violations:');
-    projectSpaceContractErrors.forEach((line) => console.error(line));
+    projectSpaceContractErrors.forEach((line) => {
+      console.error(line);
+    });
   }
 
   process.exit(1);

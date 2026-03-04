@@ -486,7 +486,10 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
   );
 
   const clients = useMemo(() => (project ? buildClientReferences(project) : []), [project]);
-  const collaboratorsKey = useMemo(() => collaborators.map((member) => member.id).join(','), [collaborators]);
+  const collaboratorsKey = useMemo(
+    () => collaborators.map((member) => member.id).sort().join(','),
+    [collaborators],
+  );
 
   if (loading) {
     return (
