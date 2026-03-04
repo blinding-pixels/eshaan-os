@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { DataTable } from '../components/layout/DataTable';
 import { Panel } from '../components/layout/Panel';
-import { AccessibleDialog } from '../components/ui/AccessibleDialog';
+import { AccessibleDialog } from '../components/primitives';
 import { useActivity } from '../context/ActivityContext';
 import { useSmartWakeContext } from '../context/SmartWakeContext';
 import { listTasks, markTaskDone } from '../services/openProjectService';

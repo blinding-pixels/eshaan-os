@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useAuthz } from '../../context/AuthzContext';
 import { useProjects } from '../../context/ProjectsContext';
-import { AccessibleDialog } from '../ui/AccessibleDialog';
+import { AccessibleDialog } from '../primitives';
 
 const projectToneClasses = [
   'bg-info-subtle text-primary-strong',

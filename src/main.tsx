@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
+import { ToastProvider } from './components/primitives';
 import { ActivityProvider } from './context/ActivityContext';
 import { AuthzProvider } from './context/AuthzContext';
 import { ProjectsProvider } from './context/ProjectsContext';
@@ -18,6 +19,7 @@ createRoot(document.getElementById('root')!).render(
           <SmartWakeProvider>
             <ActivityProvider>
               <App />
+              <ToastProvider />
             </ActivityProvider>
           </SmartWakeProvider>
         </ProjectsProvider>

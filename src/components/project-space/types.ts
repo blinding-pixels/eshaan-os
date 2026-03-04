@@ -2,7 +2,7 @@ export type TopLevelProjectTab = 'overview' | 'work' | 'tools';
 
 export type OverviewViewId = 'timeline' | 'calendar' | 'tasks';
 
-export type AudienceMode = 'project' | 'personal' | 'custom-subset';
+export type AudienceMode = 'project' | 'personal' | 'custom';
 
 export type ModuleSize = 'S' | 'M' | 'L';
 

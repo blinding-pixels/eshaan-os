@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { ProjectRouteGuard } from './components/auth/ProjectRouteGuard';
@@ -12,6 +12,7 @@ import { DevPage } from './pages/DevPage';
 import { BlockingInputsPage } from './pages/BlockingInputsPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { ProjectRouteRedirect } from './components/auth/ProjectRouteRedirect';
 
 const App = () => {
   const { signedIn, authReady } = useAuthz();
@@ -72,6 +73,16 @@ const App = () => {
           }
         />
         <Route
+          path="/projects/:projectId/work"
+          element={
+            <ProtectedRoute capability="projects.view">
+              <ProjectRouteGuard>
+                <ProjectSpacePage activeTab="work" />
+              </ProjectRouteGuard>
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/projects/:projectId/tools"
           element={
             <ProtectedRoute capability="projects.view">
@@ -81,7 +92,7 @@ const App = () => {
             </ProtectedRoute>
           }
         />
-        <Route path="/projects/:projectId" element={<Navigate to="overview" replace />} />
+        <Route path="/projects/:projectId" element={<ProjectRouteRedirect />} />
         <Route
           path="/lessons"
           element={

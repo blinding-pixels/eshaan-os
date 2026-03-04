@@ -8,6 +8,7 @@ import type {
   AudienceMode,
   ModuleLens,
   ModuleSize,
+  ModuleType,
 } from './types';
 
 export const MAX_MODULES_PER_PANE = 6;
@@ -103,7 +104,7 @@ export const createSeedPanes = (projectId: string, collaboratorIds: string[]): W
     {
       id: 'client-sync',
       title: 'Client Sync',
-      audienceMode: 'custom-subset',
+      audienceMode: 'custom',
       customMemberIds: customSubset,
       modulesEnabled: true,
       workspaceEnabled: false,
@@ -136,9 +137,18 @@ export const getModuleColumnSpan = (size: ModuleSize): string => {
   return 'md:col-span-12';
 };
 
-const validAudienceModes = new Set<AudienceMode>(['project', 'personal', 'custom-subset']);
+const validAudienceModes = new Set<AudienceMode>(['project', 'personal', 'custom']);
 const validSizes = new Set<ModuleSize>(['S', 'M', 'L']);
 const validLenses = new Set<ModuleLens>(['project', 'pane_scratch']);
+const validTypes = new Set<ModuleType>([
+  'tasks',
+  'calendar',
+  'timeline',
+  'files',
+  'workspaces',
+  'people',
+  'notifications',
+]);
 
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -153,6 +163,7 @@ const parseModule = (value: unknown): PaneModule | null => {
     typeof candidate.id !== 'string' ||
     typeof candidate.label !== 'string' ||
     typeof candidate.type !== 'string' ||
+    !validTypes.has(candidate.type as ModuleType) ||
     !validSizes.has(candidate.size as ModuleSize) ||
     !validLenses.has(candidate.lens as ModuleLens)
   ) {
@@ -189,7 +200,10 @@ export const parseStoredPanes = (raw: string | null, collaboratorIds: string[]):
         if (
           typeof candidate.id !== 'string' ||
           typeof candidate.title !== 'string' ||
-          !validAudienceModes.has(candidate.audienceMode as AudienceMode) ||
+          !(
+            validAudienceModes.has(candidate.audienceMode as AudienceMode) ||
+            candidate.audienceMode === 'custom-subset'
+          ) ||
           typeof candidate.modulesEnabled !== 'boolean' ||
           typeof candidate.workspaceEnabled !== 'boolean' ||
           candidate.docBindingMode !== 'owned' ||
@@ -209,7 +223,7 @@ export const parseStoredPanes = (raw: string | null, collaboratorIds: string[]):
         return {
           id: candidate.id,
           title: candidate.title,
-          audienceMode: candidate.audienceMode as AudienceMode,
+          audienceMode: candidate.audienceMode === 'custom-subset' ? 'custom' : (candidate.audienceMode as AudienceMode),
           customMemberIds: safeMembers,
           modulesEnabled: candidate.modulesEnabled,
           workspaceEnabled: candidate.workspaceEnabled,
@@ -239,5 +253,36 @@ export const createPaneId = (title: string, count: number): string => {
   return `${base}-${count}`;
 };
 
-export const createModuleId = (paneId: string, moduleType: string, count: number): string =>
+export const createModuleId = (paneId: string, moduleType: PaneModule['type'], count: number): string =>
   `${paneId}-${moduleType}-${count}`;
+
+export const createUniquePaneId = (title: string, existingPaneIds: Set<string>): string => {
+  let suffix = existingPaneIds.size + 1;
+  let candidate = createPaneId(title, suffix);
+
+  while (existingPaneIds.has(candidate)) {
+    suffix += 1;
+    candidate = createPaneId(title, suffix);
+  }
+
+  return candidate;
+};
+
+export const getNextModuleSequence = (pane: WorkPane, moduleType: PaneModule['type']): number => {
+  const prefix = `${pane.id}-${moduleType}-`;
+  let maxSuffix = 0;
+
+  for (const module of pane.modules) {
+    if (!module.id.startsWith(prefix)) {
+      continue;
+    }
+
+    const suffixText = module.id.slice(prefix.length);
+    const suffix = Number.parseInt(suffixText, 10);
+    if (Number.isFinite(suffix) && suffix > maxSuffix) {
+      maxSuffix = suffix;
+    }
+  }
+
+  return maxSuffix + 1;
+};

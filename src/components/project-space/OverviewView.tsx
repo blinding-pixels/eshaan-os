@@ -1,5 +1,10 @@
-import { useRef } from 'react';
-import { cn } from '../../lib/cn';
+import { useMemo, useState } from 'react';
+import { Card, TabButton, Tabs, TabsList } from '../primitives';
+import { CalendarTab, type CalendarEvent, type CalendarLensOption, type CalendarTimeView } from './CalendarTab';
+import { FilterBarOverlay, type FilterGroup } from './FilterBarOverlay';
+import { OverviewHeader } from './OverviewHeader';
+import { TasksTab, type TaskItem, type TasksClusterMode } from './TasksTab';
+import { TimelineTab, type TimelineCluster } from './TimelineTab';
 import type { ClientReference, Collaborator, OverviewViewId } from './types';
 
 interface OverviewViewProps {
@@ -17,17 +22,89 @@ const overviewViews: Array<{ id: OverviewViewId; label: string }> = [
   { id: 'tasks', label: 'Tasks' },
 ];
 
-const timelineRows = [
-  { id: 'tm-1', date: 'Mar 1', actor: 'Ava Chen', text: 'Published sprint milestone update.' },
-  { id: 'tm-2', date: 'Mar 2', actor: 'Current User', text: 'Created planning pane and pinned it for daily use.' },
-  { id: 'tm-3', date: 'Mar 3', actor: 'Liam Johnson', text: 'Linked calendar event to task group.' },
+const timelineDemo: TimelineCluster[] = [
+  {
+    id: 'today',
+    dateLabel: 'Today',
+    items: [
+      { id: 't1', label: 'Kicked off brand review', type: 'event', priority: 'high' },
+      { id: 't2', label: 'Script draft due', type: 'task', priority: 'high' },
+      { id: 't3', label: 'Weekly sync with Alex', type: 'event', priority: 'medium' },
+    ],
+  },
+  {
+    id: 'mar-3',
+    dateLabel: 'March 3, 2026',
+    items: [
+      { id: 't4', label: 'Uploaded campaign assets', type: 'event', priority: 'low' },
+      { id: 't5', label: 'Client call with Acme Corp', type: 'milestone', priority: 'high' },
+    ],
+  },
 ];
 
-const tasksRows = [
-  { id: 'task-1', title: 'Review timeline with stakeholders', assignee: 'Current User', status: 'In Progress' },
-  { id: 'task-2', title: 'Confirm client meeting agenda', assignee: 'Ava Chen', status: 'Todo' },
-  { id: 'task-3', title: 'Share workspace summary', assignee: 'Mia Lee', status: 'Done' },
+const categoryOptions: CalendarLensOption[] = [
+  { id: 'all', label: 'All' },
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'writing', label: 'Writing' },
+  { id: 'design', label: 'Design' },
+  { id: 'marketing', label: 'Marketing' },
 ];
+
+const buildCalendarEvents = (users: CalendarLensOption[]): CalendarEvent[] => {
+  const userA = users.find((user) => user.id !== 'all')?.id ?? 'current-user';
+  const userB = users.find((user) => user.id !== 'all' && user.id !== userA)?.id ?? userA;
+
+  return [
+    { id: 'e1', date: new Date(2026, 2, 4), label: 'Brand kickoff', categoryId: 'marketing', assigneeId: userA, priority: 'high' },
+    { id: 'e2', date: new Date(2026, 2, 4), label: 'Script due', categoryId: 'writing', assigneeId: userB, priority: 'high' },
+    { id: 'e3', date: new Date(2026, 2, 5), label: 'Weekly sync', categoryId: 'youtube', assigneeId: userA, priority: 'medium' },
+    { id: 'e4', date: new Date(2026, 2, 7), label: 'Figma review', categoryId: 'design', assigneeId: userB, priority: 'low' },
+    { id: 'e5', date: new Date(2026, 2, 10), label: 'Client call', categoryId: 'marketing', assigneeId: userB, priority: 'high' },
+  ];
+};
+
+const buildTasks = (users: CalendarLensOption[]): TaskItem[] => {
+  const userA = users.find((user) => user.id !== 'all')?.id ?? 'current-user';
+  const userB = users.find((user) => user.id !== 'all' && user.id !== userA)?.id ?? userA;
+
+  return [
+    {
+      id: 'task-1',
+      label: 'Write launch script',
+      dueLabel: 'March 4, 2026',
+      categoryId: 'writing',
+      assigneeId: userA,
+      priority: 'high',
+      subtasks: [
+        { id: 'task-1-sub-1', label: 'Draft intro section', dueLabel: 'Mar 4', priority: null },
+        { id: 'task-1-sub-2', label: 'Review with Sam', dueLabel: 'Mar 4', priority: 'medium' },
+      ],
+    },
+    {
+      id: 'task-2',
+      label: 'Design thumbnail',
+      dueLabel: 'March 5, 2026',
+      categoryId: 'design',
+      assigneeId: userB,
+      priority: 'medium',
+      subtasks: [
+        { id: 'task-2-sub-1', label: 'Sketch concepts', dueLabel: 'Mar 5', priority: null },
+      ],
+    },
+    {
+      id: 'task-3',
+      label: 'Upload to YouTube',
+      dueLabel: 'March 10, 2026',
+      categoryId: 'youtube',
+      assigneeId: userA,
+      priority: 'low',
+      subtasks: [
+        { id: 'task-3-sub-1', label: 'Add captions', dueLabel: 'Mar 10', priority: null },
+        { id: 'task-3-sub-2', label: 'Schedule publish time', dueLabel: 'Mar 10', priority: 'medium' },
+      ],
+    },
+  ];
+};
 
 export const OverviewView = ({
   projectName,
@@ -37,164 +114,139 @@ export const OverviewView = ({
   activeView,
   onSelectView,
 }: OverviewViewProps) => {
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [titleDraft, setTitleDraft] = useState(projectName);
 
-  const handleViewKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-      return;
+  const collaboratorOptions: CalendarLensOption[] = useMemo(
+    () => [
+      { id: 'all', label: 'All' },
+      ...collaborators.map((member) => ({
+        id: member.id,
+        label: member.name,
+      })),
+    ],
+    [collaborators],
+  );
+
+  const [calendarTimeView, setCalendarTimeView] = useState<CalendarTimeView>('month');
+  const [calendarUserId, setCalendarUserId] = useState('all');
+  const [calendarCategoryId, setCalendarCategoryId] = useState('all');
+
+  const [tasksClusterMode, setTasksClusterMode] = useState<TasksClusterMode>('chronological');
+  const [tasksUserId, setTasksUserId] = useState('all');
+  const [tasksCategoryId, setTasksCategoryId] = useState('all');
+
+  const [timelineFilters, setTimelineFilters] = useState<string[]>([]);
+
+  const timelineFilterGroups: FilterGroup[] = [
+    {
+      id: 'priority',
+      label: 'Priority',
+      options: [
+        { id: 'high', label: 'High' },
+        { id: 'medium', label: 'Medium' },
+        { id: 'low', label: 'Low' },
+      ],
+    },
+    {
+      id: 'type',
+      label: 'Type',
+      options: [
+        { id: 'event', label: 'Event' },
+        { id: 'task', label: 'Task' },
+        { id: 'milestone', label: 'Milestone' },
+      ],
+    },
+  ];
+
+  const filteredTimelineClusters = useMemo(() => {
+    if (timelineFilters.length === 0) {
+      return timelineDemo;
     }
 
-    event.preventDefault();
+    const active = new Set(timelineFilters);
+    return timelineDemo
+      .map((cluster) => ({
+        ...cluster,
+        items: cluster.items.filter((item) => active.has(item.priority) || active.has(item.type)),
+      }))
+      .filter((cluster) => cluster.items.length > 0);
+  }, [timelineFilters]);
 
-    const currentIndex = overviewViews.findIndex((view) => view.id === activeView);
-    const lastIndex = overviewViews.length - 1;
-    let nextIndex = currentIndex;
-
-    if (event.key === 'ArrowRight') {
-      nextIndex = currentIndex >= lastIndex ? 0 : currentIndex + 1;
-    }
-
-    if (event.key === 'ArrowLeft') {
-      nextIndex = currentIndex <= 0 ? lastIndex : currentIndex - 1;
-    }
-
-    if (event.key === 'Home') {
-      nextIndex = 0;
-    }
-
-    if (event.key === 'End') {
-      nextIndex = lastIndex;
-    }
-
-    onSelectView(overviewViews[nextIndex].id);
-
-    window.setTimeout(() => {
-      tabRefs.current[nextIndex]?.focus();
-    }, 0);
-  };
+  const calendarEvents = useMemo(() => buildCalendarEvents(collaboratorOptions), [collaboratorOptions]);
+  const tasks = useMemo(() => buildTasks(collaboratorOptions), [collaboratorOptions]);
 
   return (
     <section id="project-panel-overview" role="tabpanel" aria-labelledby="project-tab-overview" className="space-y-4">
-      <article className="rounded-panel border border-subtle bg-elevated p-4">
-        <header className="space-y-2">
-          <h2 className="heading-2 text-primary">{projectName}</h2>
-          <p className="text-sm text-muted">{projectSummary}</p>
-        </header>
+      <OverviewHeader
+        title={titleDraft}
+        onTitleChange={setTitleDraft}
+        startDateLabel="March 4, 2026"
+        collaborators={collaborators}
+        refs={clients}
+        onInvite={() => undefined}
+      />
 
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <section aria-labelledby="project-collaborators">
-            <h3 id="project-collaborators" className="text-sm font-semibold text-primary">
-              Collaborators
-            </h3>
-            <ul className="mt-2 flex flex-wrap gap-2">
-              {collaborators.map((member) => (
-                <li key={member.id} className="rounded-panel border border-subtle bg-surface px-2 py-1 text-xs text-text">
-                  {member.name} ({member.role})
-                </li>
-              ))}
-            </ul>
-          </section>
+      <Card className="pt-3">
+        <p className="mb-3 text-sm text-muted">{projectSummary}</p>
 
-          <section aria-labelledby="project-clients">
-            <h3 id="project-clients" className="text-sm font-semibold text-primary">
-              Clients
-            </h3>
-            <ul className="mt-2 space-y-2">
-              {clients.map((client) => (
-                <li key={client.id} className="rounded-panel border border-subtle bg-surface px-3 py-2 text-xs text-text">
-                  <p className="font-semibold text-primary">{client.name}</p>
-                  <p className="text-muted">{client.contact}</p>
-                </li>
-              ))}
-            </ul>
-          </section>
-        </div>
-      </article>
-
-      <section className="rounded-panel border border-subtle bg-elevated p-4">
-        <div role="tablist" aria-label="Overview sub-views" className="flex flex-wrap gap-2" onKeyDown={handleViewKeyDown}>
-          {overviewViews.map((view, index) => {
-            const selected = activeView === view.id;
-            return (
-              <button
-                key={view.id}
-                id={`overview-view-${view.id}`}
-                ref={(node) => {
-                  tabRefs.current[index] = node;
-                }}
-                role="tab"
-                aria-selected={selected}
-                aria-controls={`overview-panel-${view.id}`}
-                tabIndex={selected ? 0 : -1}
-                type="button"
-                onClick={() => onSelectView(view.id)}
-                className={cn(
-                  'rounded-panel border border-subtle px-3 py-2 text-sm font-semibold',
-                  selected ? 'bg-accent text-on-primary' : 'bg-surface text-primary',
-                )}
-              >
+        <Tabs value={activeView} onValueChange={(nextValue) => onSelectView(nextValue as OverviewViewId)}>
+          <TabsList aria-label="Overview sub-views">
+            {overviewViews.map((view) => (
+              <TabButton key={view.id} id={`overview-view-${view.id}`} value={view.id} aria-controls={`overview-panel-${view.id}`}>
                 {view.label}
-              </button>
-            );
-          })}
-        </div>
+              </TabButton>
+            ))}
+          </TabsList>
+        </Tabs>
 
         {activeView === 'timeline' ? (
-          <div id="overview-panel-timeline" role="tabpanel" aria-labelledby="overview-view-timeline" className="mt-4">
-            <h3 className="text-sm font-semibold text-primary">Timeline (default)</h3>
-            <ul className="mt-3 space-y-2">
-              {timelineRows.map((item) => (
-                <li key={item.id} className="rounded-panel border border-subtle bg-surface px-3 py-2">
-                  <p className="text-xs text-muted">{item.date}</p>
-                  <p className="text-sm text-text">
-                    <span className="font-semibold text-primary">{item.actor}</span> {item.text}
-                  </p>
-                </li>
-              ))}
-            </ul>
+          <div id="overview-panel-timeline" role="tabpanel" aria-labelledby="overview-view-timeline" className="mt-4 space-y-3">
+            <FilterBarOverlay
+              groups={timelineFilterGroups}
+              activeFilterIds={timelineFilters}
+              onToggleFilter={(filterId) => {
+                setTimelineFilters((current) =>
+                  current.includes(filterId) ? current.filter((entry) => entry !== filterId) : [...current, filterId],
+                );
+              }}
+              onClearAll={() => setTimelineFilters([])}
+            />
+            <TimelineTab clusters={filteredTimelineClusters} />
           </div>
         ) : null}
 
         {activeView === 'calendar' ? (
           <div id="overview-panel-calendar" role="tabpanel" aria-labelledby="overview-view-calendar" className="mt-4">
-            <h3 className="text-sm font-semibold text-primary">Calendar Shell</h3>
-            <p className="mt-1 text-xs text-muted">Project-wide overlap view with category and user filters (placeholder).</p>
-            <div className="mt-3 grid grid-cols-7 gap-2">
-              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-                <div key={day} className="rounded-panel border border-subtle bg-surface px-2 py-1 text-center text-xs font-semibold text-muted">
-                  {day}
-                </div>
-              ))}
-              {Array.from({ length: 14 }).map((_, index) => (
-                <div key={`day-cell-${index + 1}`} className="min-h-16 rounded-panel border border-subtle bg-surface p-2 text-xs text-muted">
-                  <p>Day {index + 1}</p>
-                  {index % 4 === 0 ? <span className="mt-2 inline-block rounded-panel bg-warning-subtle px-2 py-1 text-xs text-text">Event chip</span> : null}
-                </div>
-              ))}
-            </div>
+            <CalendarTab
+              events={calendarEvents}
+              collaborators={collaboratorOptions}
+              categories={categoryOptions}
+              timeView={calendarTimeView}
+              activeUserId={calendarUserId}
+              activeCategoryId={calendarCategoryId}
+              onTimeViewChange={setCalendarTimeView}
+              onUserChange={setCalendarUserId}
+              onCategoryChange={setCalendarCategoryId}
+            />
           </div>
         ) : null}
 
         {activeView === 'tasks' ? (
           <div id="overview-panel-tasks" role="tabpanel" aria-labelledby="overview-view-tasks" className="mt-4">
-            <h3 className="text-sm font-semibold text-primary">Task Shell</h3>
-            <p className="mt-1 text-xs text-muted">Project-wide tasks with category and user filters (placeholder).</p>
-            <ul className="mt-3 space-y-2">
-              {tasksRows.map((task) => (
-                <li key={task.id} className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-subtle bg-surface px-3 py-2">
-                  <div>
-                    <p className="text-sm font-semibold text-text">{task.title}</p>
-                    <p className="text-xs text-muted">Assignee: {task.assignee}</p>
-                  </div>
-                  <span className="rounded-panel border border-subtle bg-elevated px-2 py-1 text-xs font-semibold text-primary">
-                    {task.status}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <TasksTab
+              tasks={tasks}
+              collaborators={collaboratorOptions}
+              categories={categoryOptions}
+              activeUserId={tasksUserId}
+              activeCategoryId={tasksCategoryId}
+              clusterMode={tasksClusterMode}
+              onUserChange={setTasksUserId}
+              onCategoryChange={setTasksCategoryId}
+              onClusterModeChange={setTasksClusterMode}
+            />
           </div>
         ) : null}
-      </section>
+      </Card>
     </section>
   );
 };

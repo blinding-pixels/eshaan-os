@@ -10,8 +10,8 @@ This map links implemented routes to wireframe components and edge/empty states.
 | `/projects/:projectId` | Route normalization only | React Router redirect to `/projects/:projectId/overview` |
 | `/projects/:projectId/overview` | Overview shell with project header and sub-view switcher | `ProjectSpacePage(activeTab=overview)`, `TopNavTabs`, `ProjectHeader`, `SubViewSwitcher`, `TimelineShell` |
 | `/projects/:projectId/overview?view=timeline` | Default overview view | `TimelineItemRow` list |
-| `/projects/:projectId/overview?view=calendar` | Calendar overview shell | `CalendarShell`, `CalendarGrid`, `DayCell`, `EventChip` placeholders |
-| `/projects/:projectId/overview?view=tasks` | Tasks overview shell | `TaskShell`, `TaskRow`, `StatusPill` placeholders |
+| `/projects/:projectId/overview?view=calendar` | Calendar overview shell | `CalendarToolbar`, `CalendarFilterBar`, `CalendarShell`, `CalendarGrid`, `DayCell`, `EventChip` placeholders |
+| `/projects/:projectId/overview?view=tasks` | Tasks overview shell | `TaskListToolbar`, `TaskShell`, `TaskRow`, `StatusPill` placeholders |
 | `/projects/:projectId/work/:paneId` | Work pane route with route-level pane selection | `ProjectSpacePage(activeTab=work)`, `TopNavTabs`, `WorkView`, `PaneSwitcher`, `PaneHeaderControls`, `OrganizationAreaShell`, `ModuleGrid`, `WorkspaceSurfacePlaceholder` |
 | `/projects/:projectId/work/:paneId?pinned=1` | Pinned shortcut open path | Same as work route plus hidden-by-default `PaneSwitcher` with explicit reveal control |
 | `/projects/:projectId/tools` | Tools route with fixed two-section model | `ProjectSpacePage(activeTab=tools)`, `TopNavTabs`, `ToolsSectionShell`, `LiveToolRow`, `AutomationBuilderShell` |
@@ -26,6 +26,8 @@ This map links implemented routes to wireframe components and edge/empty states.
 | Work pane has Organization Area + Creative Workspace with optionality | `WorkView` uses `modulesEnabled` and `workspaceEnabled` booleans |
 | Organization Area is 12-col, max 6 modules, S/M/L sizes | `ModuleGrid`, `MAX_MODULES_PER_PANE`, `getModuleColumnSpan` |
 | Focus mode collapses modules into icon toolbar and opens dialog, Esc closes | `FocusModeToolbar` + `ModuleDialog` via `AccessibleDialog` |
+| Module lens switching (`project` vs `pane_scratch`) is represented in UI | `ModuleLensControl` inside `ModuleCard` |
+| Pane modes can be configured to modules-only or workspace-only | `PaneRegionToggleGroup` in `PaneHeaderControls` |
 | Pinning is per-user and acts as live shortcut tab | localStorage key includes `userId` + project; pinned shortcuts navigate to same work route |
 | Opening via pinned tab hides pane switcher by default | `?pinned=1` query handling in `WorkView` |
 | Tools has Live Tools + Automation Builder sections only | `ToolsView` |

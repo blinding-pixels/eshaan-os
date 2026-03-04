@@ -84,7 +84,7 @@ export const NotesPanel = () => {
             render: (note: HubProjectNote) =>
               selectedProject ? (
                 <Link
-                  to={`/projects/${selectedProject.id}?noteId=${encodeURIComponent(note.id)}`}
+                  to={`/projects/${selectedProject.id}/work?noteId=${encodeURIComponent(note.id)}`}
                   className="font-semibold text-primary underline"
                 >
                   {note.title}

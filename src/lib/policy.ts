@@ -12,7 +12,7 @@ export interface AppTab {
 }
 
 export interface ProjectTab {
-  id: 'activity' | 'notes' | 'files' | 'automations';
+  id: 'overview' | 'work' | 'tools';
   label: string;
   capability: ProjectCapability;
 }
@@ -27,11 +27,19 @@ export const appTabs: AppTab[] = [
 ];
 
 export const projectTabs: ProjectTab[] = [
-  { id: 'activity', label: 'Activity', capability: 'project.activity.view' },
-  { id: 'notes', label: 'Notes', capability: 'project.notes.view' },
-  { id: 'files', label: 'Files', capability: 'project.files.view' },
-  { id: 'automations', label: 'Automations', capability: 'project.automations.view' },
+  { id: 'overview', label: 'Overview', capability: 'project.view' },
+  { id: 'work', label: 'Work', capability: 'project.view' },
+  { id: 'tools', label: 'Tools', capability: 'project.view' },
 ];
+
+export type LegacyProjectTabId = 'activity' | 'notes' | 'files' | 'automations';
+
+export const legacyProjectTabMap: Record<LegacyProjectTabId, ProjectTab['id']> = {
+  activity: 'overview',
+  notes: 'work',
+  files: 'work',
+  automations: 'tools',
+};
 
 export const hasGlobalCapability = (
   globalCapabilities: GlobalCapability[],
