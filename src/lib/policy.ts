@@ -20,10 +20,6 @@ export interface ProjectTab {
 export const appTabs: AppTab[] = [
   { to: '/', label: 'Hub', capability: 'hub.view' },
   { to: '/projects', label: 'Projects', capability: 'projects.view' },
-  { to: '/lessons', label: 'Lessons Studio', capability: 'lessons.view' },
-  { to: '/media', label: 'Media Flows', capability: 'media.view' },
-  { to: '/dev', label: 'Dev Work', capability: 'dev.view' },
-  { to: '/blocked-inputs', label: 'Blocking Inputs', capability: 'blockedInputs.view' },
 ];
 
 export const projectTabs: ProjectTab[] = [

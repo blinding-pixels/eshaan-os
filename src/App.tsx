@@ -6,10 +6,6 @@ import { useAuthz } from './context/AuthzContext';
 import { HubPage } from './pages/HubPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { ProjectSpacePage } from './pages/ProjectSpacePage';
-import { LessonsPage } from './pages/LessonsPage';
-import { MediaPage } from './pages/MediaPage';
-import { DevPage } from './pages/DevPage';
-import { BlockingInputsPage } from './pages/BlockingInputsPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { ProjectRouteRedirect } from './components/auth/ProjectRouteRedirect';
@@ -93,38 +89,6 @@ const App = () => {
           }
         />
         <Route path="/projects/:projectId" element={<ProjectRouteRedirect />} />
-        <Route
-          path="/lessons"
-          element={
-            <ProtectedRoute capability="lessons.view">
-              <LessonsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/media"
-          element={
-            <ProtectedRoute capability="media.view">
-              <MediaPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/dev"
-          element={
-            <ProtectedRoute capability="dev.view">
-              <DevPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/blocked-inputs"
-          element={
-            <ProtectedRoute capability="blockedInputs.view">
-              <BlockingInputsPage />
-            </ProtectedRoute>
-          }
-        />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </AppShell>
