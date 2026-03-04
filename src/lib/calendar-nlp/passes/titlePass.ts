@@ -3,7 +3,7 @@ import { hasStructuredFields, setFieldConfidence, stripEdgeGlueWords } from '../
 
 const cleanTitleNoise = (input: string): string =>
   input
-    .replace(/[()\[\]]/g, ' ')
+    .replace(/[()[\]]/g, ' ')
     .replace(/[,;]+/g, ' ')
     .replace(/[–—]+/g, ' ')
     .replace(/\s+-\s+/g, ' ')
@@ -67,7 +67,7 @@ const titleSpansFromMaskedInput = (ctx: ParseContext): Array<{ start: number; en
 
 export const titlePass = (ctx: ParseContext): void => {
   const base = cleanTitleNoise(ctx.maskedInput);
-  let title = stripEdgeGlueWords(stripTrailingTemporalGlue(trimEdgePrepositions(stripTemporalNoise(base))));
+  const title = stripEdgeGlueWords(stripTrailingTemporalGlue(trimEdgePrepositions(stripTemporalNoise(base))));
 
   if (!title) {
     ctx.result.fields.title = null;

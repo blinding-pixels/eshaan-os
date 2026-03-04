@@ -78,7 +78,7 @@ export interface ParseWarning {
   message: string;
   fieldHints: string[] | null;
   spans: WarningSpan[] | null;
-  details: Record<string, any> | null;
+  details: Record<string, unknown> | null;
 }
 
 export interface EventParseMeta {

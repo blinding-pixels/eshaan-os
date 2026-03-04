@@ -207,7 +207,8 @@ export const weekdayFromIsoDate = (isoDate: string): number | null => {
   return utc.getUTCDay();
 };
 
-export const weekdayOfISODate = (isoDate: string, _timezone: string): string | null => {
+export const weekdayOfISODate = (isoDate: string, timezone: string): string | null => {
+  void timezone;
   const weekday = weekdayFromIsoDate(isoDate);
   if (weekday === null) {
     return null;

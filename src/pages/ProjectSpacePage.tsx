@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Navigate,
+  type NavigateFunction,
+  type SetURLSearchParams,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { OverviewView } from '../components/project-space/OverviewView';
 import { TopNavTabs } from '../components/project-space/TopNavTabs';
 import { ToolsView } from '../components/project-space/ToolsView';
@@ -8,14 +15,25 @@ import {
   buildClientReferences,
   buildCollaborators,
   createModuleId,
-  createPaneId,
+  createUniquePaneId,
   createSeedPanes,
+  getNextModuleSequence,
   parseStoredPanes,
 } from '../components/project-space/mockProjectSpace';
-import type { AudienceMode, ModuleTemplate, OverviewViewId, TopLevelProjectTab, WorkPane } from '../components/project-space/types';
+import type {
+  AudienceMode,
+  ClientReference,
+  Collaborator,
+  ModuleLens,
+  ModuleTemplate,
+  OverviewViewId,
+  TopLevelProjectTab,
+  WorkPane,
+} from '../components/project-space/types';
 import { WorkView } from '../components/project-space/WorkView';
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
+import type { ProjectRecord } from '../types/domain';
 
 const validOverviewViews = new Set<OverviewViewId>(['timeline', 'calendar', 'tasks']);
 
@@ -33,95 +51,91 @@ const toOverviewViewId = (value: string | null): OverviewViewId => {
   return 'timeline';
 };
 
+const readInitialPinnedPaneIds = (pinStorageKey: string, paneIds: Set<string>): string[] => {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+
+  try {
+    const raw = window.localStorage.getItem(pinStorageKey);
+    if (!raw) {
+      return [];
+    }
+
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    return parsed.filter((item): item is string => typeof item === 'string' && paneIds.has(item));
+  } catch {
+    return [];
+  }
+};
+
 interface ProjectSpacePageProps {
   activeTab: TopLevelProjectTab;
 }
 
-export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
-  const { projectId = '', paneId } = useParams();
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { projects, loading, error } = useProjects();
-  const { sessionSummary } = useAuthz();
+interface ProjectSpaceWorkspaceProps {
+  activeTab: TopLevelProjectTab;
+  project: ProjectRecord;
+  projectId: string;
+  paneId: string | undefined;
+  collaborators: Collaborator[];
+  clients: ClientReference[];
+  sessionUserId: string;
+  searchParams: URLSearchParams;
+  setSearchParams: SetURLSearchParams;
+  navigate: NavigateFunction;
+}
 
-  const project = useMemo(() => projects.find((entry) => entry.id === projectId) ?? null, [projects, projectId]);
-
-  const collaborators = useMemo(
-    () => (project ? buildCollaborators(project, sessionSummary.name || 'Current User') : []),
-    [project, sessionSummary.name],
-  );
-
-  const clients = useMemo(() => (project ? buildClientReferences(project) : []), [project]);
-
-  const collaboratorsKey = useMemo(() => collaborators.map((member) => member.id).join(','), [collaborators]);
-
+const ProjectSpaceWorkspace = ({
+  activeTab,
+  project,
+  projectId,
+  paneId,
+  collaborators,
+  clients,
+  sessionUserId,
+  searchParams,
+  setSearchParams,
+  navigate,
+}: ProjectSpaceWorkspaceProps) => {
+  const collaboratorIds = useMemo(() => collaborators.map((member) => member.id), [collaborators]);
   const paneStorageKey = useMemo(() => `project-space:panes:${projectId}`, [projectId]);
-  const pinStorageKey = useMemo(() => `project-space:pins:${sessionSummary.userId}:${projectId}`, [projectId, sessionSummary.userId]);
+  const pinStorageKey = useMemo(() => `project-space:pins:${sessionUserId}:${projectId}`, [projectId, sessionUserId]);
 
-  const [panes, setPanes] = useState<WorkPane[]>([]);
-  const [pinnedPaneIds, setPinnedPaneIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (!project || typeof window === 'undefined') {
-      setPanes([]);
-      return;
+  const [panes, setPanes] = useState<WorkPane[]>(() => {
+    if (typeof window === 'undefined') {
+      return createSeedPanes(project.id, collaboratorIds);
     }
 
-    const collaboratorIds = collaborators.map((member) => member.id);
     const stored = parseStoredPanes(window.localStorage.getItem(paneStorageKey), collaboratorIds);
     const seed = createSeedPanes(project.id, collaboratorIds);
-    setPanes(stored || seed);
-  }, [collaboratorsKey, paneStorageKey, project]);
+    return stored || seed;
+  });
+
+  const [pinnedPaneIds, setPinnedPaneIds] = useState<string[]>(() => {
+    const paneIds = new Set(panes.map((pane) => pane.id));
+    return readInitialPinnedPaneIds(pinStorageKey, paneIds);
+  });
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !project || panes.length === 0) {
+    if (typeof window === 'undefined' || panes.length === 0) {
       return;
     }
 
     window.localStorage.setItem(paneStorageKey, JSON.stringify(panes));
-  }, [paneStorageKey, panes, project]);
+  }, [paneStorageKey, panes]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !project) {
-      setPinnedPaneIds([]);
-      return;
-    }
-
-    try {
-      const raw = window.localStorage.getItem(pinStorageKey);
-      if (!raw) {
-        setPinnedPaneIds([]);
-        return;
-      }
-
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        setPinnedPaneIds([]);
-        return;
-      }
-
-      setPinnedPaneIds(parsed.filter((item): item is string => typeof item === 'string'));
-    } catch {
-      setPinnedPaneIds([]);
-    }
-  }, [pinStorageKey, project]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !project) {
+    if (typeof window === 'undefined') {
       return;
     }
 
     window.localStorage.setItem(pinStorageKey, JSON.stringify(pinnedPaneIds));
-  }, [pinStorageKey, pinnedPaneIds, project]);
-
-  useEffect(() => {
-    if (panes.length === 0) {
-      return;
-    }
-
-    const paneIds = new Set(panes.map((pane) => pane.id));
-    setPinnedPaneIds((current) => current.filter((paneValue) => paneIds.has(paneValue)));
-  }, [panes]);
+  }, [pinStorageKey, pinnedPaneIds]);
 
   const activePaneId = useMemo(() => {
     if (activeTab !== 'work') {
@@ -135,15 +149,18 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
     return panes[0]?.id ?? null;
   }, [activeTab, paneId, panes]);
 
+  const serializedSearch = searchParams.toString();
+
   useEffect(() => {
     if (activeTab !== 'work' || panes.length === 0 || !projectId) {
       return;
     }
 
     if (!paneId || !panes.some((pane) => pane.id === paneId)) {
-      navigate(`/projects/${projectId}/work/${panes[0].id}`, { replace: true });
+      const nextPath = `/projects/${projectId}/work/${panes[0].id}`;
+      navigate(serializedSearch ? `${nextPath}?${serializedSearch}` : nextPath, { replace: true });
     }
-  }, [activeTab, navigate, paneId, panes, projectId]);
+  }, [activeTab, navigate, paneId, panes, projectId, serializedSearch]);
 
   const openedFromPinnedTab = activeTab === 'work' && searchParams.get('pinned') === '1';
 
@@ -187,8 +204,9 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
     setPanes((current) => {
       const nextCount = current.length + 1;
       const title = `New Pane ${nextCount}`;
+      const nextPaneId = createUniquePaneId(title, new Set(current.map((pane) => pane.id)));
       const nextPane: WorkPane = {
-        id: createPaneId(title, nextCount),
+        id: nextPaneId,
         title,
         audienceMode: 'project',
         customMemberIds: [],
@@ -275,7 +293,7 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
   const toggleCustomMember = (targetPaneId: string, collaboratorId: string) => {
     setPanes((current) =>
       current.map((pane) => {
-        if (pane.id !== targetPaneId || pane.audienceMode !== 'custom-subset') {
+        if (pane.id !== targetPaneId || pane.audienceMode !== 'custom') {
           return pane;
         }
 
@@ -315,7 +333,7 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
           return pane;
         }
 
-        const count = pane.modules.length + 1;
+        const count = getNextModuleSequence(pane, template.type);
         return {
           ...pane,
           modules: [
@@ -328,6 +346,56 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
               lens: template.defaultLens,
             },
           ],
+        };
+      }),
+    );
+  };
+
+  const setModuleLens = (targetPaneId: string, moduleId: string, nextLens: ModuleLens) => {
+    setPanes((current) =>
+      current.map((pane) => {
+        if (pane.id !== targetPaneId) {
+          return pane;
+        }
+
+        return {
+          ...pane,
+          modules: pane.modules.map((module) =>
+            module.id === moduleId
+              ? {
+                  ...module,
+                  lens: nextLens,
+                }
+              : module,
+          ),
+        };
+      }),
+    );
+  };
+
+  const setPaneRegions = (
+    targetPaneId: string,
+    nextRegions: { modulesEnabled: boolean; workspaceEnabled: boolean },
+  ) => {
+    setPanes((current) =>
+      current.map((pane) => {
+        if (pane.id !== targetPaneId) {
+          return pane;
+        }
+
+        // Contract guard: a pane can be modules-only or workspace-only, but not fully empty.
+        if (!nextRegions.modulesEnabled && !nextRegions.workspaceEnabled) {
+          return {
+            ...pane,
+            modulesEnabled: true,
+            workspaceEnabled: false,
+          };
+        }
+
+        return {
+          ...pane,
+          modulesEnabled: nextRegions.modulesEnabled,
+          workspaceEnabled: nextRegions.workspaceEnabled,
         };
       }),
     );
@@ -351,26 +419,6 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
   const setOverviewView = (viewId: OverviewViewId) => {
     setSearchParams({ view: viewId }, { replace: true });
   };
-
-  if (loading) {
-    return (
-      <div className="rounded-panel border border-subtle bg-elevated p-4">
-        <p className="text-sm text-muted">Loading project space...</p>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="rounded-panel border border-danger bg-danger-subtle p-4">
-        <p className="text-sm text-danger">{error}</p>
-      </div>
-    );
-  }
-
-  if (!project) {
-    return <Navigate to="/projects" replace />;
-  }
 
   return (
     <div className="space-y-4">
@@ -397,6 +445,7 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
 
       {activeTab === 'work' ? (
         <WorkView
+          key={`${activePaneId ?? 'none'}:${openedFromPinnedTab ? 'pinned' : 'default'}`}
           projectId={project.id}
           panes={panes}
           activePaneId={activePaneId}
@@ -409,13 +458,69 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
           onRenamePane={renamePane}
           onSetAudienceMode={setAudienceMode}
           onToggleCustomMember={toggleCustomMember}
+          onSetPaneRegions={setPaneRegions}
           onTogglePin={togglePinPane}
           onAddModule={addModule}
           onRemoveModule={removeModule}
+          onSetModuleLens={setModuleLens}
         />
       ) : null}
 
       {activeTab === 'tools' ? <ToolsView /> : null}
     </div>
+  );
+};
+
+export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
+  const { projectId = '', paneId } = useParams();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { projects, loading, error } = useProjects();
+  const { sessionSummary } = useAuthz();
+
+  const project = useMemo(() => projects.find((entry) => entry.id === projectId) ?? null, [projects, projectId]);
+
+  const collaborators = useMemo(
+    () => (project ? buildCollaborators(project, sessionSummary.name || 'Current User') : []),
+    [project, sessionSummary.name],
+  );
+
+  const clients = useMemo(() => (project ? buildClientReferences(project) : []), [project]);
+  const collaboratorsKey = useMemo(() => collaborators.map((member) => member.id).join(','), [collaborators]);
+
+  if (loading) {
+    return (
+      <div className="rounded-panel border border-subtle bg-elevated p-4">
+        <p className="text-sm text-muted">Loading project space...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="rounded-panel border border-danger bg-danger-subtle p-4">
+        <p className="text-sm text-danger">{error}</p>
+      </div>
+    );
+  }
+
+  if (!project) {
+    return <Navigate to="/projects" replace />;
+  }
+
+  return (
+    <ProjectSpaceWorkspace
+      key={`${project.id}:${sessionSummary.userId}:${collaboratorsKey}`}
+      activeTab={activeTab}
+      project={project}
+      projectId={projectId}
+      paneId={paneId}
+      collaborators={collaborators}
+      clients={clients}
+      sessionUserId={sessionSummary.userId}
+      searchParams={searchParams}
+      setSearchParams={setSearchParams}
+      navigate={navigate}
+    />
   );
 };
