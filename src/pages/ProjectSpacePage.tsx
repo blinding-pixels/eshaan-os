@@ -1,6 +1,7 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
+  addRelation,
   addPaneMember,
   addProjectMember,
   attachFile,
@@ -37,6 +38,7 @@ import {
   postDocPresence,
   queryCalendar,
   queryView,
+  removeRelation,
   removePaneMember,
   saveDocSnapshot,
   setCommentStatus,
@@ -58,11 +60,27 @@ import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
 import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexicalEditor';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { InlineNotice } from '../components/primitives';
 import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
+import { CalendarModuleSkin } from '../components/project-space/CalendarModuleSkin';
 import { CommentComposer } from '../components/project-space/CommentComposer';
 import { CommentRail } from '../components/project-space/CommentRail';
 import { MentionPicker } from '../components/project-space/MentionPicker';
+import { PaneSwitcher } from '../components/project-space/PaneSwitcher';
+import { RelationsSection } from '../components/project-space/RelationsSection';
+import { ModuleLoadingState } from '../components/project-space/ModuleFeedback';
+import type { RelationFieldOption } from '../components/project-space/RelationPicker';
 import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
+
+const TableModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/TableModuleSkin');
+  return { default: module.TableModuleSkin };
+});
+
+const KanbanModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/KanbanModuleSkin');
+  return { default: module.KanbanModuleSkin };
+});
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
 const defaultLexicalState = {
@@ -105,6 +123,8 @@ interface CalendarEventSummary {
   participants: Array<{ user_id: string; role: string | null }>;
 }
 
+const normalizeKanbanGroupId = (value: string): string => (value.trim() ? value : '__unassigned__');
+
 const readPlainComment = (bodyJson: Record<string, unknown>): string => {
   const text = bodyJson.text;
   if (typeof text === 'string') {
@@ -127,6 +147,30 @@ const readFocusNodeKeyFromLocationState = (state: unknown): string | null => {
   }
   const trimmed = focusNodeKey.trim();
   return trimmed.length > 0 ? trimmed : null;
+};
+
+const relationFieldTargetCollectionId = (config: Record<string, unknown>): string | null => {
+  const directTarget = config.target_collection_id;
+  if (typeof directTarget === 'string' && directTarget.trim()) {
+    return directTarget.trim();
+  }
+  const camelTarget = config.targetCollectionId;
+  if (typeof camelTarget === 'string' && camelTarget.trim()) {
+    return camelTarget.trim();
+  }
+  const target = config.target;
+  if (target && typeof target === 'object' && !Array.isArray(target)) {
+    const targetRecord = target as Record<string, unknown>;
+    const nestedSnake = targetRecord.collection_id;
+    if (typeof nestedSnake === 'string' && nestedSnake.trim()) {
+      return nestedSnake.trim();
+    }
+    const nestedCamel = targetRecord.collectionId;
+    if (typeof nestedCamel === 'string' && nestedCamel.trim()) {
+      return nestedCamel.trim();
+    }
+  }
+  return null;
 };
 
 const collectLexicalNodeKeys = (candidate: unknown, output: Set<string>) => {
@@ -395,6 +439,8 @@ const ProjectSpaceWorkspace = ({
   const [inspectorBacklinks, setInspectorBacklinks] = useState<HubBacklink[]>([]);
   const [inspectorBacklinksLoading, setInspectorBacklinksLoading] = useState(false);
   const [inspectorBacklinksError, setInspectorBacklinksError] = useState<string | null>(null);
+  const [relationMutationError, setRelationMutationError] = useState<string | null>(null);
+  const [removingRelationId, setRemovingRelationId] = useState<string | null>(null);
   const [savingValues, setSavingValues] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
 
@@ -493,6 +539,18 @@ const ProjectSpaceWorkspace = ({
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
+  const inspectorRelationFields = useMemo<RelationFieldOption[]>(() => {
+    if (!inspectorRecord?.schema?.fields) {
+      return [];
+    }
+    return inspectorRecord.schema.fields
+      .filter((field) => field.type === 'relation')
+      .map((field) => ({
+        field_id: field.field_id,
+        name: field.name,
+        target_collection_id: relationFieldTargetCollectionId(field.config),
+      }));
+  }, [inspectorRecord?.schema?.fields]);
 
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
@@ -763,6 +821,8 @@ const ProjectSpaceWorkspace = ({
     setInspectorError(null);
     setInspectorBacklinksLoading(true);
     setInspectorBacklinksError(null);
+    setRelationMutationError(null);
+    setRemovingRelationId(null);
 
     try {
       const record = await getRecordDetail(accessToken, recordId);
@@ -814,6 +874,8 @@ const ProjectSpaceWorkspace = ({
     setInspectorCommentText('');
     setInspectorBacklinks([]);
     setInspectorBacklinksError(null);
+    setRelationMutationError(null);
+    setRemovingRelationId(null);
   };
 
   const onDocEditorChange = useCallback(
@@ -1171,6 +1233,87 @@ const ProjectSpaceWorkspace = ({
     setNotifications(nextTools);
   };
 
+  const onAddRelation = async (payload: { to_record_id: string; via_field_id: string }) => {
+    if (!inspectorRecord) {
+      return;
+    }
+    const requestVersion = inspectorRequestVersionRef.current;
+    const recordId = inspectorRecord.record_id;
+    setRelationMutationError(null);
+    try {
+      await addRelation(accessToken, recordId, {
+        project_id: project.project_id,
+        from_record_id: recordId,
+        to_record_id: payload.to_record_id,
+        via_field_id: payload.via_field_id,
+      });
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const refreshed = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setInspectorRecord(refreshed);
+      await refreshViewsAndRecords();
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setTimeline(nextTimeline);
+    } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Failed to add relation.';
+      setRelationMutationError(message);
+      throw error;
+    }
+  };
+
+  const onRemoveRelation = async (relationId: string) => {
+    if (!inspectorRecord) {
+      return;
+    }
+    const requestVersion = inspectorRequestVersionRef.current;
+    const recordId = inspectorRecord.record_id;
+    setRelationMutationError(null);
+    setRemovingRelationId(relationId);
+    try {
+      await removeRelation(accessToken, relationId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const refreshed = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setInspectorRecord(refreshed);
+      await refreshViewsAndRecords();
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setTimeline(nextTimeline);
+    } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setRelationMutationError(error instanceof Error ? error.message : 'Failed to remove relation.');
+      throw error;
+    } finally {
+      if (inspectorRequestVersionRef.current === requestVersion) {
+        setRemovingRelationId(null);
+      }
+    }
+  };
+
   const onAttachFile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!inspectorRecord) {
@@ -1382,44 +1525,100 @@ const ProjectSpaceWorkspace = ({
     setAutomationRules(rules);
   };
 
+  const kanbanView = useMemo(() => {
+    if (!kanbanViewId) {
+      return null;
+    }
+    return views.find((view) => view.view_id === kanbanViewId) ?? null;
+  }, [kanbanViewId, views]);
+
   const kanbanGroupField = useMemo(() => {
-    if (!kanbanSchema || !kanbanViewId) {
+    if (!kanbanSchema || !kanbanView) {
       return null;
     }
 
-    const kanbanView = views.find((view) => view.view_id === kanbanViewId);
-    const groupFieldId = typeof kanbanView?.config?.group_by_field_id === 'string' ? kanbanView.config.group_by_field_id : '';
+    const groupFieldId = typeof kanbanView.config?.group_by_field_id === 'string' ? kanbanView.config.group_by_field_id : '';
     const field = kanbanSchema.fields.find((entry) => entry.field_id === groupFieldId);
     if (!field) {
       return null;
     }
 
     return field;
-  }, [kanbanSchema, kanbanViewId, views]);
+  }, [kanbanSchema, kanbanView]);
 
-  const kanbanGroups = useMemo(() => {
+  const kanbanMetadataFieldIds = useMemo(() => {
+    const config = kanbanView?.config;
+    if (!config || typeof config !== 'object') {
+      return {
+        priority: null,
+        assignee: null,
+        dueDate: null,
+      };
+    }
+
+    const readConfigId = (...keys: string[]): string | null => {
+      for (const key of keys) {
+        const value = config[key];
+        if (typeof value === 'string' && value.trim()) {
+          return value.trim();
+        }
+      }
+      return null;
+    };
+
+    return {
+      priority: readConfigId('priority_field_id', 'priorityFieldId'),
+      assignee: readConfigId('assignee_field_id', 'assigneeFieldId'),
+      dueDate: readConfigId('due_date_field_id', 'dueDateFieldId'),
+    };
+  }, [kanbanView?.config]);
+
+  const kanbanGroupOptions = useMemo(() => {
     if (!kanbanGroupField) {
       return [];
     }
 
-    const options = Array.isArray(kanbanGroupField.config.options)
+    return Array.isArray(kanbanGroupField.config.options)
       ? kanbanGroupField.config.options
           .map((option) => (typeof option === 'string' ? option : null))
           .filter((option): option is string => Boolean(option))
       : [];
+  }, [kanbanGroupField]);
 
-    const groups = options.map((option) => ({
-      name: option,
+  const kanbanMoveOptions = useMemo(
+    () =>
+      kanbanGroupOptions.map((option) => ({
+        id: normalizeKanbanGroupId(option),
+        label: option,
+      })),
+    [kanbanGroupOptions],
+  );
+
+  const kanbanGroups = useMemo(() => {
+    if (!kanbanGroupField) {
+      return [
+        {
+          id: normalizeKanbanGroupId(''),
+          label: 'Ungrouped',
+          records: kanbanRecords,
+        },
+      ];
+    }
+
+    const groups = kanbanGroupOptions.map((option) => ({
+      id: normalizeKanbanGroupId(option),
+      label: option,
       records: kanbanRecords.filter((record) => String(record.fields[kanbanGroupField.field_id] || '') === option),
     }));
 
     groups.push({
-      name: 'Unassigned',
+      id: normalizeKanbanGroupId(''),
+      label: 'Unassigned',
       records: kanbanRecords.filter((record) => !String(record.fields[kanbanGroupField.field_id] || '')),
     });
 
     return groups;
-  }, [kanbanGroupField, kanbanRecords]);
+  }, [kanbanGroupField, kanbanGroupOptions, kanbanRecords]);
 
   const tasksOverviewRows = useMemo(() => {
     const taskCollectionIds = collections
@@ -1431,55 +1630,82 @@ const ProjectSpaceWorkspace = ({
 
   const paneNavigator = (
     <div className="rounded-panel border border-subtle bg-elevated p-3">
+      <div className="mb-3">
+        <p className="text-xs font-medium uppercase tracking-wide text-muted">Project Space</p>
+        <h1
+          className="mt-1 text-base font-bold text-text"
+          title={project.name}
+          style={{
+            display: '-webkit-box',
+            overflow: 'hidden',
+            WebkitBoxOrient: 'vertical',
+            WebkitLineClamp: 2,
+          }}
+        >
+          {project.name}
+        </h1>
+      </div>
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Project space tabs">
         <button
           type="button"
           onClick={() => navigate(`/projects/${project.project_id}/overview`)}
-          className={`rounded-panel px-3 py-2 text-sm font-semibold ${
+          className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
             activeTab === 'overview' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
           aria-selected={activeTab === 'overview'}
+          aria-current={activeTab === 'overview' ? 'page' : undefined}
         >
           Overview
         </button>
         <button
           type="button"
           onClick={() => navigate(`/projects/${project.project_id}/work/${activePane?.pane_id || ''}`)}
-          className={`rounded-panel px-3 py-2 text-sm font-semibold ${
+          className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
             activeTab === 'work' && !openedFromPinned ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
           aria-selected={activeTab === 'work' && !openedFromPinned}
+          aria-current={activeTab === 'work' && !openedFromPinned ? 'page' : undefined}
         >
           Work
         </button>
+
+        {pinnedPanes.map((pane) => {
+          const selected = paneId === pane.pane_id && openedFromPinned;
+          return (
+            <button
+              key={pane.pane_id}
+              type="button"
+              onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}?pinned=1`)}
+              className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                selected ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+              }`}
+              role="tab"
+              aria-selected={selected}
+              aria-current={selected ? 'page' : undefined}
+              aria-label={`Open pinned pane ${pane.name}`}
+            >
+              <span className="flex flex-col items-center leading-tight">
+                <span>{pane.name}</span>
+                <span className={selected ? 'mt-1 h-1 w-1 rounded-full bg-on-primary' : 'mt-1 h-1 w-1 rounded-full bg-muted'} aria-hidden="true" />
+              </span>
+            </button>
+          );
+        })}
+
         <button
           type="button"
           onClick={() => navigate(`/projects/${project.project_id}/tools`)}
-          className={`rounded-panel px-3 py-2 text-sm font-semibold ${
+          className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
             activeTab === 'tools' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
           aria-selected={activeTab === 'tools'}
+          aria-current={activeTab === 'tools' ? 'page' : undefined}
         >
           Tools
         </button>
-
-        {pinnedPanes.map((pane) => (
-          <button
-            key={pane.pane_id}
-            type="button"
-            onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}?pinned=1`)}
-            className={`rounded-panel px-3 py-2 text-sm font-semibold ${
-              paneId === pane.pane_id && openedFromPinned ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
-            }`}
-            role="tab"
-            aria-selected={paneId === pane.pane_id && openedFromPinned}
-          >
-            {pane.name}
-          </button>
-        ))}
       </div>
     </div>
   );
@@ -1580,44 +1806,17 @@ const ProjectSpaceWorkspace = ({
           {overviewView === 'calendar' ? (
             <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Calendar</h2>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
-                    calendarMode === 'relevant' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
-                  }`}
-                  onClick={() => setCalendarMode('relevant')}
-                >
-                  Relevant
-                </button>
-                <button
-                  type="button"
-                  className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
-                    calendarMode === 'all' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
-                  }`}
-                  onClick={() => setCalendarMode('all')}
-                >
-                  All
-                </button>
+              <div className="mt-3">
+                <CalendarModuleSkin
+                  events={calendarEvents}
+                  loading={calendarLoading}
+                  scope={calendarMode}
+                  onScopeChange={setCalendarMode}
+                  onOpenRecord={(recordId) => {
+                    void openInspector(recordId);
+                  }}
+                />
               </div>
-              {calendarLoading ? <p className="mt-2 text-sm text-muted">Loading calendar...</p> : null}
-              <ul className="mt-3 space-y-2">
-                {calendarEvents.map((entry) => (
-                  <li key={entry.record_id} className="rounded-panel border border-border-muted p-3">
-                    <p className="font-semibold text-primary">{entry.title}</p>
-                    <p className="text-sm text-muted">
-                      {new Date(entry.event_state.start_dt).toLocaleString()} - {new Date(entry.event_state.end_dt).toLocaleString()}
-                    </p>
-                    <button
-                      type="button"
-                      className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                      onClick={() => void openInspector(entry.record_id)}
-                    >
-                      Open record
-                    </button>
-                  </li>
-                ))}
-              </ul>
             </section>
           ) : null}
 
@@ -1654,8 +1853,9 @@ const ProjectSpaceWorkspace = ({
               {openedFromPinned ? (
                 <button
                   type="button"
-                  className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                  className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                   onClick={() => setShowPaneSwitcher((current) => !current)}
+                  aria-label={showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
                 >
                   {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
                 </button>
@@ -1663,90 +1863,115 @@ const ProjectSpaceWorkspace = ({
             </div>
 
             {showPaneSwitcher ? (
-              <div className="mt-3 space-y-2">
-                {panes.map((pane) => (
-                  <article key={pane.pane_id} className="rounded-panel border border-border-muted p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}`)}
-                        className="font-semibold text-primary underline"
-                      >
-                        {pane.name}
-                      </button>
-                      <div className="flex flex-wrap gap-1">
-                        <button
-                          type="button"
-                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                          onClick={() => void onMovePane(pane, 'up')}
-                        >
-                          Up
-                        </button>
-                        <button
-                          type="button"
-                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                          onClick={() => void onMovePane(pane, 'down')}
-                        >
-                          Down
-                        </button>
-                        <button
-                          type="button"
-                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                          onClick={() => void onTogglePinned(pane)}
-                        >
-                          {pane.pinned ? 'Unpin' : 'Pin'}
-                        </button>
-                        <button
-                          type="button"
-                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                          onClick={() => {
-                            const nextName = window.prompt('Rename pane', pane.name);
-                            if (nextName) {
-                              void onRenamePane(pane, nextName);
-                            }
-                          }}
-                        >
-                          Rename
-                        </button>
-                        {panes.length > 1 ? (
+              <div className="mt-3 space-y-3">
+                <PaneSwitcher
+                  panes={panes.map((pane, index) => ({
+                    id: pane.pane_id,
+                    label: pane.name,
+                    shortcutNumber: index + 1,
+                  }))}
+                  activePaneId={activePane?.pane_id ?? null}
+                  onPaneChange={(nextPaneId) => {
+                    navigate(`/projects/${project.project_id}/work/${nextPaneId}`);
+                  }}
+                  onMovePane={(paneIdToMove, direction) => {
+                    const pane = panes.find((entry) => entry.pane_id === paneIdToMove);
+                    if (pane) {
+                      void onMovePane(pane, direction);
+                    }
+                  }}
+                />
+
+                <details className="rounded-panel border border-border-muted bg-surface p-3">
+                  <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted">Pane management</summary>
+                  <div className="mt-3 space-y-2">
+                    {panes.map((pane) => (
+                      <article key={pane.pane_id} className="rounded-panel border border-border-muted p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <button
                             type="button"
-                            className="rounded-panel border border-danger px-2 py-1 text-xs font-semibold text-danger"
-                            onClick={() => void onDeletePane(pane)}
+                            onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}`)}
+                            className="font-semibold text-primary underline"
                           >
-                            Delete
+                            {pane.name}
                           </button>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {projectMembers.map((member) => {
-                        const selected = pane.members.some((entry) => entry.user_id === member.user_id);
-                        return (
-                          <label
-                            key={member.user_id}
-                            className={`rounded-panel border px-2 py-1 text-xs ${
-                              selected ? 'border-primary text-primary' : 'border-border-muted text-muted'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              className="mr-1"
-                              checked={selected}
-                              onChange={() => {
-                                void onTogglePaneMember(pane, member.user_id);
+                          <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                              onClick={() => void onMovePane(pane, 'up')}
+                            >
+                              Up
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                              onClick={() => void onMovePane(pane, 'down')}
+                            >
+                              Down
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                              onClick={() => void onTogglePinned(pane)}
+                            >
+                              {pane.pinned ? 'Unpin' : 'Pin'}
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                              onClick={() => {
+                                const nextName = window.prompt('Rename pane', pane.name);
+                                if (nextName) {
+                                  void onRenamePane(pane, nextName);
+                                }
                               }}
-                              disabled={member.user_id === sessionUserId}
-                            />
-                            {member.display_name}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </article>
-                ))}
+                            >
+                              Rename
+                            </button>
+                            {panes.length > 1 ? (
+                              <button
+                                type="button"
+                                className="rounded-panel border border-danger px-2 py-1 text-xs font-semibold text-danger"
+                                onClick={() => void onDeletePane(pane)}
+                              >
+                                Delete
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {projectMembers.map((member) => {
+                            const selected = pane.members.some((entry) => entry.user_id === member.user_id);
+                            return (
+                              <label
+                                key={member.user_id}
+                                className={`rounded-panel border px-2 py-1 text-xs ${
+                                  selected ? 'border-primary text-primary' : 'border-border-muted text-muted'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="mr-1"
+                                  checked={selected}
+                                  onChange={() => {
+                                    void onTogglePaneMember(pane, member.user_id);
+                                  }}
+                                  disabled={member.user_id === sessionUserId}
+                                />
+                                {member.display_name}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </details>
               </div>
+            ) : openedFromPinned ? (
+              <p className="mt-3 text-xs text-muted">Pane switcher hidden. Use the focusable toggle above to reveal it.</p>
             ) : null}
 
             <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreatePane}>
@@ -1761,7 +1986,11 @@ const ProjectSpaceWorkspace = ({
                 Create pane
               </button>
             </form>
-            {paneMutationError ? <p className="mt-2 text-sm text-danger">{paneMutationError}</p> : null}
+            {paneMutationError ? (
+              <InlineNotice variant="danger" className="mt-2" title="Pane update failed">
+                {paneMutationError}
+              </InlineNotice>
+            ) : null}
           </div>
 
           {activePane ? (
@@ -1869,7 +2098,9 @@ const ProjectSpaceWorkspace = ({
                     </form>
                   </>
                 ) : collabSessionError ? (
-                  <p className="mt-2 text-sm text-danger">{collabSessionError}</p>
+                  <InlineNotice variant="danger" className="mt-2" title="Collaboration unavailable">
+                    {collabSessionError}
+                  </InlineNotice>
                 ) : (
                   <p className="mt-2 text-sm text-muted">Pane doc unavailable.</p>
                 )}
@@ -1957,145 +2188,78 @@ const ProjectSpaceWorkspace = ({
                   </button>
                 </form>
 
-                {recordsLoading ? <p className="mt-2 text-sm text-muted">Loading views...</p> : null}
-                {recordsError ? <p className="mt-2 text-sm text-danger">{recordsError}</p> : null}
+                {recordsError ? (
+                  <InlineNotice variant="danger" className="mt-3" title="Unable to load views and records">
+                    {recordsError}
+                  </InlineNotice>
+                ) : null}
 
                 <div className="mt-3 grid gap-4 xl:grid-cols-12">
                   <article className="rounded-panel border border-border-muted p-3 xl:col-span-6">
                     <h4 className="heading-4 text-primary">Table Module</h4>
-                    {tableSchema ? (
-                      <>
-                        <p className="mt-1 text-xs text-muted">View: {views.find((view) => view.view_id === tableViewId)?.name || 'table'}</p>
-                        <form className="mt-2 flex gap-2" onSubmit={onCreateRecord}>
-                          <input
-                            value={newRecordTitle}
-                            onChange={(event) => setNewRecordTitle(event.target.value)}
-                            className="flex-1 rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                            placeholder="New task title"
-                            aria-label="New task title"
-                          />
-                          <button
-                            type="submit"
-                            className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
-                          >
-                            Add
-                          </button>
-                        </form>
-                        <div className="mt-3 overflow-auto">
-                          <table className="w-full min-w-[520px] border-collapse text-sm">
-                            <thead>
-                              <tr className="border-b border-border-muted text-left text-xs uppercase tracking-wide text-muted">
-                                <th className="py-2 pr-3">Title</th>
-                                {tableSchema.fields.map((field) => (
-                                  <th key={field.field_id} className="py-2 pr-3">
-                                    {field.name}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {tableRecords.map((record) => (
-                                <tr key={record.record_id} className="border-b border-border-muted">
-                                  <td className="py-2 pr-3">
-                                    <button
-                                      type="button"
-                                      className="text-left font-semibold text-primary underline"
-                                      onClick={() => void openInspector(record.record_id)}
-                                    >
-                                      {record.title}
-                                    </button>
-                                  </td>
-                                  {tableSchema.fields.map((field) => (
-                                    <td key={field.field_id} className="py-2 pr-3 text-muted">
-                                      {String(record.fields[field.field_id] || '')}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </>
-                    ) : (
-                      <p className="mt-2 text-sm text-muted">No table view found yet.</p>
-                    )}
+                    <p className="mt-1 text-xs text-muted">View: {views.find((view) => view.view_id === tableViewId)?.name || 'table'}</p>
+                    <form className="mt-2 flex gap-2" onSubmit={onCreateRecord}>
+                      <input
+                        value={newRecordTitle}
+                        onChange={(event) => setNewRecordTitle(event.target.value)}
+                        className="flex-1 rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                        placeholder="New task title"
+                        aria-label="New task title"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                      >
+                        Add
+                      </button>
+                    </form>
+                    <div className="mt-3">
+                      <Suspense fallback={<ModuleLoadingState label="Loading table module" rows={6} />}>
+                        <TableModuleSkin
+                          schema={tableSchema}
+                          records={tableRecords}
+                          loading={recordsLoading}
+                          onOpenRecord={(recordId) => {
+                            void openInspector(recordId);
+                          }}
+                        />
+                      </Suspense>
+                    </div>
                   </article>
 
                   <article className="rounded-panel border border-border-muted p-3 xl:col-span-6">
                     <h4 className="heading-4 text-primary">Kanban Module</h4>
-                    {kanbanSchema && kanbanGroupField ? (
-                      <div className="mt-2 grid gap-3 md:grid-cols-3">
-                        {kanbanGroups.map((group) => (
-                          <section key={group.name} className="rounded-panel border border-border-muted p-2">
-                            <h5 className="text-sm font-semibold text-primary">{group.name}</h5>
-                            <div className="mt-2 space-y-2">
-                              {group.records.map((record) => (
-                                <article key={record.record_id} className="rounded-panel border border-border-muted p-2">
-                                  <button
-                                    type="button"
-                                    className="text-left text-sm font-semibold text-primary underline"
-                                    onClick={() => void openInspector(record.record_id)}
-                                  >
-                                    {record.title}
-                                  </button>
-                                  <label className="mt-2 flex flex-col gap-1 text-xs text-muted">
-                                    Move
-                                    <select
-                                      className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
-                                      value={String(record.fields[kanbanGroupField.field_id] || '')}
-                                      onChange={(event) => {
-                                        void onMoveKanbanCard(record.record_id, kanbanGroupField.field_id, event.target.value);
-                                      }}
-                                    >
-                                      <option value="">Unassigned</option>
-                                      {Array.isArray(kanbanGroupField.config.options)
-                                        ? kanbanGroupField.config.options
-                                            .map((option) => (typeof option === 'string' ? option : null))
-                                            .filter((option): option is string => Boolean(option))
-                                            .map((option) => (
-                                              <option key={option} value={option}>
-                                                {option}
-                                              </option>
-                                            ))
-                                        : null}
-                                    </select>
-                                  </label>
-                                </article>
-                              ))}
-                            </div>
-                          </section>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="mt-2 text-sm text-muted">No kanban view with group field is configured yet.</p>
-                    )}
+                    <div className="mt-2">
+                      <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
+                        <KanbanModuleSkin
+                          groups={kanbanSchema ? kanbanGroups : []}
+                          groupOptions={kanbanMoveOptions}
+                          loading={recordsLoading}
+                          groupingConfigured={Boolean(kanbanGroupField)}
+                          groupingMessage="No grouping field configured for this Kanban view. Cards are shown in an ungrouped column."
+                          metadataFieldIds={kanbanMetadataFieldIds}
+                          onOpenRecord={(recordId) => {
+                            void openInspector(recordId);
+                          }}
+                          onMoveRecord={(recordId, nextGroup) => {
+                            if (!kanbanGroupField) {
+                              return;
+                            }
+                            const resolvedGroupValue =
+                              nextGroup === normalizeKanbanGroupId('')
+                                ? ''
+                                : kanbanMoveOptions.find((option) => option.id === nextGroup)?.label ?? nextGroup;
+                            void onMoveKanbanCard(recordId, kanbanGroupField.field_id, resolvedGroupValue);
+                          }}
+                        />
+                      </Suspense>
+                    </div>
                   </article>
                 </div>
               </section>
 
               <section className="rounded-panel border border-subtle bg-elevated p-4">
                 <h3 className="heading-3 text-primary">Calendar Module</h3>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
-                      calendarMode === 'relevant' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
-                    }`}
-                    onClick={() => setCalendarMode('relevant')}
-                  >
-                    Relevant
-                  </button>
-                  <button
-                    type="button"
-                    className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
-                      calendarMode === 'all' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
-                    }`}
-                    onClick={() => setCalendarMode('all')}
-                  >
-                    All
-                  </button>
-                </div>
-
                 <form className="mt-3 grid gap-2 md:grid-cols-5" onSubmit={onCreateCalendarEvent}>
                   <input
                     value={newEventTitle}
@@ -2139,23 +2303,17 @@ const ProjectSpaceWorkspace = ({
                   </button>
                 </form>
 
-                <ul className="mt-3 space-y-2">
-                  {calendarEvents.map((entry) => (
-                    <li key={entry.record_id} className="rounded-panel border border-border-muted p-3">
-                      <p className="font-semibold text-primary">{entry.title}</p>
-                      <p className="text-xs text-muted">
-                        {new Date(entry.event_state.start_dt).toLocaleString()} - {new Date(entry.event_state.end_dt).toLocaleString()}
-                      </p>
-                      <button
-                        type="button"
-                        className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                        onClick={() => void openInspector(entry.record_id)}
-                      >
-                        Open record
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <div className="mt-3">
+                  <CalendarModuleSkin
+                    events={calendarEvents}
+                    loading={calendarLoading}
+                    scope={calendarMode}
+                    onScopeChange={setCalendarMode}
+                    onOpenRecord={(recordId) => {
+                      void openInspector(recordId);
+                    }}
+                  />
+                </div>
               </section>
             </>
           ) : (
@@ -2234,7 +2392,11 @@ const ProjectSpaceWorkspace = ({
                 </li>
               ))}
             </ul>
-            {assetWarning ? <p className="mt-2 text-sm text-muted">{assetWarning}</p> : null}
+            {assetWarning ? (
+              <InlineNotice variant="warning" className="mt-2" title="Asset warning">
+                {assetWarning}
+              </InlineNotice>
+            ) : null}
             {assetEntries.length > 0 ? (
               <ul className="mt-2 space-y-1">
                 {assetEntries.map((entry) => (
@@ -2292,7 +2454,11 @@ const ProjectSpaceWorkspace = ({
           </DialogHeader>
 
           {inspectorLoading ? <p className="mt-3 text-sm text-muted">Loading record...</p> : null}
-          {inspectorError ? <p className="mt-3 text-sm text-danger">{inspectorError}</p> : null}
+          {inspectorError ? (
+            <InlineNotice variant="danger" className="mt-3" title="Record inspector error">
+              {inspectorError}
+            </InlineNotice>
+          ) : null}
 
           {inspectorRecord ? (
             <div className="mt-4 space-y-4">
@@ -2336,6 +2502,19 @@ const ProjectSpaceWorkspace = ({
                   </button>
                 </form>
               </section>
+
+              <RelationsSection
+                accessToken={accessToken}
+                projectId={project.project_id}
+                recordId={inspectorRecord.record_id}
+                relationFields={inspectorRelationFields}
+                outgoing={inspectorRecord.relations.outgoing}
+                incoming={inspectorRecord.relations.incoming}
+                removingRelationId={removingRelationId}
+                mutationError={relationMutationError}
+                onAddRelation={onAddRelation}
+                onRemoveRelation={onRemoveRelation}
+              />
 
               <section className="rounded-panel border border-border-muted p-3">
                 <h3 className="text-sm font-semibold text-primary">Comments + Mentions</h3>
@@ -2490,38 +2669,39 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
 
   if (!accessToken) {
     return (
-      <div className="rounded-panel border border-danger bg-danger-subtle p-4">
-        <p className="text-sm text-danger">Authentication token is missing. Re-authenticate and retry.</p>
-      </div>
+      <InlineNotice variant="danger" title="Authentication required">
+        Authentication token is missing. Re-authenticate and retry.
+      </InlineNotice>
     );
   }
 
   if (loading) {
     return (
-      <div className="rounded-panel border border-subtle bg-elevated p-4">
+      <div className="rounded-panel border border-subtle bg-elevated p-4" role="status" aria-live="polite">
         <p className="text-sm text-muted">Loading project space...</p>
+        <div className="mt-3 h-2 w-3/4 animate-pulse rounded-control bg-muted/30 motion-reduce:animate-none" aria-hidden="true" />
       </div>
     );
   }
 
   if (error || !project) {
     return (
-      <div className="rounded-panel border border-danger bg-danger-subtle p-4">
-        <p className="text-sm text-danger">{error || 'Project not found.'}</p>
+      <InlineNotice variant="danger" title="Project load failed">
+        {error || 'Project not found.'}
         <p className="mt-2 text-sm text-muted">
           <Link to="/projects" className="font-semibold text-primary underline">
             Return to projects
           </Link>
         </p>
-      </div>
+      </InlineNotice>
     );
   }
 
   if (panes.length === 0 && activeTab === 'work') {
     return (
-      <div className="rounded-panel border border-subtle bg-elevated p-4">
-        <p className="text-sm text-muted">No panes found for your membership in this project.</p>
-      </div>
+      <InlineNotice variant="warning" title="No panes available">
+        No panes found for your membership in this project.
+      </InlineNotice>
     );
   }
 

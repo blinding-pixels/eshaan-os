@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { cn } from '../../lib/cn';
-import { PRIORITY_COLORS, PRIORITY_DOT_COLORS, type PriorityLevel } from './designTokens';
+import { PRIORITY_COLORS, PRIORITY_DOT_COLORS, PRIORITY_TINT_COLORS, type PriorityLevel } from './designTokens';
 
 export type TasksClusterMode = 'chronological' | 'category' | 'priority';
 
@@ -132,7 +132,11 @@ const SubtaskRow = ({ subtask, parentPriority }: { subtask: TaskSubtask; parentP
   const resolvedPriority = subtask.priority ?? parentPriority;
   return (
     <li className="flex items-center gap-2 pl-5 text-xs text-muted">
-      <span className={cn('h-1.5 w-1.5 rounded-full', PRIORITY_DOT_COLORS[resolvedPriority], !subtask.priority && 'opacity-50')} aria-hidden="true" />
+      <span
+        className={cn('h-1.5 w-1.5 rounded-full', !subtask.priority && 'opacity-50')}
+        style={{ backgroundColor: PRIORITY_DOT_COLORS[resolvedPriority] }}
+        aria-hidden="true"
+      />
       <span className="flex-1">{subtask.label}</span>
       <span className="opacity-70">{subtask.dueLabel}</span>
     </li>
@@ -149,14 +153,21 @@ const TaskRow = ({ task }: { task: TaskItem }) => {
         disabled={task.subtasks.length === 0}
         className="flex w-full items-center gap-2 text-left disabled:cursor-default"
       >
-        <span className={cn('h-7 w-0.5 rounded-sm', PRIORITY_DOT_COLORS[task.priority])} aria-hidden="true" />
+        <span className="h-7 w-0.5 rounded-sm" style={{ backgroundColor: PRIORITY_DOT_COLORS[task.priority] }} aria-hidden="true" />
         <span className="flex-1 text-sm text-text">{task.label}</span>
         {task.subtasks.length > 0 ? (
-          <span className={cn('rounded-control border px-1.5 py-0.5 text-[10px] font-semibold', PRIORITY_COLORS[task.priority])}>
+          <span
+            className="rounded-control border px-1.5 py-0.5 text-[10px] font-semibold"
+            style={{
+              color: PRIORITY_COLORS[task.priority],
+              borderColor: PRIORITY_COLORS[task.priority],
+              backgroundColor: PRIORITY_TINT_COLORS[task.priority],
+            }}
+          >
             {task.subtasks.length}
           </span>
         ) : null}
-        <span className="text-xs text-muted">{task.dueLabel}</span>
+        <span className="text-xs text-text-secondary">{task.dueLabel}</span>
         {task.subtasks.length > 0 ? <span className={cn('text-[10px] text-muted transition-transform', expanded && 'rotate-90')}>▶</span> : null}
       </button>
 
@@ -256,7 +267,7 @@ export const TasksTab = ({
       <div className="space-y-4">
         {clusters.map((cluster) => {
           const collapsed = collapsedClusterIds.has(cluster.id);
-          const accent = cluster.priorityKey ? PRIORITY_DOT_COLORS[cluster.priorityKey] : 'bg-muted';
+          const accent = cluster.priorityKey ? PRIORITY_DOT_COLORS[cluster.priorityKey] : 'var(--color-muted)';
 
           return (
             <section key={cluster.id}>
@@ -276,7 +287,7 @@ export const TasksTab = ({
                 }}
                 className="flex w-full items-center gap-2 rounded-control px-1 py-1 text-left"
               >
-                <span className={cn('h-0.5 w-3 rounded-sm', accent)} aria-hidden="true" />
+                <span className="h-0.5 w-3 rounded-sm" style={{ backgroundColor: accent }} aria-hidden="true" />
                 <span className="flex-1 text-xs font-bold uppercase tracking-wide text-muted">{cluster.label}</span>
                 <span className="rounded-control border border-subtle bg-surface px-1.5 py-0.5 text-[10px] text-muted">
                   {cluster.items.length}

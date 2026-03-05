@@ -7,7 +7,6 @@ import { ActivityProvider } from './context/ActivityContext';
 import { AuthzProvider } from './context/AuthzContext';
 import { ProjectsProvider } from './context/ProjectsContext';
 import { SmartWakeProvider } from './context/SmartWakeContext';
-import '../reset.css';
 import '../tokens.css';
 import '../globals.css';
 

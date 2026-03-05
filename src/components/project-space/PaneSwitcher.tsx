@@ -57,6 +57,12 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
             onFocus={() => setHoveredPaneId(pane.id)}
             onBlur={() => setHoveredPaneId((current) => (current === pane.id ? null : current))}
             onKeyDown={(event) => {
+              if (event.ctrlKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && onMovePane) {
+                event.preventDefault();
+                onMovePane(pane.id, event.key === 'ArrowLeft' ? 'up' : 'down');
+                return;
+              }
+
               if (event.key === 'ArrowRight') {
                 event.preventDefault();
                 focusByIndex(index + 1);
@@ -69,12 +75,6 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
                 return;
               }
 
-              if (event.ctrlKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && onMovePane) {
-                event.preventDefault();
-                onMovePane(pane.id, event.key === 'ArrowLeft' ? 'up' : 'down');
-                return;
-              }
-
               if (event.ctrlKey && event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
                 const shortcut = Number.parseInt(event.code.slice('Digit'.length), 10);
                 const targetPane = paneByShortcut.get(shortcut);
@@ -84,12 +84,12 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
                 }
               }
             }}
-            className="rounded-control p-1.5 outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="rounded-control p-1.5 outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
           >
             <span
               className={cn(
-                'inline-flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] font-medium transition-[max-width,padding,border-radius,color,background-color] duration-200',
-                revealLabel ? 'max-w-28 rounded-control px-2 py-1 delay-300' : 'max-w-2 rounded-full px-0 py-0 delay-0',
+                'inline-flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] font-medium transition-[max-width,padding,border-radius,color,background-color,box-shadow] duration-200 motion-reduce:transition-none',
+                revealLabel ? 'max-w-28 rounded-control px-2 py-1 delay-[350ms]' : 'max-w-2 rounded-full px-0 py-0 delay-0',
                 isActive
                   ? 'bg-accent text-on-primary'
                   : isHovered
@@ -103,7 +103,18 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
                   <span>{pane.label}</span>
                 </>
               ) : (
-                <span className="h-2 w-2 rounded-full" aria-hidden="true" />
+                <span
+                  className="h-[7px] w-[7px] rounded-full"
+                  style={
+                    isActive
+                      ? {
+                          backgroundColor: 'var(--color-primary)',
+                          boxShadow: '0 0 0 2px color-mix(in srgb, var(--color-primary) 35%, transparent), 0 0 0 4px rgb(255 255 255 / 10%)',
+                        }
+                      : { backgroundColor: 'var(--color-muted)' }
+                  }
+                  aria-hidden="true"
+                />
               )}
             </span>
           </button>

@@ -4,10 +4,11 @@
 - Canonical contracts:
   - `docs/contracts/Hub OS — Unified Contracts (V1).md`
   - `docs/contracts/Project Space UI Contracts — v1 (Code).md`
-- This pass implements the three contract-critical features only:
+- This pass implements the contract-critical features only:
   1. Node-anchored doc comments.
   2. Mentions -> materialized edges -> notifications -> backlinks panel.
   3. Lexical ViewRef embeds for Table/Kanban views.
+  4. Record Inspector relation editing (outgoing/incoming + add/remove).
 
 ## Files Updated
 - API: `apps/hub-api/hub-api.mjs`
@@ -23,6 +24,9 @@
   - `src/components/project-space/MentionPicker.tsx`
   - `src/components/project-space/BacklinksPanel.tsx`
   - `src/components/project-space/ViewEmbedBlock.tsx`
+  - `src/components/project-space/RelationsSection.tsx`
+  - `src/components/project-space/RelationPicker.tsx`
+  - `src/components/project-space/RelationRow.tsx`
 - Mention parsing helper: `src/features/notes/mentionTokens.ts`
 - Smoke tests: `scripts/contract_smoke_test.mjs`
 
@@ -83,6 +87,35 @@
   - View picker (`listbox`-style select) + "Insert view block" action.
   - Inserts `ViewRefNode` into Lexical content.
 
+## Contract Feature 4: Record Inspector Relations Editing
+
+### New/Updated endpoints
+- `GET /api/hub/projects/:project_id/records/search?query=&collection_id=&exclude_record_id=&limit=`
+  - Record-only relation candidate search.
+  - Requires project membership.
+- `POST /api/hub/records/:record_id/relations`
+  - Adds relation edge via `via_field_id`.
+  - Validates `project_id`, source/target records, relation field type, project consistency, and optional relation target collection config.
+  - Rejects duplicate `(from_record_id, to_record_id, via_field_id)` edges.
+- `DELETE /api/hub/relations/:relation_id?project_id=`
+  - Removes relation edge in-project for project members.
+
+### RecordDetail relation payload
+- `RecordDetail.relations.outgoing` now includes:
+  - `relation_id`, `to_record_id`, `via_field_id`
+  - `to_record`: `{ record_id, title, collection_id, collection_name }`
+- `RecordDetail.relations.incoming` now includes:
+  - `relation_id`, `from_record_id`, `via_field_id`
+  - `from_record`: `{ record_id, title, collection_id, collection_name }`
+
+### Access rules
+- Relations remain project-scoped; only project membership is required.
+- Pane membership is not used for relation operations.
+
+### Timeline events
+- Relation add: `record.relation_added`
+- Relation remove: `record.relation_removed`
+
 ## Envelope + Access Rules
 - All new API responses use `{ ok, data, error }` envelope.
 - No nested page navigation added.
@@ -97,6 +130,7 @@
   3. Mention in comment targeting a user -> mention notification created.
   4. Record mention from doc source -> mention edge materialized -> backlinks query returns doc backlink.
   5. ViewRef node saved in doc snapshot -> view query succeeds -> pane gate still enforced on doc access.
+  6. Relation field creation + relation candidate search + add relation + outgoing/incoming RecordDetail assertions + remove relation roundtrip.
 
 ## Verification Status
 - `npm run lint` -> PASS

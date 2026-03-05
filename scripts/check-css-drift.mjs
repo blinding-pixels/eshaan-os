@@ -3,7 +3,6 @@ import path from 'node:path';
 
 const root = process.cwd();
 const allowed = new Set([
-  path.join(root, 'reset.css'),
   path.join(root, 'globals.css'),
   path.join(root, 'tokens.css'),
 ]);
@@ -33,7 +32,7 @@ const cssFiles = await walk(root);
 const disallowed = cssFiles.filter((file) => !allowed.has(file));
 
 if (disallowed.length > 0) {
-  console.error('CSS drift detected. Only reset.css, globals.css, and tokens.css are allowed.');
+  console.error('CSS drift detected. Only globals.css and tokens.css are allowed.');
   disallowed.forEach((file) => console.error(`- ${path.relative(root, file)}`));
   process.exit(1);
 }

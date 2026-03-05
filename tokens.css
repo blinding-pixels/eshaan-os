@@ -11,6 +11,7 @@
 
   /* Text & Accents */
   --color-text: rgb(240 244 248);
+  --color-text-secondary: rgb(180 194 210);
   --color-primary: rgb(255 163 205);
   --color-primary-strong: rgb(255 122 181);
   --color-on-primary: rgb(28 36 48);
@@ -24,6 +25,8 @@
 
   /* UI Elements */
   --color-muted: rgb(100 116 139);
+  --color-capture-rail: hsl(174 60% 45%);
+  --color-capture-rail-actioned: var(--color-primary);
   --color-muted-subtle: var(--color-surface-elevated);
   --color-border-muted: rgb(51 65 85);
   --color-overlay: rgb(15 23 42 / 0.6);
@@ -51,6 +54,11 @@
   --text-heading-2: 1.5rem;
   --text-heading-3: 1.25rem;
   --text-heading-4: 1rem;
+
+  /* Weight scale reference */
+  /* 700 — module headings, card titles, column headers, record names */
+  /* 500 — labels, field names, chip text, button text, nav items */
+  /* 400 — metadata, dates, counts, helper text, placeholder text */
 }
 
 @media (prefers-color-scheme: light) {
@@ -58,6 +66,7 @@
     --color-surface: rgb(244 247 250);
     --color-surface-elevated: rgb(255 255 255);
     --color-text: rgb(28 36 48);
+    --color-text-secondary: rgb(80 100 124);
     --color-primary: rgb(184 24 99);
     --color-primary-strong: rgb(148 16 78);
     --color-on-primary: rgb(255 255 255);
@@ -69,6 +78,7 @@
   --color-surface: var(--color-surface);
   --color-surface-elevated: var(--color-surface-elevated);
   --color-text: var(--color-text);
+  --color-text-secondary: var(--color-text-secondary);
   --color-primary: var(--color-primary);
   --color-primary-strong: var(--color-primary-strong);
   --color-on-primary: var(--color-on-primary);
@@ -79,6 +89,8 @@
   --color-warning-subtle: var(--color-warning-subtle);
   --color-danger-subtle: var(--color-danger-subtle);
   --color-muted-subtle: var(--color-muted-subtle);
+  --color-capture-rail: var(--color-capture-rail);
+  --color-capture-rail-actioned: var(--color-capture-rail-actioned);
   --color-border-muted: var(--color-border-muted);
   --color-overlay: var(--color-overlay);
   --color-elevated: var(--color-elevated);

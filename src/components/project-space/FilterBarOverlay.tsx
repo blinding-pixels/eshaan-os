@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { cn } from '../../lib/cn';
-import { PRIORITY_COLORS, type PriorityLevel } from './designTokens';
+import { PRIORITY_COLORS, PRIORITY_TINT_COLORS, type PriorityLevel } from './designTokens';
 
 export interface FilterOption {
   id: string;
@@ -101,7 +101,13 @@ export const FilterBarOverlay = ({ groups, activeFilterIds, onToggleFilter, onCl
                   {group.options.map((option) => {
                     const active = activeSet.has(option.id);
                     const priorityLevel = group.id === 'priority' ? priorityById[option.id] : null;
-                    const priorityClasses = priorityLevel ? PRIORITY_COLORS[priorityLevel] : null;
+                    const priorityStyles = priorityLevel
+                      ? {
+                          color: PRIORITY_COLORS[priorityLevel],
+                          borderColor: PRIORITY_COLORS[priorityLevel],
+                          backgroundColor: PRIORITY_TINT_COLORS[priorityLevel],
+                        }
+                      : undefined;
 
                     return (
                       <button
@@ -109,10 +115,11 @@ export const FilterBarOverlay = ({ groups, activeFilterIds, onToggleFilter, onCl
                         type="button"
                         aria-pressed={active}
                         onClick={() => onToggleFilter(option.id)}
+                        style={active ? priorityStyles : undefined}
                         className={cn(
                           'inline-flex items-center gap-1 rounded-control border px-2 py-1 text-xs transition-colors',
                           active
-                            ? priorityClasses ?? 'border-primary bg-primary/10 text-primary'
+                            ? priorityStyles ? '' : 'border-primary bg-primary/10 text-primary'
                             : 'border-subtle bg-surface text-muted hover:text-text',
                         )}
                       >
