@@ -157,8 +157,28 @@ export interface HubRecordDetail {
     assignments: Array<{ user_id: string; assigned_at: string }>;
   };
   relations: {
-    outgoing: Array<{ relation_id: string; to_record_id: string; via_field_id: string }>;
-    incoming: Array<{ relation_id: string; from_record_id: string; via_field_id: string }>;
+    outgoing: Array<{
+      relation_id: string;
+      to_record_id: string;
+      via_field_id: string;
+      to_record?: {
+        record_id: string;
+        title: string;
+        collection_id: string | null;
+        collection_name: string | null;
+      };
+    }>;
+    incoming: Array<{
+      relation_id: string;
+      from_record_id: string;
+      via_field_id: string;
+      from_record?: {
+        record_id: string;
+        title: string;
+        collection_id: string | null;
+        collection_name: string | null;
+      };
+    }>;
   };
   attachments: Array<{
     attachment_id: string;
@@ -517,9 +537,29 @@ export const setRecordValues = async (
 export const addRelation = async (
   accessToken: string,
   recordId: string,
-  payload: { to_record_id: string; via_field_id: string },
-): Promise<{ relation_id: string }> => {
-  return hubRequest<{ relation_id: string }>(accessToken, `/api/hub/records/${encodeURIComponent(recordId)}/relations`, {
+  payload: { project_id?: string; from_record_id?: string; to_record_id: string; via_field_id: string },
+): Promise<{
+  relation: {
+    relation_id: string;
+    project_id: string;
+    from_record_id: string;
+    to_record_id: string;
+    via_field_id: string;
+    created_by: string;
+    created_at: string;
+  };
+}> => {
+  return hubRequest<{
+    relation: {
+      relation_id: string;
+      project_id: string;
+      from_record_id: string;
+      to_record_id: string;
+      via_field_id: string;
+      created_by: string;
+      created_at: string;
+    };
+  }>(accessToken, `/api/hub/records/${encodeURIComponent(recordId)}/relations`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -529,6 +569,43 @@ export const removeRelation = async (accessToken: string, relationId: string): P
   await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/relations/${encodeURIComponent(relationId)}`, {
     method: 'DELETE',
   });
+};
+
+export interface HubRelationSearchRecord {
+  record_id: string;
+  collection_id: string;
+  title: string;
+  collection_name: string | null;
+  collection_icon: string | null;
+}
+
+export const searchRelationRecords = async (
+  accessToken: string,
+  projectId: string,
+  query: string,
+  options?: {
+    collection_id?: string;
+    exclude_record_id?: string;
+    limit?: number;
+  },
+): Promise<HubRelationSearchRecord[]> => {
+  const params = new URLSearchParams();
+  params.set('query', query);
+  params.set('limit', String(options?.limit ?? 20));
+  if (options?.collection_id) {
+    params.set('collection_id', options.collection_id);
+  }
+  if (options?.exclude_record_id) {
+    params.set('exclude_record_id', options.exclude_record_id);
+  }
+  const data = await hubRequest<{ query: string; items: HubRelationSearchRecord[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/records/search?${params.toString()}`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.items;
 };
 
 export const listViews = async (accessToken: string, projectId: string): Promise<HubView[]> => {

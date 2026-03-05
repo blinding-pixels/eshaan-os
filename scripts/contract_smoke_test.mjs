@@ -308,6 +308,23 @@ const run = async () => {
     return;
   }
 
+  const createRelationFieldResponse = await requestJson({
+    method: 'POST',
+    path: `/api/hub/collections/${encodeURIComponent(createdCollection.collection_id)}/fields`,
+    token: tokenA,
+    body: {
+      name: 'Related Tasks',
+      type: 'relation',
+      config: { target_collection_id: createdCollection.collection_id },
+      sort_order: 2,
+    },
+  });
+  const createdRelationField = requireSuccess('Bootstrap relation field', createRelationFieldResponse, 201);
+  if (!createdRelationField?.field_id) {
+    failed = true;
+    return;
+  }
+
   const createViewResponse = await requestJson({
     method: 'POST',
     path: `/api/hub/projects/${encodeURIComponent(projectId)}/views`,
@@ -342,6 +359,128 @@ const run = async () => {
     return;
   }
   const recordId = createdRecord.record_id;
+
+  const createRelatedRecordResponse = await requestJson({
+    method: 'POST',
+    path: `/api/hub/projects/${encodeURIComponent(projectId)}/records`,
+    token: tokenA,
+    body: {
+      collection_id: createdCollection.collection_id,
+      title: 'Related project record',
+    },
+  });
+  const relatedRecord = requireSuccess('6a. Create relation target record', createRelatedRecordResponse, 201);
+  if (!relatedRecord?.record_id) {
+    failed = true;
+    return;
+  }
+  const relatedRecordId = relatedRecord.record_id;
+
+  const relationSearchResponse = await requestJson({
+    method: 'GET',
+    path: `/api/hub/projects/${encodeURIComponent(projectId)}/records/search?query=Related&collection_id=${encodeURIComponent(createdCollection.collection_id)}&exclude_record_id=${encodeURIComponent(recordId)}`,
+    token: tokenA,
+  });
+  const relationSearchData = requireSuccess('6b. Relation candidate search returns records', relationSearchResponse, 200);
+  const relationSearchHasTarget = Boolean(relationSearchData?.items?.some((item) => item.record_id === relatedRecordId));
+  recordResult('6c. Relation search includes target record', relationSearchHasTarget, `record_id=${relatedRecordId}`);
+  if (!relationSearchHasTarget) {
+    failed = true;
+  }
+
+  const addRelationResponse = await requestJson({
+    method: 'POST',
+    path: `/api/hub/records/${encodeURIComponent(recordId)}/relations`,
+    token: tokenA,
+    body: {
+      project_id: projectId,
+      from_record_id: recordId,
+      to_record_id: relatedRecordId,
+      via_field_id: createdRelationField.field_id,
+    },
+  });
+  const createdRelation = requireSuccess('6d. Add record relation', addRelationResponse, 201);
+  const relationId = createdRelation?.relation?.relation_id || null;
+  if (!relationId) {
+    failed = true;
+    return;
+  }
+
+  const recordDetailAResponse = await requestJson({
+    method: 'GET',
+    path: `/api/hub/records/${encodeURIComponent(recordId)}`,
+    token: tokenA,
+  });
+  const recordDetailA = requireSuccess('6e. Fetch source record detail with relations', recordDetailAResponse, 200);
+  const outgoingHasRelation = Boolean(
+    recordDetailA?.record?.relations?.outgoing?.some(
+      (relation) =>
+        relation.relation_id === relationId
+        && relation.to_record_id === relatedRecordId
+        && relation.via_field_id === createdRelationField.field_id,
+    ),
+  );
+  recordResult('6f. Source record includes outgoing relation edge', outgoingHasRelation, `relation_id=${relationId}`);
+  if (!outgoingHasRelation) {
+    failed = true;
+  }
+
+  const recordDetailBResponse = await requestJson({
+    method: 'GET',
+    path: `/api/hub/records/${encodeURIComponent(relatedRecordId)}`,
+    token: tokenA,
+  });
+  const recordDetailB = requireSuccess('6g. Fetch target record detail with relations', recordDetailBResponse, 200);
+  const incomingHasRelation = Boolean(
+    recordDetailB?.record?.relations?.incoming?.some(
+      (relation) =>
+        relation.relation_id === relationId
+        && relation.from_record_id === recordId
+        && relation.via_field_id === createdRelationField.field_id,
+    ),
+  );
+  recordResult('6h. Target record includes incoming relation edge', incomingHasRelation, `relation_id=${relationId}`);
+  if (!incomingHasRelation) {
+    failed = true;
+  }
+
+  const removeRelationResponse = await requestJson({
+    method: 'DELETE',
+    path: `/api/hub/relations/${encodeURIComponent(relationId)}?project_id=${encodeURIComponent(projectId)}`,
+    token: tokenA,
+  });
+  if (!requireSuccess('6i. Remove relation', removeRelationResponse, 200)) {
+    failed = true;
+    return;
+  }
+
+  const recordDetailAfterRemoveAResponse = await requestJson({
+    method: 'GET',
+    path: `/api/hub/records/${encodeURIComponent(recordId)}`,
+    token: tokenA,
+  });
+  const recordDetailAfterRemoveA = requireSuccess('6j. Source record detail updates after relation removal', recordDetailAfterRemoveAResponse, 200);
+  const outgoingStillHasRelation = Boolean(
+    recordDetailAfterRemoveA?.record?.relations?.outgoing?.some((relation) => relation.relation_id === relationId),
+  );
+  recordResult('6k. Source record no longer includes removed outgoing relation', !outgoingStillHasRelation, `relation_id=${relationId}`);
+  if (outgoingStillHasRelation) {
+    failed = true;
+  }
+
+  const recordDetailAfterRemoveBResponse = await requestJson({
+    method: 'GET',
+    path: `/api/hub/records/${encodeURIComponent(relatedRecordId)}`,
+    token: tokenA,
+  });
+  const recordDetailAfterRemoveB = requireSuccess('6l. Target record detail updates after relation removal', recordDetailAfterRemoveBResponse, 200);
+  const incomingStillHasRelation = Boolean(
+    recordDetailAfterRemoveB?.record?.relations?.incoming?.some((relation) => relation.relation_id === relationId),
+  );
+  recordResult('6m. Target record no longer includes removed incoming relation', !incomingStillHasRelation, `relation_id=${relationId}`);
+  if (incomingStillHasRelation) {
+    failed = true;
+  }
 
   const bViewQueryResponse = await requestJson({
     method: 'POST',

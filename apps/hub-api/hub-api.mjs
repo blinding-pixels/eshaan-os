@@ -75,6 +75,22 @@ const parseJsonObject = (value, fallback = {}) => {
   return fallback;
 };
 
+const relationTargetCollectionIdFromField = (field) => {
+  const config = parseJsonObject(field?.config, {});
+  const direct = asText(config.target_collection_id || config.targetCollectionId);
+  if (direct) {
+    return direct;
+  }
+  const nestedTarget = config.target;
+  if (nestedTarget && typeof nestedTarget === 'object' && !Array.isArray(nestedTarget)) {
+    const nested = asText(nestedTarget.collection_id || nestedTarget.collectionId);
+    if (nested) {
+      return nested;
+    }
+  }
+  return '';
+};
+
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const normalizeAssetRelativePath = (value) => {
@@ -1041,9 +1057,37 @@ const insertRelationStmt = db.prepare(`
   VALUES (?, ?, ?, ?, ?, ?, ?)
 `);
 const relationByIdStmt = db.prepare('SELECT * FROM record_relations WHERE relation_id = ?');
+const relationByEdgeStmt = db.prepare(`
+  SELECT relation_id
+  FROM record_relations
+  WHERE project_id = ? AND from_record_id = ? AND to_record_id = ? AND via_field_id = ?
+  LIMIT 1
+`);
 const deleteRelationStmt = db.prepare('DELETE FROM record_relations WHERE relation_id = ?');
-const outgoingRelationsStmt = db.prepare('SELECT * FROM record_relations WHERE from_record_id = ? ORDER BY created_at DESC');
-const incomingRelationsStmt = db.prepare('SELECT * FROM record_relations WHERE to_record_id = ? ORDER BY created_at DESC');
+const outgoingRelationsStmt = db.prepare(`
+  SELECT
+    rr.*,
+    tr.title AS to_record_title,
+    tr.collection_id AS to_collection_id,
+    tc.name AS to_collection_name
+  FROM record_relations rr
+  JOIN records tr ON tr.record_id = rr.to_record_id
+  LEFT JOIN collections tc ON tc.collection_id = tr.collection_id
+  WHERE rr.from_record_id = ?
+  ORDER BY rr.created_at DESC
+`);
+const incomingRelationsStmt = db.prepare(`
+  SELECT
+    rr.*,
+    fr.title AS from_record_title,
+    fr.collection_id AS from_collection_id,
+    fc.name AS from_collection_name
+  FROM record_relations rr
+  JOIN records fr ON fr.record_id = rr.from_record_id
+  LEFT JOIN collections fc ON fc.collection_id = fr.collection_id
+  WHERE rr.to_record_id = ?
+  ORDER BY rr.created_at DESC
+`);
 
 const viewsByProjectStmt = db.prepare('SELECT * FROM views WHERE project_id = ? ORDER BY created_at ASC');
 const viewByIdStmt = db.prepare('SELECT * FROM views WHERE view_id = ?');
@@ -1072,6 +1116,26 @@ const mentionSearchRecordsStmt = db.prepare(`
     AND (
       ? = ''
       OR LOWER(r.title) LIKE ?
+    )
+  ORDER BY r.updated_at DESC
+  LIMIT ?
+`);
+const relationSearchRecordsStmt = db.prepare(`
+  SELECT r.record_id, r.title, r.collection_id, c.name AS collection_name, c.icon AS collection_icon
+  FROM records r
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE r.project_id = ? AND r.archived_at IS NULL
+    AND (
+      ? = ''
+      OR LOWER(r.title) LIKE ?
+    )
+    AND (
+      ? = ''
+      OR r.collection_id = ?
+    )
+    AND (
+      ? = ''
+      OR r.record_id != ?
     )
   ORDER BY r.updated_at DESC
   LIMIT ?
@@ -1600,11 +1664,23 @@ const recordDetail = (record) => {
     relation_id: row.relation_id,
     to_record_id: row.to_record_id,
     via_field_id: row.via_field_id,
+    to_record: {
+      record_id: row.to_record_id,
+      title: asText(row.to_record_title) || 'Untitled record',
+      collection_id: asText(row.to_collection_id) || null,
+      collection_name: asText(row.to_collection_name) || null,
+    },
   }));
   const incoming = incomingRelationsStmt.all(record.record_id).map((row) => ({
     relation_id: row.relation_id,
     from_record_id: row.from_record_id,
     via_field_id: row.via_field_id,
+    from_record: {
+      record_id: row.from_record_id,
+      title: asText(row.from_record_title) || 'Untitled record',
+      collection_id: asText(row.from_collection_id) || null,
+      collection_name: asText(row.from_collection_name) || null,
+    },
   }));
 
   const attachments = attachmentsByEntityStmt
@@ -3049,6 +3125,49 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    const projectRecordSearchMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/records\/search$/);
+    if (projectRecordSearchMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const projectId = decodeURIComponent(projectRecordSearchMatch[1]);
+      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      if (accessError) {
+        send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const query = asText(requestUrl.searchParams.get('query') || requestUrl.searchParams.get('q')).toLowerCase();
+      const collectionId = asText(requestUrl.searchParams.get('collection_id'));
+      const excludeRecordId = asText(requestUrl.searchParams.get('exclude_record_id'));
+      const limit = asInteger(requestUrl.searchParams.get('limit'), 20, 1, 50);
+      const likeQuery = `%${query.replace(/[%_]/g, '')}%`;
+
+      if (collectionId) {
+        const collection = collectionByIdStmt.get(collectionId);
+        if (!collection || collection.project_id !== projectId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'collection_id must belong to project.')));
+          return;
+        }
+      }
+
+      const items = relationSearchRecordsStmt
+        .all(projectId, query, likeQuery, collectionId, collectionId, excludeRecordId, excludeRecordId, limit)
+        .map((row) => ({
+          record_id: row.record_id,
+          collection_id: row.collection_id,
+          title: row.title || 'Untitled record',
+          collection_name: row.collection_name || null,
+          collection_icon: row.collection_icon || null,
+        }));
+
+      send(response, jsonResponse(200, okEnvelope({ query, items })));
+      return;
+    }
+
     const recordItemMatch = pathMatch(pathname, /^\/api\/hub\/records\/([^/]+)$/);
     if (recordItemMatch && request.method === 'PATCH') {
       const auth = await withAuth(request);
@@ -3185,6 +3304,10 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(404, errorEnvelope('not_found', 'Source record not found.')));
         return;
       }
+      if (fromRecord.archived_at) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Cannot add relations from archived records.')));
+        return;
+      }
 
       const accessError = ensureProjectMembership(auth.user.user_id, fromRecord.project_id);
       if (accessError) {
@@ -3202,15 +3325,57 @@ const server = createServer(async (request, response) => {
 
       const toRecordId = asText(body.to_record_id);
       const viaFieldId = asText(body.via_field_id);
+      const requestedProjectId = asText(body.project_id);
+      const requestedFromRecordId = asText(body.from_record_id);
+      if (requestedProjectId && requestedProjectId !== fromRecord.project_id) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must match source record project.')));
+        return;
+      }
+      if (requestedFromRecordId && requestedFromRecordId !== fromRecordId) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'from_record_id must match route record id.')));
+        return;
+      }
       const toRecord = recordByIdStmt.get(toRecordId);
       const relationField = fieldByIdStmt.get(viaFieldId);
-      if (!toRecord || !relationField) {
+      if (!toRecord || !relationField || !toRecordId || !viaFieldId) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'to_record_id and via_field_id are required.')));
+        return;
+      }
+      if (toRecord.project_id !== fromRecord.project_id) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Related record must belong to the same project.')));
+        return;
+      }
+      if (toRecord.archived_at) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Cannot relate to archived records.')));
+        return;
+      }
+      if (relationField.type !== 'relation') {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'via_field_id must reference a relation field.')));
+        return;
+      }
+      const fieldCollection = collectionByIdStmt.get(relationField.collection_id);
+      if (!fieldCollection || fieldCollection.project_id !== fromRecord.project_id) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Relation field must belong to the same project.')));
+        return;
+      }
+      if (relationField.collection_id !== fromRecord.collection_id) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Relation field must belong to the source record collection.')));
+        return;
+      }
+      const targetCollectionId = relationTargetCollectionIdFromField(relationField);
+      if (targetCollectionId && toRecord.collection_id !== targetCollectionId) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Related record does not match relation field target collection.')));
+        return;
+      }
+      const duplicate = relationByEdgeStmt.get(fromRecord.project_id, fromRecordId, toRecordId, viaFieldId);
+      if (duplicate) {
+        send(response, jsonResponse(409, errorEnvelope('conflict', 'Relation already exists for this field.')));
         return;
       }
 
       const relationId = newId('rel');
-      insertRelationStmt.run(relationId, fromRecord.project_id, fromRecordId, toRecordId, viaFieldId, auth.user.user_id, nowIso());
+      const createdAt = nowIso();
+      insertRelationStmt.run(relationId, fromRecord.project_id, fromRecordId, toRecordId, viaFieldId, auth.user.user_id, createdAt);
 
       emitTimelineEvent({
         projectId: fromRecord.project_id,
@@ -3219,10 +3384,20 @@ const server = createServer(async (request, response) => {
         primaryEntityType: 'record',
         primaryEntityId: fromRecordId,
         secondaryEntities: [{ entity_type: 'record', entity_id: toRecordId }],
-        summary: { relation_id: relationId },
+        summary: { relation_id: relationId, via_field_id: viaFieldId },
       });
 
-      send(response, jsonResponse(201, okEnvelope({ relation_id: relationId })));
+      send(response, jsonResponse(201, okEnvelope({
+        relation: {
+          relation_id: relationId,
+          project_id: fromRecord.project_id,
+          from_record_id: fromRecordId,
+          to_record_id: toRecordId,
+          via_field_id: viaFieldId,
+          created_by: auth.user.user_id,
+          created_at: createdAt,
+        },
+      })));
       return;
     }
 
@@ -3235,9 +3410,14 @@ const server = createServer(async (request, response) => {
       }
 
       const relationId = decodeURIComponent(relationItemMatch[1]);
+      const requestedProjectId = asText(requestUrl.searchParams.get('project_id'));
       const relation = relationByIdStmt.get(relationId);
       if (!relation) {
         send(response, jsonResponse(404, errorEnvelope('not_found', 'Relation not found.')));
+        return;
+      }
+      if (requestedProjectId && requestedProjectId !== relation.project_id) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must match relation project.')));
         return;
       }
       const accessError = ensureProjectMembership(auth.user.user_id, relation.project_id);
@@ -3255,10 +3435,10 @@ const server = createServer(async (request, response) => {
         primaryEntityType: 'record',
         primaryEntityId: relation.from_record_id,
         secondaryEntities: [{ entity_type: 'record', entity_id: relation.to_record_id }],
-        summary: { relation_id: relationId },
+        summary: { relation_id: relationId, via_field_id: relation.via_field_id },
       });
 
-      send(response, jsonResponse(200, okEnvelope({ deleted: true })));
+      send(response, jsonResponse(200, okEnvelope({ deleted: true, relation_id: relationId })));
       return;
     }
 

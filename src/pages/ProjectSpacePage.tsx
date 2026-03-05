@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
+  addRelation,
   addPaneMember,
   addProjectMember,
   attachFile,
@@ -37,6 +38,7 @@ import {
   postDocPresence,
   queryCalendar,
   queryView,
+  removeRelation,
   removePaneMember,
   saveDocSnapshot,
   setCommentStatus,
@@ -62,6 +64,8 @@ import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
 import { CommentComposer } from '../components/project-space/CommentComposer';
 import { CommentRail } from '../components/project-space/CommentRail';
 import { MentionPicker } from '../components/project-space/MentionPicker';
+import { RelationsSection } from '../components/project-space/RelationsSection';
+import type { RelationFieldOption } from '../components/project-space/RelationPicker';
 import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
@@ -127,6 +131,30 @@ const readFocusNodeKeyFromLocationState = (state: unknown): string | null => {
   }
   const trimmed = focusNodeKey.trim();
   return trimmed.length > 0 ? trimmed : null;
+};
+
+const relationFieldTargetCollectionId = (config: Record<string, unknown>): string | null => {
+  const directTarget = config.target_collection_id;
+  if (typeof directTarget === 'string' && directTarget.trim()) {
+    return directTarget.trim();
+  }
+  const camelTarget = config.targetCollectionId;
+  if (typeof camelTarget === 'string' && camelTarget.trim()) {
+    return camelTarget.trim();
+  }
+  const target = config.target;
+  if (target && typeof target === 'object' && !Array.isArray(target)) {
+    const targetRecord = target as Record<string, unknown>;
+    const nestedSnake = targetRecord.collection_id;
+    if (typeof nestedSnake === 'string' && nestedSnake.trim()) {
+      return nestedSnake.trim();
+    }
+    const nestedCamel = targetRecord.collectionId;
+    if (typeof nestedCamel === 'string' && nestedCamel.trim()) {
+      return nestedCamel.trim();
+    }
+  }
+  return null;
 };
 
 const collectLexicalNodeKeys = (candidate: unknown, output: Set<string>) => {
@@ -395,6 +423,8 @@ const ProjectSpaceWorkspace = ({
   const [inspectorBacklinks, setInspectorBacklinks] = useState<HubBacklink[]>([]);
   const [inspectorBacklinksLoading, setInspectorBacklinksLoading] = useState(false);
   const [inspectorBacklinksError, setInspectorBacklinksError] = useState<string | null>(null);
+  const [relationMutationError, setRelationMutationError] = useState<string | null>(null);
+  const [removingRelationId, setRemovingRelationId] = useState<string | null>(null);
   const [savingValues, setSavingValues] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
 
@@ -493,6 +523,18 @@ const ProjectSpaceWorkspace = ({
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
+  const inspectorRelationFields = useMemo<RelationFieldOption[]>(() => {
+    if (!inspectorRecord?.schema?.fields) {
+      return [];
+    }
+    return inspectorRecord.schema.fields
+      .filter((field) => field.type === 'relation')
+      .map((field) => ({
+        field_id: field.field_id,
+        name: field.name,
+        target_collection_id: relationFieldTargetCollectionId(field.config),
+      }));
+  }, [inspectorRecord?.schema?.fields]);
 
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
@@ -763,6 +805,8 @@ const ProjectSpaceWorkspace = ({
     setInspectorError(null);
     setInspectorBacklinksLoading(true);
     setInspectorBacklinksError(null);
+    setRelationMutationError(null);
+    setRemovingRelationId(null);
 
     try {
       const record = await getRecordDetail(accessToken, recordId);
@@ -814,6 +858,8 @@ const ProjectSpaceWorkspace = ({
     setInspectorCommentText('');
     setInspectorBacklinks([]);
     setInspectorBacklinksError(null);
+    setRelationMutationError(null);
+    setRemovingRelationId(null);
   };
 
   const onDocEditorChange = useCallback(
@@ -1169,6 +1215,51 @@ const ProjectSpaceWorkspace = ({
     setInspectorBacklinks(backlinks);
     const nextTools = await listNotifications(accessToken);
     setNotifications(nextTools);
+  };
+
+  const onAddRelation = async (payload: { to_record_id: string; via_field_id: string }) => {
+    if (!inspectorRecord) {
+      return;
+    }
+    setRelationMutationError(null);
+    try {
+      await addRelation(accessToken, inspectorRecord.record_id, {
+        project_id: project.project_id,
+        from_record_id: inspectorRecord.record_id,
+        to_record_id: payload.to_record_id,
+        via_field_id: payload.via_field_id,
+      });
+      const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+      setInspectorRecord(refreshed);
+      await refreshViewsAndRecords();
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      setTimeline(nextTimeline);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to add relation.';
+      setRelationMutationError(message);
+      throw error;
+    }
+  };
+
+  const onRemoveRelation = async (relationId: string) => {
+    if (!inspectorRecord) {
+      return;
+    }
+    setRelationMutationError(null);
+    setRemovingRelationId(relationId);
+    try {
+      await removeRelation(accessToken, relationId);
+      const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+      setInspectorRecord(refreshed);
+      await refreshViewsAndRecords();
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      setTimeline(nextTimeline);
+    } catch (error) {
+      setRelationMutationError(error instanceof Error ? error.message : 'Failed to remove relation.');
+      throw error;
+    } finally {
+      setRemovingRelationId(null);
+    }
   };
 
   const onAttachFile = async (event: FormEvent<HTMLFormElement>) => {
@@ -2336,6 +2427,19 @@ const ProjectSpaceWorkspace = ({
                   </button>
                 </form>
               </section>
+
+              <RelationsSection
+                accessToken={accessToken}
+                projectId={project.project_id}
+                recordId={inspectorRecord.record_id}
+                relationFields={inspectorRelationFields}
+                outgoing={inspectorRecord.relations.outgoing}
+                incoming={inspectorRecord.relations.incoming}
+                removingRelationId={removingRelationId}
+                mutationError={relationMutationError}
+                onAddRelation={onAddRelation}
+                onRemoveRelation={onRemoveRelation}
+              />
 
               <section className="rounded-panel border border-border-muted p-3">
                 <h3 className="text-sm font-semibold text-primary">Comments + Mentions</h3>
