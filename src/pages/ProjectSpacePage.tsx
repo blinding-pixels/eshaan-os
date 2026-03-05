@@ -485,6 +485,7 @@ const ProjectSpaceWorkspace = ({
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
+  const inspectorRequestVersionRef = useRef(0);
 
   const refreshViewsAndRecords = useCallback(async () => {
     setRecordsLoading(true);
@@ -728,6 +729,7 @@ const ProjectSpaceWorkspace = ({
   }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
 
   const openInspector = async (recordId: string) => {
+    const reqVer = ++inspectorRequestVersionRef.current;
     setInspectorRecordId(recordId);
     setInspectorLoading(true);
     setInspectorError(null);
@@ -736,8 +738,14 @@ const ProjectSpaceWorkspace = ({
 
     try {
       const record = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
       setInspectorRecord(record);
     } catch (error) {
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
       setInspectorRecord(null);
       setInspectorError(error instanceof Error ? error.message : 'Failed to load record detail.');
       setInspectorBacklinks([]);
@@ -746,22 +754,33 @@ const ProjectSpaceWorkspace = ({
       setInspectorBacklinksLoading(false);
       return;
     } finally {
-      setInspectorLoading(false);
+      if (inspectorRequestVersionRef.current === reqVer) {
+        setInspectorLoading(false);
+      }
     }
 
     try {
       const backlinks = await listBacklinks(accessToken, project.project_id, 'record', recordId);
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
       setInspectorBacklinks(backlinks);
       setInspectorBacklinksError(null);
     } catch (error) {
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
       setInspectorBacklinks([]);
       setInspectorBacklinksError(error instanceof Error ? error.message : 'Failed to load backlinks.');
     } finally {
-      setInspectorBacklinksLoading(false);
+      if (inspectorRequestVersionRef.current === reqVer) {
+        setInspectorBacklinksLoading(false);
+      }
     }
   };
 
   const closeInspector = () => {
+    inspectorRequestVersionRef.current += 1;
     setInspectorRecordId(null);
     setInspectorRecord(null);
     setInspectorCommentText('');
@@ -816,7 +835,7 @@ const ProjectSpaceWorkspace = ({
 
   const onInsertDocMention = (target: HubMentionTarget) => {
     const token = mentionToken({
-      entity_type: target.entity_ref.entity_type as 'user' | 'record',
+      entity_type: target.entity_type,
       entity_id: target.entity_ref.entity_id,
       label: target.label,
     });
@@ -2319,7 +2338,7 @@ const ProjectSpaceWorkspace = ({
                       projectId={project.project_id}
                       onSelect={(target) => {
                         const token = mentionToken({
-                          entity_type: target.entity_ref.entity_type as 'user' | 'record',
+                          entity_type: target.entity_type,
                           entity_id: target.entity_ref.entity_id,
                           label: target.label,
                         });

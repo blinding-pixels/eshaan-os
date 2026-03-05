@@ -54,6 +54,8 @@ const requestJson = async ({ method, path, token, body }) => {
   };
 };
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const requireSuccess = (name, response, expectedStatus = 200) => {
   const expected = Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
   if (!expected.includes(response.status)) {
@@ -582,20 +584,27 @@ const run = async () => {
     return;
   }
 
-  const notificationListB = await requestJson({
-    method: 'GET',
-    path: '/api/hub/notifications?unread=1',
-    token: tokenB,
-  });
-  const notificationDataB = requireSuccess('11b. List notifications for mentioned user', notificationListB, 200);
-  const mentionNotificationFound = Boolean(
-    notificationDataB?.notifications?.some(
-      (notification) =>
-        notification.reason === 'mention'
-        && notification.entity_type === 'comment'
-        && notification.entity_id === createdMentionComment.comment_id,
-    ),
-  );
+  let mentionNotificationFound = false;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const notificationListB = await requestJson({
+      method: 'GET',
+      path: '/api/hub/notifications?unread=1',
+      token: tokenB,
+    });
+    const notificationDataB = requireSuccess('11b. List notifications for mentioned user', notificationListB, 200);
+    mentionNotificationFound = Boolean(
+      notificationDataB?.notifications?.some(
+        (notification) =>
+          notification.reason === 'mention'
+          && notification.entity_type === 'comment'
+          && notification.entity_id === createdMentionComment.comment_id,
+      ),
+    );
+    if (mentionNotificationFound) {
+      break;
+    }
+    await sleep(250);
+  }
   recordResult('11c. Mentioned user receives mention notification', mentionNotificationFound, `comment_id=${createdMentionComment.comment_id}`);
   if (!mentionNotificationFound) {
     failed = true;
@@ -663,20 +672,27 @@ const run = async () => {
     return;
   }
 
-  const backlinksResponse = await requestJson({
-    method: 'GET',
-    path: `/api/hub/projects/${encodeURIComponent(projectId)}/backlinks?target_entity_type=record&target_entity_id=${encodeURIComponent(recordId)}`,
-    token: tokenA,
-  });
-  const backlinksData = requireSuccess('12c. Query backlinks for mentioned record', backlinksResponse, 200);
-  const recordDocBacklinkFound = Boolean(
-    backlinksData?.backlinks?.some(
-      (entry) =>
-        entry.source_entity_type === 'doc'
-        && entry.source_entity_id === docId
-        && entry.source?.node_key === docMentionNode,
-    ),
-  );
+  let recordDocBacklinkFound = false;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const backlinksResponse = await requestJson({
+      method: 'GET',
+      path: `/api/hub/projects/${encodeURIComponent(projectId)}/backlinks?target_entity_type=record&target_entity_id=${encodeURIComponent(recordId)}`,
+      token: tokenA,
+    });
+    const backlinksData = requireSuccess('12c. Query backlinks for mentioned record', backlinksResponse, 200);
+    recordDocBacklinkFound = Boolean(
+      backlinksData?.backlinks?.some(
+        (entry) =>
+          entry.source_entity_type === 'doc'
+          && entry.source_entity_id === docId
+          && entry.source?.node_key === docMentionNode,
+      ),
+    );
+    if (recordDocBacklinkFound) {
+      break;
+    }
+    await sleep(250);
+  }
   recordResult('12d. Backlinks include doc mention edge', recordDocBacklinkFound, `record_id=${recordId}`);
   if (!recordDocBacklinkFound) {
     failed = true;

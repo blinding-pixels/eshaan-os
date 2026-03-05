@@ -3300,6 +3300,17 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'target_entity_type and target_entity_id are required.')));
         return;
       }
+      if (targetEntityType === 'doc') {
+        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        if (docGate.error) {
+          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
+          return;
+        }
+        if (docGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
+          return;
+        }
+      }
 
       const backlinks = mentionsByTargetStmt
         .all(auth.user.user_id, auth.user.user_id, projectId, targetEntityType, targetEntityId)
