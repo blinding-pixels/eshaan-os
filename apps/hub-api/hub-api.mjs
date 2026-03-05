@@ -14,6 +14,10 @@ const NEXTCLOUD_BASE_URL = (process.env.NEXTCLOUD_BASE_URL || '').trim();
 const NEXTCLOUD_USER = (process.env.NEXTCLOUD_USER || '').trim();
 const NEXTCLOUD_APP_PASSWORD = (process.env.NEXTCLOUD_APP_PASSWORD || '').trim();
 const HUB_API_ALLOW_SCHEMA_RESET = (process.env.HUB_API_ALLOW_SCHEMA_RESET || '').trim().toLowerCase() === 'true';
+const HUB_COLLAB_TICKET_TTL_MS_RAW = Number.parseInt(String(process.env.HUB_COLLAB_TICKET_TTL_MS || '120000'), 10);
+const HUB_COLLAB_TICKET_TTL_MS = Number.isInteger(HUB_COLLAB_TICKET_TTL_MS_RAW)
+  ? Math.min(900_000, Math.max(10_000, HUB_COLLAB_TICKET_TTL_MS_RAW))
+  : 120_000;
 
 const nowIso = () => new Date().toISOString();
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -1348,6 +1352,70 @@ const createNotification = ({ projectId, userId, reason, entityType, entityId, p
     return;
   }
   insertNotificationStmt.run(newId('ntf'), projectId, userId, reason, entityType, entityId, toJson(payload), nowIso());
+};
+
+const collabTicketStore = new Map();
+
+const cleanupExpiredCollabTickets = () => {
+  const nowMs = Date.now();
+  for (const [ticket, entry] of collabTicketStore.entries()) {
+    if (entry.expires_at_ms <= nowMs) {
+      collabTicketStore.delete(ticket);
+    }
+  }
+};
+
+const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, accessToken }) => {
+  cleanupExpiredCollabTickets();
+  const ticket = `wst_${randomUUID().replace(/-/g, '')}`;
+  const issuedAtMs = Date.now();
+  const expiresAtMs = issuedAtMs + HUB_COLLAB_TICKET_TTL_MS;
+  collabTicketStore.set(ticket, {
+    ticket,
+    doc_id: docId,
+    pane_id: paneId,
+    project_id: projectId,
+    user_id: userId,
+    display_name: displayName,
+    access_token: accessToken,
+    issued_at_ms: issuedAtMs,
+    expires_at_ms: expiresAtMs,
+  });
+  return {
+    ws_ticket: ticket,
+    issued_at: new Date(issuedAtMs).toISOString(),
+    expires_at: new Date(expiresAtMs).toISOString(),
+    expires_in_ms: HUB_COLLAB_TICKET_TTL_MS,
+  };
+};
+
+const consumeCollabTicket = ({ wsTicket, docId }) => {
+  cleanupExpiredCollabTickets();
+  const entry = collabTicketStore.get(wsTicket);
+  if (!entry) {
+    return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired collaboration ticket.' } };
+  }
+
+  collabTicketStore.delete(wsTicket);
+  if (entry.expires_at_ms <= Date.now()) {
+    return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired collaboration ticket.' } };
+  }
+  if (entry.doc_id !== docId) {
+    return { error: { status: 403, code: 'forbidden', message: 'Collaboration ticket does not match requested doc.' } };
+  }
+
+  return {
+    ticket: {
+      doc_id: entry.doc_id,
+      pane_id: entry.pane_id,
+      project_id: entry.project_id,
+      user_id: entry.user_id,
+      display_name: entry.display_name,
+      access_token: entry.access_token,
+      issued_at: new Date(entry.issued_at_ms).toISOString(),
+      expires_at: new Date(entry.expires_at_ms).toISOString(),
+    },
+  };
 };
 
 const ensureUserFromRequest = async (request) => {
@@ -4621,19 +4689,58 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const ticket = issueCollabTicket({
+        docId,
+        paneId: docGate.pane_id,
+        projectId: docGate.project_id,
+        userId: auth.user.user_id,
+        displayName: auth.user.display_name,
+        accessToken: auth.token,
+      });
+
       send(
         response,
         jsonResponse(
           200,
           okEnvelope({
-            doc_id: docId,
-            pane_id: docGate.pane_id,
-            project_id: docGate.project_id,
-            user_id: auth.user.user_id,
-            display_name: auth.user.display_name,
+            authorization: {
+              doc_id: docId,
+              pane_id: docGate.pane_id,
+              project_id: docGate.project_id,
+              user_id: auth.user.user_id,
+              display_name: auth.user.display_name,
+              ws_ticket: ticket.ws_ticket,
+              ticket_issued_at: ticket.issued_at,
+              ticket_expires_at: ticket.expires_at,
+              ticket_expires_in_ms: ticket.expires_in_ms,
+            },
           }),
         ),
       );
+      return;
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hub/collab/tickets/consume') {
+      const body = await readJsonBody(request);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+        return;
+      }
+
+      const docId = asText(body.doc_id);
+      const wsTicket = asText(body.ws_ticket);
+      if (!docId || !wsTicket) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'doc_id and ws_ticket are required.')));
+        return;
+      }
+
+      const consumed = consumeCollabTicket({ wsTicket, docId });
+      if (consumed.error) {
+        send(response, jsonResponse(consumed.error.status, errorEnvelope(consumed.error.code, consumed.error.message)));
+        return;
+      }
+
+      send(response, jsonResponse(200, okEnvelope({ ticket: consumed.ticket })));
       return;
     }
 

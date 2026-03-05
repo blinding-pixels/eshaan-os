@@ -44,6 +44,18 @@ export interface HubPaneSummary {
   members: Array<{ user_id: string; display_name: string }>;
 }
 
+export interface HubCollabAuthorization {
+  doc_id: string;
+  pane_id: string;
+  project_id: string;
+  user_id: string;
+  display_name: string;
+  ws_ticket: string;
+  ticket_issued_at: string;
+  ticket_expires_at: string;
+  ticket_expires_in_ms: number;
+}
+
 export interface HubCollection {
   collection_id: string;
   project_id: string;
@@ -163,12 +175,16 @@ export const hubRequest = async <T>(
   init?: RequestInit,
 ): Promise<T> => {
   const hasBody = init?.body !== undefined;
+  const headers = new Headers(authHeaders(accessToken, hasBody));
+  if (init?.headers) {
+    const inputHeaders = new Headers(init.headers);
+    inputHeaders.forEach((value, key) => {
+      headers.set(key, value);
+    });
+  }
   const response = await fetch(path, {
     ...init,
-    headers: {
-      ...authHeaders(accessToken, hasBody),
-      ...(init?.headers || {}),
-    },
+    headers,
   });
 
   const envelope = (await response.json().catch(() => null)) as HubEnvelope<T> | null;
@@ -273,6 +289,17 @@ export const createPane = async (
     },
   );
   return data.pane;
+};
+
+export const authorizeCollabDoc = async (accessToken: string, docId: string): Promise<HubCollabAuthorization> => {
+  const data = await hubRequest<{ authorization: HubCollabAuthorization }>(
+    accessToken,
+    `/api/hub/collab/authorize?doc_id=${encodeURIComponent(docId)}`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.authorization;
 };
 
 export const updatePane = async (

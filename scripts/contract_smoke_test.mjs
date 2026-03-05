@@ -85,8 +85,8 @@ const requireErrorEnvelope = (name, response, expectedStatus) => {
   return pass;
 };
 
-const waitForWsDenied = async ({ docId, token }) => {
-  const target = `${collabWsUrl}/?doc_id=${encodeURIComponent(docId)}&access_token=${encodeURIComponent(token)}`;
+const waitForWsDenied = async ({ docId, wsTicket }) => {
+  const target = `${collabWsUrl}/?doc_id=${encodeURIComponent(docId)}&ws_ticket=${encodeURIComponent(wsTicket)}`;
 
   return new Promise((resolve) => {
     let settled = false;
@@ -126,6 +126,13 @@ const waitForWsDenied = async ({ docId, token }) => {
     });
   });
 };
+
+const requestCollabAuthorization = async ({ docId, token }) =>
+  requestJson({
+    method: 'GET',
+    path: `/api/hub/collab/authorize?doc_id=${encodeURIComponent(docId)}`,
+    token,
+  });
 
 const tamperToken = (token) => {
   const parts = token.split('.');
@@ -247,9 +254,16 @@ const run = async () => {
     failed = true;
   }
 
-  const wsDenied = await waitForWsDenied({ docId: targetPane.doc_id, token: tokenB });
-  recordResult('5. Non-pane-member cannot join collab room', wsDenied, wsDenied ? 'join denied' : 'unexpected room join');
-  if (!wsDenied) {
+  const deniedCollabAuth = await requestCollabAuthorization({ docId: targetPane.doc_id, token: tokenB });
+  const deniedCollabAuthPass = requireErrorEnvelope(
+    '5a. Non-pane-member cannot obtain collab ticket',
+    deniedCollabAuth,
+    403,
+  );
+  const forgedTicket = `wst_forged_${Date.now()}`;
+  const wsDenied = await waitForWsDenied({ docId: targetPane.doc_id, wsTicket: forgedTicket });
+  recordResult('5b. Non-pane-member cannot join collab room', wsDenied, wsDenied ? 'join denied' : 'unexpected room join');
+  if (!deniedCollabAuthPass || !wsDenied) {
     failed = true;
   }
 

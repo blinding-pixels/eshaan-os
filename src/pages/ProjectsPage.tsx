@@ -88,7 +88,11 @@ export const ProjectsPage = () => {
               {creating ? 'Creating...' : 'Create'}
             </button>
           </form>
-          {createError ? <p className="mt-2 text-sm text-danger">{createError}</p> : null}
+          {createError ? (
+            <p className="mt-2 text-sm text-danger" role="alert" aria-live="polite">
+              {createError}
+            </p>
+          ) : null}
         </section>
 
         <section className="rounded-panel border border-subtle bg-elevated p-4">

@@ -10,7 +10,10 @@ interface WorkViewProps {
   onUpdatePane: (paneId: string, payload: { name?: string; pinned?: boolean; sort_order?: number; layout_config?: Record<string, unknown> }) => Promise<void>;
 }
 
-const parseModules = (layoutConfig: Record<string, unknown>): ContractModuleConfig[] => {
+const parseModules = (layoutConfig: Record<string, unknown> | null | undefined): ContractModuleConfig[] => {
+  if (!layoutConfig || typeof layoutConfig !== 'object' || Array.isArray(layoutConfig)) {
+    return [];
+  }
   const raw = Array.isArray(layoutConfig.modules) ? layoutConfig.modules : [];
   const modules: ContractModuleConfig[] = [];
 

@@ -21,6 +21,7 @@ const HUB_COLLAB_REQUIRE_ORIGIN = process.env.HUB_COLLAB_REQUIRE_ORIGIN === 'tru
 const HUB_COLLAB_MAX_CONNECTIONS = Number(process.env.HUB_COLLAB_MAX_CONNECTIONS || '250');
 const HUB_COLLAB_MAX_DOCUMENTS = Number(process.env.HUB_COLLAB_MAX_DOCUMENTS || '500');
 const DOC_SAVE_DEBOUNCE_MS = Number(process.env.HUB_COLLAB_SAVE_DEBOUNCE_MS || '750');
+const HUB_API_FETCH_TIMEOUT_MS = Number(process.env.HUB_API_FETCH_TIMEOUT_MS || '8000');
 
 const wsReadyStateConnecting = WebSocket.CONNECTING;
 const wsReadyStateOpen = WebSocket.OPEN;
@@ -66,6 +67,42 @@ const parseJson = (value, fallback = null) => {
     return JSON.parse(String(value));
   } catch {
     return fallback;
+  }
+};
+
+const parseBearerToken = (headerValue) => {
+  const value = asText(headerValue);
+  if (!value) {
+    return '';
+  }
+  const [scheme, token] = value.split(/\s+/);
+  if (scheme.toLowerCase() !== 'bearer' || !token) {
+    return '';
+  }
+  return token;
+};
+
+const parseTokenFromProtocols = (headerValue) => {
+  const parts = String(headerValue || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length >= 2 && parts[0].toLowerCase() === 'bearer') {
+    return parts[1];
+  }
+  return '';
+};
+
+const fetchWithTimeout = async (url, options = {}, timeoutMs = HUB_API_FETCH_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
   }
 };
 
@@ -152,6 +189,16 @@ const createDocState = (docId) => {
   });
 
   awareness.on('update', ({ added, updated, removed }, origin) => {
+    const connection = state.clients.get(origin);
+    if (connection?.awarenessClientIds) {
+      for (const clientId of added.concat(updated)) {
+        connection.awarenessClientIds.add(clientId);
+      }
+      for (const clientId of removed) {
+        connection.awarenessClientIds.delete(clientId);
+      }
+    }
+
     const changedClients = added.concat(updated, removed);
     if (changedClients.length === 0) {
       return;
@@ -237,7 +284,36 @@ const authorizeConnection = async (token, docId) => {
     project_id: doc.project_id,
     user_id: user.user_id,
     display_name: displayName,
+    access_token: token,
   };
+};
+
+const authorizeWithWsTicket = async (wsTicket, docId) => {
+  let response;
+  try {
+    response = await fetchWithTimeout(`${HUB_API_URL}/api/hub/collab/tickets/consume`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        doc_id: docId,
+        ws_ticket: wsTicket,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new Error('collab_ticket_consume_timeout');
+    }
+    throw error;
+  }
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload?.ok !== true || !payload?.data?.ticket) {
+    throw new Error(payload?.error?.message || 'collab_ticket_invalid');
+  }
+
+  return payload.data.ticket;
 };
 
 const loadDocSnapshot = async (state, token) => {
@@ -248,12 +324,20 @@ const loadDocSnapshot = async (state, token) => {
   if (!state.loadPromise) {
     state.loadPromise = (async () => {
       try {
-        const response = await fetch(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
+        let response;
+        try {
+          response = await fetchWithTimeout(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          });
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            throw new Error('doc_snapshot_load_timeout');
+          }
+          throw error;
+        }
 
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || payload?.ok !== true || !payload?.data?.doc) {
@@ -298,19 +382,27 @@ const persistDocSnapshot = async (state) => {
   const yjsUpdate = Buffer.from(Y.encodeStateAsUpdate(state.ydoc)).toString('base64');
   const nextVersion = state.snapshotVersion + 1;
 
-  const response = await fetch(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${state.lastKnownToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      snapshot_version: nextVersion,
-      snapshot_payload: {
-        yjs_update_base64: yjsUpdate,
+  let response;
+  try {
+    response = await fetchWithTimeout(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${state.lastKnownToken}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  });
+      body: JSON.stringify({
+        snapshot_version: nextVersion,
+        snapshot_payload: {
+          yjs_update_base64: yjsUpdate,
+        },
+      }),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new Error('doc_snapshot_save_timeout');
+    }
+    throw error;
+  }
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || payload?.ok !== true) {
@@ -405,11 +497,11 @@ wss.on('connection', async (ws, request, context) => {
     return;
   }
 
-  state.clients.set(ws, { userId, displayName, connectedAt: nowIso() });
-
-  state.awareness.setLocalStateField('user', {
-    id: userId,
-    name: displayName,
+  state.clients.set(ws, {
+    userId,
+    displayName,
+    connectedAt: nowIso(),
+    awarenessClientIds: new Set(),
   });
 
   sendInitialSync(state, ws);
@@ -438,13 +530,12 @@ wss.on('connection', async (ws, request, context) => {
   });
 
   ws.on('close', () => {
-    const localState = state.awareness.getLocalState();
-    if (localState) {
-      state.awareness.setLocalState(null);
+    const clientMeta = state.clients.get(ws);
+    if (clientMeta?.awarenessClientIds?.size) {
+      awarenessProtocol.removeAwarenessStates(state.awareness, Array.from(clientMeta.awarenessClientIds), ws);
     }
 
     state.clients.delete(ws);
-    awarenessProtocol.removeAwarenessStates(state.awareness, [ws], ws);
 
     maybeCleanupDoc(state).catch(() => {
       // no-op
@@ -469,24 +560,29 @@ server.on('upgrade', async (request, socket, head) => {
     ensureOriginAllowed(origin);
 
     const docId = asText(requestUrl.searchParams.get('doc_id') || requestUrl.searchParams.get('docId'));
-    const token = asText(requestUrl.searchParams.get('access_token') || requestUrl.searchParams.get('accessToken'));
+    const wsTicket = asText(requestUrl.searchParams.get('ws_ticket') || requestUrl.searchParams.get('wsTicket'));
+    const bearerToken = parseBearerToken(request.headers.authorization || '');
+    const protocolToken = parseTokenFromProtocols(request.headers['sec-websocket-protocol'] || '');
+    const token = bearerToken || protocolToken;
 
     if (!docId || !/^doc_[a-z0-9-]+$/i.test(docId)) {
       throw new Error('invalid_doc_id');
     }
 
-    if (!token) {
-      throw new Error('missing_access_token');
+    if (!token && !wsTicket) {
+      throw new Error('missing_auth');
     }
 
-    const authorization = await authorizeConnection(token, docId);
+    const authorization = wsTicket
+      ? await authorizeWithWsTicket(wsTicket, docId)
+      : await authorizeConnection(token, docId);
     const context = {
       docId: authorization.doc_id,
       projectId: authorization.project_id,
       paneId: authorization.pane_id,
       userId: authorization.user_id,
       displayName: authorization.display_name || 'Collaborator',
-      token,
+      token: authorization.access_token || token,
     };
 
     wss.handleUpgrade(request, socket, head, (ws) => {

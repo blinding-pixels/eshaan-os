@@ -4,6 +4,7 @@ import {
   addPaneMember,
   addProjectMember,
   attachFile,
+  authorizeCollabDoc,
   createAssetRoot,
   createAutomationRule,
   createCollection,
@@ -405,6 +406,13 @@ const ProjectSpaceWorkspace = ({
   const [automationRuns, setAutomationRuns] = useState<
     Array<{ automation_run_id: string; automation_rule_id: string; status: string; started_at: string; finished_at: string | null }>
   >([]);
+  const [collabSession, setCollabSession] = useState<{
+    roomId: string;
+    websocketUrl: string;
+    token: string;
+    expiresAt: string;
+  } | null>(null);
+  const [collabSessionError, setCollabSessionError] = useState<string | null>(null);
 
   const activePane = useMemo(
     () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
@@ -430,19 +438,6 @@ const ProjectSpaceWorkspace = ({
   }, [availableMentionTargets, mentionQuery]);
 
   const activePaneDocId = activePane?.doc_id || null;
-
-  const collabSession = useMemo(() => {
-    if (!activePaneDocId) {
-      return null;
-    }
-
-    return {
-      roomId: activePaneDocId,
-      websocketUrl: env.hubCollabWsUrl,
-      token: accessToken,
-      expiresAt: '',
-    };
-  }, [activePaneDocId, accessToken]);
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
@@ -590,11 +585,48 @@ const ProjectSpaceWorkspace = ({
   useEffect(() => {
     lastDocSnapshotHashRef.current = '';
     setSelectedDocNodeKey(null);
+    setCollabSession(null);
+    setCollabSessionError(null);
     if (docSnapshotSaveTimerRef.current !== null) {
       window.clearTimeout(docSnapshotSaveTimerRef.current);
       docSnapshotSaveTimerRef.current = null;
     }
   }, [activePaneDocId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activePaneDocId) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const issueSession = async () => {
+      try {
+        const authorization = await authorizeCollabDoc(accessToken, activePaneDocId);
+        if (cancelled) {
+          return;
+        }
+        setCollabSession({
+          roomId: authorization.doc_id,
+          websocketUrl: env.hubCollabWsUrl,
+          token: authorization.ws_ticket,
+          expiresAt: authorization.ticket_expires_at,
+        });
+      } catch (error) {
+        if (cancelled) {
+          return;
+        }
+        setCollabSession(null);
+        setCollabSessionError(error instanceof Error ? error.message : 'Failed to authorize collaboration.');
+      }
+    };
+
+    void issueSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, activePaneDocId]);
 
   useEffect(() => {
     void refreshViewsAndRecords();
@@ -1567,7 +1599,6 @@ const ProjectSpaceWorkspace = ({
                 {collabSession ? (
                   <>
                     <CollaborativeLexicalEditor
-                      projectId={project.project_id}
                       noteId={collabSession.roomId}
                       initialLexicalState={defaultLexicalState}
                       collaborationSession={collabSession}
@@ -1593,6 +1624,8 @@ const ProjectSpaceWorkspace = ({
                       </button>
                     </form>
                   </>
+                ) : collabSessionError ? (
+                  <p className="mt-2 text-sm text-danger">{collabSessionError}</p>
                 ) : (
                   <p className="mt-2 text-sm text-muted">Pane doc unavailable.</p>
                 )}

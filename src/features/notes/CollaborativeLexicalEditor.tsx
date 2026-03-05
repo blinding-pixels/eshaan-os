@@ -30,7 +30,6 @@ export interface NoteCollaborationSession {
 }
 
 interface CollaborativeLexicalEditorProps {
-  projectId: string;
   noteId: string;
   initialLexicalState: Record<string, unknown>;
   collaborationSession: NoteCollaborationSession | null;
@@ -89,12 +88,14 @@ const AssetEmbedInsertPlugin = ({
   onAssetEmbedApplied?: (embedId: string) => void;
 }) => {
   const [editor] = useLexicalComposerContext();
+  const processedEmbedsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!pendingAssetEmbed) {
+    if (!pendingAssetEmbed || processedEmbedsRef.current.has(pendingAssetEmbed.embed_id)) {
       return;
     }
 
+    processedEmbedsRef.current.add(pendingAssetEmbed.embed_id);
     editor.update(() => {
       const paragraph = $createParagraphNode();
       paragraph.append($createTextNode(`Asset: ${pendingAssetEmbed.label} (${pendingAssetEmbed.reference})`));
@@ -130,7 +131,6 @@ const SelectionTrackingPlugin = ({ onSelectedNodeChange }: { onSelectedNodeChang
 };
 
 export const CollaborativeLexicalEditor = ({
-  projectId,
   noteId,
   initialLexicalState,
   collaborationSession,
@@ -174,17 +174,15 @@ export const CollaborativeLexicalEditor = ({
       const provider = new WebsocketProvider(collaborationSession.websocketUrl, collaborationSession.roomId, doc, {
         connect: true,
         params: {
-          access_token: collaborationSession.token,
-          project_id: projectId,
-          room_id: collaborationSession.roomId,
-          note_id: noteId,
+          ws_ticket: collaborationSession.token,
+          doc_id: collaborationSession.roomId,
         },
       });
 
       providerRef.current = provider;
       return provider as unknown as Provider;
     };
-  }, [collaborationSession, noteId, projectId]);
+  }, [collaborationSession]);
 
   useEffect(() => {
     if (!collaborationSession) {

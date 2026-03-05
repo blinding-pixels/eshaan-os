@@ -287,29 +287,30 @@ Content rules:
 
 Name: Attachment Files Module  
 Where it appears: Work pane modules and inspector attachment sections  
-What problem it solves: Upload, list, and attach files to entities
+What problem it solves: Attach provider-backed assets to entities using reference links while Hub persists only provider metadata (no blob storage in Hub)
 
 Required states:
 - loading
 - empty
 - populated
-- uploading
-- upload success
-- upload failure
+- provider upload in progress
+- provider upload success
+- provider upload failure
 
 Key interactions:
-- Mouse: upload, attach/detach, open file action menu
+- Mouse: initiate provider upload flow, attach/detach asset references, open file action menu
 - Keyboard: select file row, invoke actions, confirm destructive operations
 
 A11y requirements:
 - Upload progress updates in live region
-- Action controls labeled by filename
+- Action controls labeled by provider asset filename
 - Error messages tied to related input controls
 
 Content rules:
 - Filename truncation keeps extension visible
-- File size and type always visible in metadata row
+- File size and type always visible in provider metadata row
 - Empty state explains supported actions
+- Hub surfaces persist only provider asset references and metadata
 
 ## 12) Asset Library UI Wrapper
 
