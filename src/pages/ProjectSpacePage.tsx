@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   addPaneMember,
   addProjectMember,
@@ -115,6 +115,18 @@ const readPlainComment = (bodyJson: Record<string, unknown>): string => {
     return content;
   }
   return JSON.stringify(bodyJson);
+};
+
+const readFocusNodeKeyFromLocationState = (state: unknown): string | null => {
+  if (!state || typeof state !== 'object') {
+    return null;
+  }
+  const focusNodeKey = (state as { focusNodeKey?: unknown }).focusNodeKey;
+  if (typeof focusNodeKey !== 'string') {
+    return null;
+  }
+  const trimmed = focusNodeKey.trim();
+  return trimmed.length > 0 ? trimmed : null;
 };
 
 const collectLexicalNodeKeys = (candidate: unknown, output: Set<string>) => {
@@ -339,6 +351,7 @@ const ProjectSpaceWorkspace = ({
 }) => {
   const { paneId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
 
   const [overviewView, setOverviewView] = useState<OverviewView>(() => {
@@ -649,6 +662,18 @@ const ProjectSpaceWorkspace = ({
   }, [activePaneDocId]);
 
   useEffect(() => {
+    if (!activePaneDocId) {
+      return;
+    }
+    const focusNodeKey = readFocusNodeKeyFromLocationState(location.state);
+    if (!focusNodeKey) {
+      return;
+    }
+    setPendingDocFocusNodeKey(focusNodeKey);
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [activePaneDocId, location.pathname, location.search, location.state, navigate]);
+
+  useEffect(() => {
     let cancelled = false;
     if (!activePaneDocId) {
       return () => {
@@ -877,12 +902,9 @@ const ProjectSpaceWorkspace = ({
     if (!backlink.source.pane_id) {
       return;
     }
-    navigate(`/projects/${project.project_id}/work/${backlink.source.pane_id}`);
-    if (backlink.source.node_key) {
-      window.setTimeout(() => {
-        setPendingDocFocusNodeKey(backlink.source.node_key);
-      }, 80);
-    }
+    navigate(`/projects/${project.project_id}/work/${backlink.source.pane_id}`, {
+      state: backlink.source.node_key ? { focusNodeKey: backlink.source.node_key } : null,
+    });
   };
 
   const updatePaneInState = (nextPane: HubPaneSummary) => {

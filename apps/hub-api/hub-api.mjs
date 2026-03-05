@@ -1777,6 +1777,41 @@ const normalizeMentionRefs = (projectId, mentionRefs) => {
 
 const mentionKey = (row) => `${asText(row.target_entity_type)}:${asText(row.target_entity_id)}`;
 
+const mapMentionRowToBacklink = (row) => {
+  const context = parseJson(row.context, null);
+  const commentAnchor = parseJson(row.source_comment_anchor_payload, null);
+  const commentNodeKey = asText(commentAnchor?.nodeKey);
+  const commentDocId = asText(row.source_comment_doc_id);
+  const docSourcePaneId = asText(row.source_doc_pane_id);
+  const docSourcePaneName = asText(row.source_doc_pane_name);
+  const commentSourcePaneId = asText(row.source_comment_pane_id);
+  const commentSourcePaneName = asText(row.source_comment_pane_name);
+  const sourcePaneId = row.source_entity_type === 'doc' ? docSourcePaneId : commentSourcePaneId;
+  const sourcePaneName = row.source_entity_type === 'doc' ? docSourcePaneName : commentSourcePaneName;
+  const sourceDocId = row.source_entity_type === 'doc' ? asText(row.source_entity_id) : commentDocId;
+  const nodeKeyFromContext = asText(context?.nodeKey);
+  const sourceNodeKey = nodeKeyFromContext || commentNodeKey || null;
+
+  return {
+    mention_id: row.mention_id,
+    created_at: row.created_at,
+    source_entity_type: row.source_entity_type,
+    source_entity_id: row.source_entity_id,
+    target_entity_type: row.target_entity_type,
+    target_entity_id: row.target_entity_id,
+    context,
+    source: {
+      doc_id: sourceDocId || null,
+      pane_id: sourcePaneId || null,
+      pane_name: sourcePaneName || null,
+      node_key: sourceNodeKey,
+      comment_target_entity_type: asText(row.source_comment_target_entity_type) || null,
+      comment_target_entity_id: asText(row.source_comment_target_entity_id) || null,
+      comment_author_user_id: asText(row.source_comment_author_user_id) || null,
+    },
+  };
+};
+
 const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, mentions, actorUserId, replaceSource = false }) => {
   const created = [];
   const mentionList = normalizeMentionRefs(projectId, mentions);
@@ -3330,40 +3365,7 @@ const server = createServer(async (request, response) => {
 
       const backlinks = mentionsByTargetStmt
         .all(auth.user.user_id, auth.user.user_id, projectId, targetEntityType, targetEntityId)
-        .map((row) => {
-        const context = parseJson(row.context, null);
-        const commentAnchor = parseJson(row.source_comment_anchor_payload, null);
-        const commentNodeKey = asText(commentAnchor?.nodeKey);
-        const commentDocId = asText(row.source_comment_doc_id);
-        const docSourcePaneId = asText(row.source_doc_pane_id);
-        const docSourcePaneName = asText(row.source_doc_pane_name);
-        const commentSourcePaneId = asText(row.source_comment_pane_id);
-        const commentSourcePaneName = asText(row.source_comment_pane_name);
-        const sourcePaneId = row.source_entity_type === 'doc' ? docSourcePaneId : commentSourcePaneId;
-        const sourcePaneName = row.source_entity_type === 'doc' ? docSourcePaneName : commentSourcePaneName;
-        const sourceDocId = row.source_entity_type === 'doc' ? asText(row.source_entity_id) : commentDocId;
-        const nodeKeyFromContext = asText(context?.nodeKey);
-        const sourceNodeKey = nodeKeyFromContext || commentNodeKey || null;
-
-        return {
-          mention_id: row.mention_id,
-          created_at: row.created_at,
-          source_entity_type: row.source_entity_type,
-          source_entity_id: row.source_entity_id,
-          target_entity_type: row.target_entity_type,
-          target_entity_id: row.target_entity_id,
-          context,
-          source: {
-            doc_id: sourceDocId || null,
-            pane_id: sourcePaneId || null,
-            pane_name: sourcePaneName || null,
-            node_key: sourceNodeKey,
-            comment_target_entity_type: asText(row.source_comment_target_entity_type) || null,
-            comment_target_entity_id: asText(row.source_comment_target_entity_id) || null,
-            comment_author_user_id: asText(row.source_comment_author_user_id) || null,
-          },
-        };
-        });
+        .map(mapMentionRowToBacklink);
 
       send(response, jsonResponse(200, okEnvelope({ backlinks })));
       return;

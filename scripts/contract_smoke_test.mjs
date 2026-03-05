@@ -85,6 +85,17 @@ const requireErrorEnvelope = (name, response, expectedStatus) => {
   return pass;
 };
 
+const isSuccessEnvelope = (response, expectedStatus = 200) => {
+  const expected = Array.isArray(expectedStatus) ? expectedStatus : [expectedStatus];
+  return Boolean(
+    expected.includes(response.status)
+      && response.payload
+      && response.payload.ok === true
+      && response.payload.error === null
+      && response.payload.data !== null,
+  );
+};
+
 const waitForWsDenied = async ({ docId, wsTicket }) => {
   const target = `${collabWsUrl}/?doc_id=${encodeURIComponent(docId)}&ws_ticket=${encodeURIComponent(wsTicket)}`;
 
@@ -612,25 +623,32 @@ const run = async () => {
   }
 
   let mentionNotificationFound = false;
+  let latestNotificationListB;
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const notificationListB = await requestJson({
+    latestNotificationListB = await requestJson({
       method: 'GET',
       path: '/api/hub/notifications?unread=1',
       token: tokenB,
     });
-    const notificationDataB = requireSuccess('11b. List notifications for mentioned user', notificationListB, 200);
-    mentionNotificationFound = Boolean(
-      notificationDataB?.notifications?.some(
-        (notification) =>
-          notification.reason === 'mention'
-          && notification.entity_type === 'comment'
-          && notification.entity_id === createdMentionComment.comment_id,
-      ),
-    );
+    if (isSuccessEnvelope(latestNotificationListB, 200)) {
+      mentionNotificationFound = Boolean(
+        latestNotificationListB.payload.data.notifications?.some(
+          (notification) =>
+            notification.reason === 'mention'
+            && notification.entity_type === 'comment'
+            && notification.entity_id === createdMentionComment.comment_id,
+        ),
+      );
+    }
     if (mentionNotificationFound) {
       break;
     }
     await sleep(250);
+  }
+  const notificationDataB = requireSuccess('11b. List notifications for mentioned user', latestNotificationListB, 200);
+  if (!notificationDataB) {
+    failed = true;
+    return;
   }
   recordResult('11c. Mentioned user receives mention notification', mentionNotificationFound, `comment_id=${createdMentionComment.comment_id}`);
   if (!mentionNotificationFound) {
@@ -700,25 +718,32 @@ const run = async () => {
   }
 
   let recordDocBacklinkFound = false;
+  let latestBacklinksResponse;
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const backlinksResponse = await requestJson({
+    latestBacklinksResponse = await requestJson({
       method: 'GET',
       path: `/api/hub/projects/${encodeURIComponent(projectId)}/backlinks?target_entity_type=record&target_entity_id=${encodeURIComponent(recordId)}`,
       token: tokenA,
     });
-    const backlinksData = requireSuccess('12c. Query backlinks for mentioned record', backlinksResponse, 200);
-    recordDocBacklinkFound = Boolean(
-      backlinksData?.backlinks?.some(
-        (entry) =>
-          entry.source_entity_type === 'doc'
-          && entry.source_entity_id === docId
-          && entry.source?.node_key === docMentionNode,
-      ),
-    );
+    if (isSuccessEnvelope(latestBacklinksResponse, 200)) {
+      recordDocBacklinkFound = Boolean(
+        latestBacklinksResponse.payload.data.backlinks?.some(
+          (entry) =>
+            entry.source_entity_type === 'doc'
+            && entry.source_entity_id === docId
+            && entry.source?.node_key === docMentionNode,
+        ),
+      );
+    }
     if (recordDocBacklinkFound) {
       break;
     }
     await sleep(250);
+  }
+  const backlinksData = requireSuccess('12c. Query backlinks for mentioned record', latestBacklinksResponse, 200);
+  if (!backlinksData) {
+    failed = true;
+    return;
   }
   recordResult('12d. Backlinks include doc mention edge', recordDocBacklinkFound, `record_id=${recordId}`);
   if (!recordDocBacklinkFound) {
