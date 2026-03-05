@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   flexRender,
   getCoreRowModel,
@@ -62,6 +62,7 @@ const toComparable = (value: unknown, type: string): number | string => {
 export const TableModuleSkin = ({ schema, records, loading, onOpenRecord }: TableModuleSkinProps) => {
   const [sorting, setSorting] = useState<SortingState>([]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   const rows = useMemo<TableRowData[]>(
     () =>
@@ -138,6 +139,19 @@ export const TableModuleSkin = ({ schema, records, loading, onOpenRecord }: Tabl
     return fieldColumns ? `minmax(16rem, 1.5fr) ${fieldColumns}` : 'minmax(16rem, 1fr)';
   }, [schema?.fields]);
 
+  const focusRowByIndex = useCallback(
+    (index: number) => {
+      if (index < 0 || index >= modelRows.length) {
+        return;
+      }
+      virtualizer.scrollToIndex(index, { align: 'auto' });
+      window.requestAnimationFrame(() => {
+        rowRefs.current[index]?.focus();
+      });
+    },
+    [modelRows.length, virtualizer],
+  );
+
   if (loading) {
     return <ModuleLoadingState label="Loading table records" rows={6} />;
   }
@@ -198,18 +212,48 @@ export const TableModuleSkin = ({ schema, records, loading, onOpenRecord }: Tabl
         ))}
       </div>
 
-      <div ref={scrollRef} role="grid" aria-rowcount={modelRows.length} className="relative max-h-[26rem] overflow-auto">
+      <div
+        ref={scrollRef}
+        role="grid"
+        aria-rowcount={modelRows.length}
+        aria-colcount={(schema?.fields.length ?? 0) + 1}
+        className="relative max-h-[26rem] overflow-auto"
+      >
         <div style={{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }}>
           {virtualizer.getVirtualItems().map((item) => {
             const row = modelRows[item.index];
             return (
               <div
                 key={row.id}
+                ref={(node) => {
+                  rowRefs.current[item.index] = node;
+                }}
                 role="row"
                 aria-rowindex={item.index + 1}
                 tabIndex={0}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    focusRowByIndex(item.index + 1);
+                    return;
+                  }
+                  if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    focusRowByIndex(item.index - 1);
+                    return;
+                  }
+                  if (event.key === 'Home') {
+                    event.preventDefault();
+                    focusRowByIndex(0);
+                    return;
+                  }
+                  if (event.key === 'End') {
+                    event.preventDefault();
+                    focusRowByIndex(modelRows.length - 1);
+                    return;
+                  }
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
                     onOpenRecord(row.original.recordId);
                   }
                 }}

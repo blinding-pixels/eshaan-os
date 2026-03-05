@@ -107,41 +107,57 @@ const SortableCard = ({
   return (
     <div
       ref={setNodeRef}
+      role="listitem"
+      aria-label={`Card ${record.title}`}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
         opacity: isDragging ? 0.65 : 1,
       }}
     >
-      <button
-        type="button"
-        className="w-full rounded-control border border-border-muted bg-surface-elevated p-3 text-left transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none"
-        onClick={() => onOpenRecord(record.record_id)}
-        aria-label={`Open record: ${record.title}`}
-        {...(canMove ? attributes : {})}
-        {...(canMove ? listeners : {})}
-      >
-        <span className="line-clamp-2 block text-sm font-bold text-text">{record.title}</span>
-        <span className="mt-2 flex items-center gap-2">
-          {priority ? (
-            <span
-              className="inline-block h-2 w-2 rounded-full"
-              style={{ backgroundColor: PRIORITY_COLORS[priority] }}
-              aria-label={`Priority: ${priority}`}
-            />
-          ) : null}
-          {assignee ? (
-            <span
-              className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-border-muted bg-surface text-[10px] font-medium text-text-secondary"
-              aria-label={assignee}
-              title={assignee}
-            >
-              {assignee.slice(0, 1).toUpperCase()}
+      <div className="rounded-control border border-border-muted bg-surface-elevated p-3 transition-colors hover:border-primary/50 motion-reduce:transition-none">
+        <div className="flex items-start gap-2">
+          <button
+            type="button"
+            className="flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            onClick={() => onOpenRecord(record.record_id)}
+            aria-label={`Open record: ${record.title}`}
+          >
+            <span className="line-clamp-2 block text-sm font-bold text-text">{record.title}</span>
+            <span className="mt-2 flex items-center gap-2">
+              {priority ? (
+                <span
+                  className="inline-block h-2 w-2 rounded-full"
+                  style={{ backgroundColor: PRIORITY_COLORS[priority] }}
+                  aria-label={`Priority: ${priority}`}
+                />
+              ) : null}
+              {assignee ? (
+                <span
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-border-muted bg-surface text-[10px] font-medium text-text-secondary"
+                  aria-label={assignee}
+                  title={assignee}
+                >
+                  {assignee.slice(0, 1).toUpperCase()}
+                </span>
+              ) : null}
+              {dueDate ? <span className="truncate text-[11px] text-text-secondary">{dueDate}</span> : null}
             </span>
+          </button>
+
+          {canMove ? (
+            <button
+              type="button"
+              className="mt-0.5 shrink-0 rounded-control border border-border-muted bg-surface px-1.5 py-1 text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              aria-label={`Drag ${record.title}`}
+              {...attributes}
+              {...listeners}
+            >
+              <span aria-hidden="true">::</span>
+            </button>
           ) : null}
-          {dueDate ? <span className="truncate text-[11px] text-text-secondary">{dueDate}</span> : null}
-        </span>
-      </button>
+        </div>
+      </div>
       {canMove ? (
         <label className="mt-2 block text-[11px] text-muted">
           Move
@@ -195,6 +211,7 @@ const KanbanColumn = ({
 
       <div
         ref={setNodeRef}
+        role="list"
         className="min-h-16 space-y-2 rounded-panel border border-dashed p-2 transition-colors motion-reduce:transition-none"
         style={{
           borderColor: isOver ? 'var(--color-primary)' : 'var(--color-border-muted)',

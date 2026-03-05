@@ -269,3 +269,52 @@ This report documents the UI implementation for the contract-critical features:
   - deferred because warning is already resolved and this can affect cache behavior and chunk request patterns.
 - Further `ProjectSpacePage` decomposition by feature module:
   - deferred because it is a broader structural refactor with higher regression risk than this pass.
+
+## Accessibility Audit Pass (2026-03-05)
+
+### Audit method
+- Ran `npm run lint` (existing lint rules).
+- Performed manual keyboard + screen-reader semantics pass on:
+  - Project Space tab chrome and pane switcher.
+  - Record Inspector + relation picker.
+  - Table and kanban module skins.
+  - Inline notices, toasts, and empty states.
+  - Motion-reduction behavior on bespoke controls.
+
+### Manual keyboard checklist
+- [x] Tab to Overview/Work/Tools and pinned-pane tabs; verify arrow/Home/End tab navigation and visible focus.
+- [x] Open Work pane switcher from pinned context; verify reveal toggle exposes controlled region and pane controls are keyboard-operable.
+- [x] Open Record Inspector from multiple launch points; close with Escape/close button and verify focus returns to invoker.
+- [x] In RelationPicker, verify combobox announces expanded state, ArrowUp/ArrowDown option movement, Enter selection, and Escape close.
+- [x] In Table module, verify rows/actions are focusable, ArrowUp/ArrowDown/Home/End row movement works, and Enter/Space opens record.
+- [x] In Kanban module, verify non-DnD move control is keyboard accessible and drag handle has explicit label.
+- [x] Trigger InlineNotice/Toast/empty states and verify announcement roles and labeled dismiss controls.
+- [x] With `prefers-reduced-motion`, verify pane-switcher reveal transitions do not rely on motion.
+
+### Issues found and fixes applied
+- Top Project Space tabs and Overview sub-tabs lacked complete roving-tab keyboard behavior and tabpanel wiring.
+  - Added roving arrow/Home/End navigation with focus movement.
+  - Added `id`/`aria-controls`/`aria-labelledby` wiring and `tabIndex` management for tab semantics.
+- Pane switcher needed stronger keyboard discoverability and reduced-motion compliance in reveal behavior.
+  - Added shortcut guidance text, Home/End key support, and `motion-reduce` delay fallback.
+  - Added `aria-expanded`/`aria-controls` reveal-state wiring from the hide/show affordance.
+- Record Inspector open/close did not consistently restore focus to the invoking control.
+  - Added explicit invoker capture on open and focus restoration on close.
+- `RelationPicker` search input was not exposed as a combobox with active option semantics.
+  - Added combobox/listbox linkage (`role="combobox"`, `aria-expanded`, `aria-controls`, `aria-activedescendant`).
+  - Added keyboard option navigation (ArrowUp/ArrowDown), Enter selection, and Escape close.
+- Table virtualized rows lacked explicit keyboard row traversal shortcuts.
+  - Added row keyboard navigation (ArrowUp/ArrowDown/Home/End) with virtualized scroll-to-row focus.
+  - Preserved visible focus states and row/action keyboard open behavior.
+- Kanban card drag interactions were bound to the card button and lacked an explicit drag handle label.
+  - Split card open action from drag action by adding a dedicated, labeled drag handle.
+  - Kept keyboard-accessible non-DnD fallback via existing “Move” select control.
+  - Added list/listitem semantics to columns/cards.
+- Feedback semantics were inconsistent for assistive announcements.
+  - `InlineNotice` now uses `role="alert"` for warning/danger and `role="status"` for info/success with live-region attributes.
+  - Toaster now enables close buttons, limits concurrent toasts (`visibleToasts=3`), and keeps focus-visible close control styling.
+  - Empty states now render semantic headings in `ModuleEmptyState`.
+
+### Remaining known gaps
+- No automated `axe` integration was added in this pass; validation remains lint + manual keyboard/semantic checks.
+- Global chunk-size warning during build remains unchanged from prior state and is unrelated to accessibility scope.
