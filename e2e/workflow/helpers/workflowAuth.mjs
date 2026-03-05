@@ -1,0 +1,160 @@
+
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, request } from '@playwright/test';
+import { requireWorkflowAccounts, workflowConfig } from './workflowEnv.mjs';
+
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+let mintedTokens = null;
+
+const parseEnvLine = (line) => {
+  const trimmed = String(line || '').trim();
+  if (!trimmed || trimmed.startsWith('#')) {
+    return null;
+  }
+
+  const separator = trimmed.indexOf('=');
+  if (separator <= 0) {
+    return null;
+  }
+
+  const key = trimmed.slice(0, separator).trim();
+  const value = trimmed.slice(separator + 1).trim();
+  return { key, value };
+};
+
+const mintWorkflowTokens = () => {
+  if (mintedTokens) {
+    return mintedTokens;
+  }
+
+  requireWorkflowAccounts();
+
+  const tempDirectory = mkdtempSync(join(tmpdir(), 'workflow-e2e-tokens-'));
+  const outputFile = join(tempDirectory, '.env.workflow.tokens.local');
+
+  const environment = {
+    ...process.env,
+    HUB_SMOKE_USER_A_USERNAME: workflowConfig.accountA.email,
+    HUB_SMOKE_USER_A_PASSWORD: workflowConfig.accountA.password,
+    HUB_SMOKE_USER_B_USERNAME: workflowConfig.accountB.email,
+    HUB_SMOKE_USER_B_PASSWORD: workflowConfig.accountB.password,
+    HUB_SMOKE_TOKENS_FILE: outputFile,
+  };
+
+  execFileSync('node', ['scripts/mint-contract-smoke-tokens.mjs'], {
+    cwd: repoRoot,
+    env: environment,
+    stdio: 'pipe',
+    encoding: 'utf8',
+  });
+
+  const raw = readFileSync(outputFile, 'utf8');
+  const entries = new Map();
+
+  for (const line of raw.split(/\r?\n/)) {
+    const parsed = parseEnvLine(line);
+    if (parsed) {
+      entries.set(parsed.key, parsed.value);
+    }
+  }
+
+  const tokenA = String(entries.get('TOKEN_A') || '').trim();
+  const tokenB = String(entries.get('TOKEN_B') || '').trim();
+
+  rmSync(tempDirectory, { recursive: true, force: true });
+
+  if (!tokenA || !tokenB) {
+    throw new Error('Token mint script did not output TOKEN_A/TOKEN_B as expected.');
+  }
+
+  mintedTokens = {
+    a: {
+      email: workflowConfig.accountA.email,
+      password: workflowConfig.accountA.password,
+      token: tokenA,
+    },
+    b: {
+      email: workflowConfig.accountB.email,
+      password: workflowConfig.accountB.password,
+      token: tokenB,
+    },
+  };
+
+  return mintedTokens;
+};
+
+export const mintToken = (email, password) => {
+  const tokens = mintWorkflowTokens();
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+
+  if (normalizedEmail === tokens.a.email.toLowerCase() && password === tokens.a.password) {
+    return tokens.a.token;
+  }
+
+  if (normalizedEmail === tokens.b.email.toLowerCase() && password === tokens.b.password) {
+    return tokens.b.token;
+  }
+
+  throw new Error('mintToken requested unsupported credentials. Use TEST_EMAIL_A/TEST_EMAIL_B credentials.');
+};
+
+export const bootstrapAuth = async (page, token) => {
+  const apiContext = await request.newContext({
+    baseURL: workflowConfig.baseUrl,
+    extraHTTPHeaders: {
+      Authorization: `Bearer ${String(token || '')}`,
+    },
+  });
+  try {
+    const response = await apiContext.get('/api/hub/me');
+    expect(response.status(), 'Minted bearer token failed /api/hub/me preflight.').toBe(200);
+  } finally {
+    await apiContext.dispose();
+  }
+};
+
+const completeKeycloakLogin = async (page, account) => {
+  const usernameInput = page.locator('input[name="username"], input#username').first();
+  await expect(usernameInput).toBeVisible({ timeout: 30_000 });
+  await usernameInput.fill(account.email);
+
+  const passwordInput = page.locator('input[name="password"], input#password').first();
+  await expect(passwordInput).toBeVisible({ timeout: 10_000 });
+  await passwordInput.fill(account.password);
+
+  const submitButton = page.locator('input#kc-login, button#kc-login, button[type="submit"], input[type="submit"]').first();
+  await expect(submitButton).toBeVisible({ timeout: 10_000 });
+
+  await Promise.all([
+    page.waitForURL((url) => !/auth\.eshaansood\.org$/i.test(url.hostname), { timeout: 60_000 }),
+    submitButton.click(),
+  ]);
+};
+
+export const loginWithMintedToken = async (page, account) => {
+  const token = mintToken(account.email, account.password);
+  await bootstrapAuth(page, token);
+
+  await page.goto('/projects', { waitUntil: 'domcontentloaded' });
+  const projectsHeading = page.getByRole('heading', { name: 'Projects' }).first();
+  if (await projectsHeading.isVisible().catch(() => false)) {
+    return;
+  }
+
+  const loginButton = page.getByRole('button', { name: /continue with keycloak|sign in with keycloak/i });
+  await expect(loginButton).toBeVisible({ timeout: 20_000 });
+
+  await loginButton.click();
+
+  if (await projectsHeading.isVisible({ timeout: 10_000 }).catch(() => false)) {
+    return;
+  }
+
+  await completeKeycloakLogin(page, account);
+  await expect(projectsHeading).toBeVisible({ timeout: 30_000 });
+};

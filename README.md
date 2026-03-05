@@ -128,6 +128,57 @@ Access is invite-only at the hub policy layer.
   - terminal A: `npm run dev`
   - terminal B: `BASE_URL=http://localhost:5173 npm run test:e2e`
 
+## Workflow E2E Suite (Playwright)
+
+- Dedicated workflow suite location: `e2e/workflow/`
+- Run command: `npm run test:e2e:workflow`
+- This suite is separate from regression checks and focuses on end-to-end workflow reality checks:
+  - project calendar event creation + cross-user visibility
+  - module creation/persistence + cross-user visibility or permission boundary handling
+  - optional invite flow validation
+
+### How to run
+
+1. Start the app in one terminal:
+   - `npm run dev -- --host 127.0.0.1 --port 5173`
+2. In another terminal, run:
+   - `BASE_URL=http://127.0.0.1:5173 npm run test:e2e:workflow`
+
+### Required env vars
+
+- `TEST_EMAIL_A`
+- `TEST_PASSWORD_A`
+- `TEST_EMAIL_B`
+- `TEST_PASSWORD_B`
+
+The suite mints JWTs by invoking the existing script `scripts/mint-contract-smoke-tokens.mjs` under the hood.
+
+### Optional env vars
+
+- `BASE_URL` (default: `http://127.0.0.1:5173`)
+- `PROJECT_ID` (preferred for deterministic targeting)
+- `PANE_ID` (preferred for deterministic pane targeting)
+- `PRIVATE_PANE_ID` (optional; used for permission-boundary path in collaboration test)
+
+### Feature gates
+
+- `WORKFLOW_CALENDAR_MODE=project|hub|both` (default: `project`)
+- `WORKFLOW_MODULES=true|false` (default: `true`)
+- `WORKFLOW_INVITES=true|false` (default: `false`)
+
+### Skip behavior
+
+- Test 1 skips with:
+  - `Project calendar creation UI not implemented in this build`
+  when create-event controls are unavailable.
+- Test 2 skips automatically when Test 1 is skipped.
+- Module tests skip only when:
+  - `WORKFLOW_MODULES=false`
+  and otherwise assert real pane/module affordances (`New pane name`/`Create pane` and ModuleGrid `Add module` controls).
+- Invite test skips with:
+  - `Invite UI not present/stable; enable WORKFLOW_INVITES only when implemented`
+  when invite controls are absent or unstable.
+
 ## Change Log Policy
 
 - For any task that touches more than one file, add a short summary entry to `working files/change-log.md`.

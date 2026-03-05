@@ -42,6 +42,7 @@
     "check:collab-preflight": "node scripts/check-collab-preflight.mjs",
     "check:collab-live": "node scripts/check-collab-ws-live.mjs",
     "check:cleanup-live": "node scripts/cleanup-live-test-entities.mjs",
+    "test:e2e:workflow": "playwright test -c e2e/workflow/playwright.workflow.config.mjs",
     "deploy": "npm run deploy:root && npm run deploy:hub-api && npm run deploy:collab"
   },
   "engines": {
