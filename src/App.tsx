@@ -1,9 +1,8 @@
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { ProjectRouteGuard } from './components/auth/ProjectRouteGuard';
 import { useAuthz } from './context/AuthzContext';
-import { HubPage } from './pages/HubPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { ProjectSpacePage } from './pages/ProjectSpacePage';
 import { LoginPage } from './pages/LoginPage';
@@ -32,14 +31,7 @@ const App = () => {
   return (
     <AppShell>
       <Routes>
-        <Route
-          path="/"
-          element={
-            <ProtectedRoute capability="hub.view">
-              <HubPage />
-            </ProtectedRoute>
-          }
-        />
+        <Route path="/" element={<Navigate to="/projects" replace />} />
         <Route
           path="/projects"
           element={

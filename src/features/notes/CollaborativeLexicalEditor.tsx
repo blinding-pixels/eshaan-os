@@ -14,6 +14,7 @@ import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { HeadingNode, QuoteNode } from '@lexical/rich-text';
 import type { Provider } from '@lexical/yjs';
+import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection } from 'lexical';
 import { Doc } from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { editorStateToLexicalSnapshot, normalizeLexicalState } from './lexicalState';
@@ -29,13 +30,15 @@ export interface NoteCollaborationSession {
 }
 
 interface CollaborativeLexicalEditorProps {
-  projectId: string;
   noteId: string;
   initialLexicalState: Record<string, unknown>;
   collaborationSession: NoteCollaborationSession | null;
   userName: string;
   editable: boolean;
   onDocumentChange: (payload: { lexicalState: Record<string, unknown>; plainText: string }) => void;
+  pendingAssetEmbed?: { embed_id: string; label: string; reference: string } | null;
+  onAssetEmbedApplied?: (embedId: string) => void;
+  onSelectedNodeChange?: (nodeKey: string | null) => void;
   onConnectionStatusChange?: (status: CollabConnectionStatus) => void;
   onPresenceChange?: (activeEditors: number, names: string[]) => void;
 }
@@ -77,14 +80,66 @@ const noteAwareNames = (provider: WebsocketProvider): string[] => {
   return [...new Set(names)];
 };
 
+const AssetEmbedInsertPlugin = ({
+  pendingAssetEmbed,
+  onAssetEmbedApplied,
+}: {
+  pendingAssetEmbed?: { embed_id: string; label: string; reference: string } | null;
+  onAssetEmbedApplied?: (embedId: string) => void;
+}) => {
+  const [editor] = useLexicalComposerContext();
+  const processedEmbedsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!editor.isEditable() || !pendingAssetEmbed || processedEmbedsRef.current.has(pendingAssetEmbed.embed_id)) {
+      return;
+    }
+
+    processedEmbedsRef.current.add(pendingAssetEmbed.embed_id);
+    editor.update(() => {
+      const paragraph = $createParagraphNode();
+      paragraph.append($createTextNode(`Asset: ${pendingAssetEmbed.label} (${pendingAssetEmbed.reference})`));
+      $getRoot().append(paragraph);
+    });
+    onAssetEmbedApplied?.(pendingAssetEmbed.embed_id);
+  }, [editor, onAssetEmbedApplied, pendingAssetEmbed]);
+
+  return null;
+};
+
+const SelectionTrackingPlugin = ({ onSelectedNodeChange }: { onSelectedNodeChange?: (nodeKey: string | null) => void }) => {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    if (!onSelectedNodeChange) {
+      return undefined;
+    }
+
+    return editor.registerUpdateListener(({ editorState }) => {
+      editorState.read(() => {
+        const selection = $getSelection();
+        if ($isRangeSelection(selection)) {
+          onSelectedNodeChange(selection.anchor.getNode().getKey() || null);
+          return;
+        }
+        onSelectedNodeChange(null);
+      });
+    });
+  }, [editor, onSelectedNodeChange]);
+
+  return null;
+};
+
 export const CollaborativeLexicalEditor = ({
-  projectId,
   noteId,
   initialLexicalState,
   collaborationSession,
   userName,
   editable,
   onDocumentChange,
+  pendingAssetEmbed,
+  onAssetEmbedApplied,
+  onSelectedNodeChange,
   onConnectionStatusChange,
   onPresenceChange,
 }: CollaborativeLexicalEditorProps) => {
@@ -119,17 +174,15 @@ export const CollaborativeLexicalEditor = ({
       const provider = new WebsocketProvider(collaborationSession.websocketUrl, collaborationSession.roomId, doc, {
         connect: true,
         params: {
-          access_token: collaborationSession.token,
-          project_id: projectId,
-          room_id: collaborationSession.roomId,
-          note_id: noteId,
+          ws_ticket: collaborationSession.token,
+          doc_id: collaborationSession.roomId,
         },
       });
 
       providerRef.current = provider;
       return provider as unknown as Provider;
     };
-  }, [collaborationSession, noteId, projectId]);
+  }, [collaborationSession]);
 
   useEffect(() => {
     if (!collaborationSession) {
@@ -203,6 +256,8 @@ export const CollaborativeLexicalEditor = ({
           onDocumentChange(editorStateToLexicalSnapshot(editorState));
         }}
       />
+      <SelectionTrackingPlugin onSelectedNodeChange={onSelectedNodeChange} />
+      <AssetEmbedInsertPlugin pendingAssetEmbed={pendingAssetEmbed} onAssetEmbedApplied={onAssetEmbedApplied} />
       <ListPlugin />
       <LinkPlugin />
       <MarkdownShortcutPlugin transformers={TRANSFORMERS} />

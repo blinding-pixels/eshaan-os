@@ -1,8 +1,8 @@
 import type { SessionSummary } from '../types/domain';
+import { readEnvelope } from './hubContractApi';
 
-interface SessionSummaryResponse {
-  sessionSummary?: SessionSummary;
-  error?: string;
+interface MeResponse {
+  sessionSummary: SessionSummary;
 }
 
 export const fetchSessionSummary = async (accessToken: string): Promise<SessionSummary> => {
@@ -13,11 +13,6 @@ export const fetchSessionSummary = async (accessToken: string): Promise<SessionS
     },
   });
 
-  const body = (await response.json().catch(() => ({}))) as SessionSummaryResponse;
-
-  if (!response.ok || !body.sessionSummary) {
-    throw new Error(body.error || `Session API failed (${response.status})`);
-  }
-
-  return body.sessionSummary;
+  const data = await readEnvelope<MeResponse>(response);
+  return data.sessionSummary;
 };
