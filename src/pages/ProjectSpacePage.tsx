@@ -2471,12 +2471,7 @@ const ProjectSpaceWorkspace = ({
                 </div>
               </section>
             </>
-          ) : (
-            <section className="rounded-panel border border-subtle bg-elevated p-4">
-              <h3 className="heading-4 text-primary">No work pane available</h3>
-              <p className="mt-1 text-sm text-muted">Create a pane above to start organizing records and docs.</p>
-            </section>
-          )}
+          ) : null}
         </section>
       ) : null}
 

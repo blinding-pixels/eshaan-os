@@ -167,6 +167,8 @@ export const RelationPicker = ({
                 setSelectedFieldId(event.target.value);
                 setSelectedRecordId(null);
                 setActiveOptionIndex(-1);
+                setResults([]);
+                setError(null);
               }}
               className="w-full rounded-panel border border-border-muted bg-surface px-2 py-1.5 text-sm text-text"
               aria-label="Relation field"
@@ -192,6 +194,8 @@ export const RelationPicker = ({
                 setQuery(event.target.value);
                 setSelectedRecordId(null);
                 setActiveOptionIndex(-1);
+                setResults([]);
+                setError(null);
               }}
               onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
                 if (event.key === 'Escape') {
