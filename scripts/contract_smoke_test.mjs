@@ -117,12 +117,12 @@ const waitForWsDenied = async ({ docId, token }) => {
 
     ws.once('close', () => {
       clearTimeout(timer);
-      finish(true);
+      finish(false);
     });
 
     ws.once('error', () => {
       clearTimeout(timer);
-      finish(true);
+      finish(false);
     });
   });
 };

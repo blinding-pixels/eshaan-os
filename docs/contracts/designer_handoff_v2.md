@@ -338,11 +338,11 @@ Content rules:
 - Show provider source and current root path
 - Deterministic empty-state copy
 
-## 13) Comments UI (Entity + Doc-Range)
+## 13) Comments UI (Entity + Doc Node Anchors)
 
 Name: Comments and Anchors System  
 Where it appears: Record inspector, file detail, workspace doc anchors  
-What problem it solves: Contextual discussion tied to objects or doc ranges
+What problem it solves: Contextual discussion tied to objects or pinned doc nodes (with orphan handling when nodes are deleted)
 
 Required states:
 - loading
@@ -450,4 +450,3 @@ Content rules:
 - Rule names required and unique per project
 - Trigger/action descriptions human-readable (no raw JSON presentation by default)
 - Empty history copy explains expected run behavior
-

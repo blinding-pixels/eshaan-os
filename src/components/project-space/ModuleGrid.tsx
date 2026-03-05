@@ -14,6 +14,8 @@ interface ModuleGridProps {
   onAddModule: (moduleType: string) => void;
   onRemoveModule: (moduleInstanceId: string) => void;
   onSetModuleLens: (moduleInstanceId: string, lens: ContractModuleLens) => void;
+  disableAdd?: boolean;
+  disableMutations?: boolean;
   renderModuleBody?: (module: ContractModuleConfig) => ReactNode;
 }
 
@@ -30,6 +32,8 @@ export const ModuleGrid = ({
   onAddModule,
   onRemoveModule,
   onSetModuleLens,
+  disableAdd = false,
+  disableMutations = false,
   renderModuleBody,
 }: ModuleGridProps) => {
   return (
@@ -46,6 +50,7 @@ export const ModuleGrid = ({
                 <select
                   id={`module-lens-${module.module_instance_id}`}
                   value={module.lens}
+                  disabled={disableMutations}
                   onChange={(event) => {
                     onSetModuleLens(module.module_instance_id, event.target.value as ContractModuleLens);
                   }}
@@ -56,8 +61,9 @@ export const ModuleGrid = ({
                 </select>
                 <button
                   type="button"
+                  disabled={disableMutations}
                   onClick={() => onRemoveModule(module.module_instance_id)}
-                  className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                  className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Remove
                 </button>
@@ -75,8 +81,9 @@ export const ModuleGrid = ({
           <button
             key={moduleType}
             type="button"
+            disabled={disableAdd}
             onClick={() => onAddModule(moduleType)}
-            className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+            className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
             Add {moduleType}
           </button>

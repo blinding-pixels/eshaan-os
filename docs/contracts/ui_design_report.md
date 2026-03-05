@@ -42,10 +42,11 @@ This report reflects implemented UI wiring after contract-first rewrites in:
   - collab room keyed by `doc_id`
   - presence heartbeat posting to docs presence endpoint
 
-### Doc-range Comment Panel
+### Doc Node-Anchored Comment Panel
 - Location: `src/pages/ProjectSpacePage.tsx`
 - Responsibility:
-  - create/list/resolve/reopen comments anchored to doc ranges
+  - create/list/resolve/reopen comments anchored to Lexical node keys
+  - surface orphaned comments when the anchored node no longer exists
 
 ### Table Module Wrapper
 - Location: `src/pages/ProjectSpacePage.tsx`

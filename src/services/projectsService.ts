@@ -100,13 +100,20 @@ export const listHubProjects = async (accessToken: string): Promise<IntegrationO
 
 export const createHubProject = async (
   accessToken: string,
-  payload: { id: string; name: string; summary: string },
+  payload: { id?: string; name: string; summary: string },
 ): Promise<IntegrationOutcome<ProjectRecord>> => {
   try {
+    const requestBody: Record<string, string> = {
+      name: payload.name,
+    };
+    if (payload.id && payload.id.trim()) {
+      requestBody.project_id = payload.id.trim();
+    }
+
     const response = await fetch('/api/hub/projects', {
       method: 'POST',
       headers: authHeaders(accessToken),
-      body: JSON.stringify({ project_id: payload.id, name: payload.name }),
+      body: JSON.stringify(requestBody),
     });
     const result = await parseResponse<HubProject>(response, 'project', 'Project create request failed');
     if (result.error || !result.data) {

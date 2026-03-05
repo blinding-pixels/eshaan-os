@@ -40,7 +40,6 @@ export const ProjectsPage = () => {
     setCreating(true);
     try {
       const created = await createHubProject(accessToken, {
-        id: '',
         name: trimmed,
         summary: '',
       });
@@ -52,6 +51,8 @@ export const ProjectsPage = () => {
 
       setName('');
       await refreshProjects();
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : 'Project creation failed.');
     } finally {
       setCreating(false);
     }

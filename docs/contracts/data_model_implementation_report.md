@@ -5,7 +5,9 @@
 - Schema is contract-first and exclusive (legacy schema removed).
 - Runtime bootstrap behavior:
   - On startup, server checks contract table set + `schema_version=1`.
-  - If missing/incompatible, it drops non-system tables/triggers/views and recreates contract schema v1.
+  - Destructive reset requires explicit opt-in: `HUB_API_ALLOW_SCHEMA_RESET=true`.
+  - If schema is missing/incompatible and reset is not allowed, startup fails fast with an error.
+  - If reset is allowed, it drops non-system tables/triggers/views and recreates contract schema v1.
 
 ## Final Schema (implemented)
 All tables below are implemented in `resetSchemaToContractV1()`.

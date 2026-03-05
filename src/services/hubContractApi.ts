@@ -1033,5 +1033,8 @@ export const readEnvelope = async <T>(response: Response): Promise<T> => {
   if (!envelope || typeof envelope.ok !== 'boolean') {
     throw new Error(`Unexpected API response (${response.status}).`);
   }
+  if (!response.ok) {
+    throw new Error(envelope.error?.message || `Request failed (${response.status}).`);
+  }
   return ensureData(envelope, `Request failed (${response.status}).`);
 };

@@ -43,6 +43,10 @@
 
 ## Data/Endpoint Shape Changes (contract-first)
 
+### Schema safety
+- API startup now requires explicit `HUB_API_ALLOW_SCHEMA_RESET=true` before destructive schema recreation.
+- Without this flag, schema mismatch causes a fast startup failure instead of implicit table drops.
+
 ### Files + attachments
 - `files` table now stores Nextcloud reference metadata (`asset_root_id`, `provider`, `provider_path`, `metadata_json`).
 - `entity_attachments` now stores asset reference fields directly:
@@ -62,7 +66,7 @@ Cryptographic verification is active in API and collab server (JWKS-based):
 - `iss` required and exact-match validated
 - `aud` validated when configured via `KEYCLOAK_AUDIENCE`
 - `sub` required
-- `nbf` validated when present
+- `nbf` is validated when present
 - Any decoded-but-unverified path remains removed.
 
 ## Access Boundary Enforcement Status

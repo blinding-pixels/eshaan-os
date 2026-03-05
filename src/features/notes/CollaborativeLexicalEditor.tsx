@@ -106,6 +106,29 @@ const AssetEmbedInsertPlugin = ({
   return null;
 };
 
+const SelectionTrackingPlugin = ({ onSelectedNodeChange }: { onSelectedNodeChange?: (nodeKey: string | null) => void }) => {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    if (!onSelectedNodeChange) {
+      return undefined;
+    }
+
+    return editor.registerUpdateListener(({ editorState }) => {
+      editorState.read(() => {
+        const selection = $getSelection();
+        if ($isRangeSelection(selection)) {
+          onSelectedNodeChange(selection.anchor.getNode().getKey() || null);
+          return;
+        }
+        onSelectedNodeChange(null);
+      });
+    });
+  }, [editor, onSelectedNodeChange]);
+
+  return null;
+};
+
 export const CollaborativeLexicalEditor = ({
   projectId,
   noteId,
@@ -230,22 +253,12 @@ export const CollaborativeLexicalEditor = ({
       />
       <OnChangePlugin
         ignoreHistoryMergeTagChange
-        ignoreSelectionChange={false}
+        ignoreSelectionChange
         onChange={(editorState) => {
-          if (onSelectedNodeChange) {
-            editorState.read(() => {
-              const selection = $getSelection();
-              if ($isRangeSelection(selection)) {
-                const key = selection.anchor.getNode().getKey();
-                onSelectedNodeChange(key || null);
-                return;
-              }
-              onSelectedNodeChange(null);
-            });
-          }
           onDocumentChange(editorStateToLexicalSnapshot(editorState));
         }}
       />
+      <SelectionTrackingPlugin onSelectedNodeChange={onSelectedNodeChange} />
       <AssetEmbedInsertPlugin pendingAssetEmbed={pendingAssetEmbed} onAssetEmbedApplied={onAssetEmbedApplied} />
       <ListPlugin />
       <LinkPlugin />

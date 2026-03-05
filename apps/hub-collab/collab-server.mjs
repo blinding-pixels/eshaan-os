@@ -167,8 +167,6 @@ const createDocState = (docId) => {
         sendWsMessage(clientWs, message);
       }
     }
-
-    schedulePersist(state);
   });
 
   return state;
@@ -249,28 +247,43 @@ const loadDocSnapshot = async (state, token) => {
 
   if (!state.loadPromise) {
     state.loadPromise = (async () => {
-      const response = await fetch(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      try {
+        const response = await fetch(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
 
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || payload?.ok !== true || !payload?.data?.doc) {
-        throw new Error(payload?.error?.message || 'doc_snapshot_load_failed');
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || payload?.ok !== true || !payload?.data?.doc) {
+          throw new Error(payload?.error?.message || 'doc_snapshot_load_failed');
+        }
+
+        const docSnapshot = payload.data.doc;
+        state.snapshotVersion = Number.isInteger(docSnapshot.snapshot_version) ? docSnapshot.snapshot_version : 0;
+        const snapshotPayload = parseJson(docSnapshot.snapshot_payload, null);
+        if (snapshotPayload?.yjs_update_base64) {
+          const update = Buffer.from(String(snapshotPayload.yjs_update_base64), 'base64');
+          Y.applyUpdate(state.ydoc, new Uint8Array(update), { origin: 'initial-load' });
+        }
+
+        state.loaded = true;
+        state.lastKnownToken = token;
+      } catch (error) {
+        if (state.clients.size === 0 && docs.get(state.docId) === state) {
+          if (state.saveTimer) {
+            clearTimeout(state.saveTimer);
+            state.saveTimer = null;
+          }
+          state.awareness.destroy();
+          state.ydoc.destroy();
+          docs.delete(state.docId);
+        }
+        throw error;
+      } finally {
+        state.loadPromise = null;
       }
-
-      const docSnapshot = payload.data.doc;
-      state.snapshotVersion = Number.isInteger(docSnapshot.snapshot_version) ? docSnapshot.snapshot_version : 0;
-      const snapshotPayload = parseJson(docSnapshot.snapshot_payload, null);
-      if (snapshotPayload?.yjs_update_base64) {
-        const update = Buffer.from(String(snapshotPayload.yjs_update_base64), 'base64');
-        Y.applyUpdate(state.ydoc, new Uint8Array(update), { origin: 'initial-load' });
-      }
-
-      state.loaded = true;
-      state.lastKnownToken = token;
     })();
   }
 
