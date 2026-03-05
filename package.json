@@ -32,6 +32,8 @@
     "keycloak:close-club": "node scripts/keycloak-close-club.mjs",
     "keycloak:verify-closed": "node scripts/keycloak-verify-closed.mjs",
     "clean": "node scripts/clean.mjs",
+    "smoke:ensure-users": "node scripts/ensure-contract-smoke-users.mjs",
+    "smoke:mint-tokens": "node scripts/mint-contract-smoke-tokens.mjs",
     "deploy:root": "bash scripts/deploy-root.sh",
     "deploy:hub-api": "bash scripts/deploy-hub-api.sh",
     "deploy:postmark": "npm run deploy:hub-api",

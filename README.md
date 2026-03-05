@@ -83,6 +83,26 @@ Access is invite-only at the hub policy layer.
 - Collaboration preflight parity checks: `npm run check:collab-preflight`
 - Collaboration WS checks: `npm run check:collab-live`
 
+### Contract smoke token workflow
+
+- Create local-only user credential file (gitignored): `.env.contract-smoke.users.local`
+- Required keys:
+  - `HUB_SMOKE_USER_A_USERNAME`
+  - `HUB_SMOKE_USER_A_PASSWORD`
+  - `HUB_SMOKE_USER_B_USERNAME`
+  - `HUB_SMOKE_USER_B_PASSWORD`
+- Optional Keycloak defaults:
+  - `KEYCLOAK_URL` (default `https://auth.eshaansood.org`)
+  - `KEYCLOAK_REALM` (default `eshaan-os`)
+  - `KEYCLOAK_CLIENT_ID` (default `eshaan-os-hub`)
+  - `KEYCLOAK_REDIRECT_URI` (default `https://eshaansood.org/`)
+- Ensure users exist (one-time/persistent):
+  - Set `KEYCLOAK_ADMIN_USERNAME` + `KEYCLOAK_ADMIN_PASSWORD` (or place in `.env.contract-smoke.admin.local`)
+  - Run: `npm run smoke:ensure-users`
+- Mint fresh tokens before each smoke run:
+  - Run: `npm run smoke:mint-tokens`
+  - This writes `.env.contract-smoke.tokens.local` with `TOKEN_A` and `TOKEN_B`.
+
 ## Change Log Policy
 
 - For any task that touches more than one file, add a short summary entry to `working files/change-log.md`.
