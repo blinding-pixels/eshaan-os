@@ -57,7 +57,6 @@ import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexic
 import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { InlineNotice } from '../components/primitives';
-import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
 import { CalendarModuleSkin } from '../components/project-space/CalendarModuleSkin';
 import { CommentComposer } from '../components/project-space/CommentComposer';
@@ -1537,10 +1536,6 @@ const ProjectSpaceWorkspace = ({
 
       {activeTab === 'work' ? (
         <section className="space-y-4">
-          {paneId && !hasRequestedPane ? (
-            <AccessDeniedView message="Pane membership is required for this workspace." />
-          ) : (
-            <>
           <div className="rounded-panel border border-subtle bg-elevated p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="heading-3 text-primary">Work Panes</h2>
@@ -1865,8 +1860,6 @@ const ProjectSpaceWorkspace = ({
               </p>
             </section>
           )}
-            </>
-          )}
         </section>
       ) : null}
 
@@ -2139,7 +2132,7 @@ const ProjectSpaceWorkspace = ({
 };
 
 export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
-  const { projectId = '', paneId = '' } = useParams();
+  const { projectId = '' } = useParams();
   const { accessToken, sessionSummary } = useAuthz();
   const { refreshProjects } = useProjects();
 
@@ -2164,11 +2157,11 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
       return;
     }
 
-    const [nextProject, nextPanes, nextTimeline, nextMembers] = await Promise.all([
+    const [nextProject, nextPanes, nextMembers, nextTimeline] = await Promise.all([
       getProject(accessToken, projectId),
       listPanes(accessToken, projectId),
+      listProjectMembers(accessToken, projectId),
       listTimeline(accessToken, projectId),
-      listProjectMembers(accessToken, projectId).catch(() => [] as HubProjectMember[]),
     ]);
 
     setProject(nextProject);

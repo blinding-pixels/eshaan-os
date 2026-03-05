@@ -133,9 +133,9 @@ This report documents the UI implementation for the contract-critical features:
   - Top rail tab shell now includes `aria-current="page"` on active items and pinned-pane tabs rendered between Work and Tools with a pin indicator dot.
   - Work-pane switcher now uses `PaneSwitcher` with toolbar semantics, arrow-key focus, Ctrl+Arrow reordering, and explicit reveal affordance when opened from pinned context.
 - Views:
-  - Table view shell migrated to `TableModuleSkin` (`@tanstack/react-table` + `@tanstack/react-virtual`) with tokenized header/row/cell states, keyboard row open, and empty/loading shells.
-  - Kanban view shell migrated to `KanbanModuleSkin` (`@dnd-kit/core` + `@dnd-kit/sortable`) with drag/drop across columns, per-card move control, and tokenized metadata.
-  - Calendar view shell migrated to shared `CalendarModuleSkin` in both Overview and Work surfaces (scope toggle, month/year shells, overflow popover, focus-visible handling, empty/loading states).
+  - Work route now mounts `WorkView` as the canonical workspace shell, with `ModuleGrid` consuming `pane.layout_config.modules` and exposing keyboard-reachable add/remove/lens controls.
+  - Table and Kanban skins remain available as dedicated view shells (`TableModuleSkin`, `KanbanModuleSkin`) for non-Work-route integrations.
+  - Calendar view shell remains `CalendarModuleSkin` on the Overview calendar surface (scope toggle, month/year shells, overflow popover, focus-visible handling, empty/loading states).
 - Feedback UI:
   - Bannerized warning/error surfaces in `ProjectSpacePage` with `InlineNotice`.
   - Loading skeletons and empty states introduced via shared `ModuleFeedback` helpers.
@@ -182,25 +182,25 @@ This report documents the UI implementation for the contract-critical features:
 - `@tanstack/react-table`
   - Status: used
   - Imported in: `src/components/project-space/TableModuleSkin.tsx`
-  - Reachability: mounted from `ProjectSpacePage` on routed work surfaces (`/projects/:projectId/work/:paneId` and `/projects/:projectId/work`)
+  - Reachability: retained for table-skin integrations; Work route now renders `WorkView`/`ModuleGrid` as canonical pane UI
   - Action: kept
   - Why: required by live table module shell (`useReactTable`, sorting/header rendering)
 - `@tanstack/react-virtual`
   - Status: used
   - Imported in: `src/components/project-space/TableModuleSkin.tsx`
-  - Reachability: same routed work surfaces via `TableModuleSkin`
+  - Reachability: same table-skin integration path as above
   - Action: kept
   - Why: required for virtualized row rendering (`useVirtualizer`)
 - `@dnd-kit/core`
   - Status: used
   - Imported in: `src/components/project-space/KanbanModuleSkin.tsx`
-  - Reachability: mounted from routed work surfaces via `KanbanModuleSkin`
+  - Reachability: retained for kanban-skin integrations; Work route canonical path is `WorkView`/`ModuleGrid`
   - Action: kept
   - Why: required for DnD context/sensors/droppable behavior
 - `@dnd-kit/sortable`
   - Status: used
   - Imported in: `src/components/project-space/KanbanModuleSkin.tsx`
-  - Reachability: same routed work surfaces via `KanbanModuleSkin`
+  - Reachability: same kanban-skin integration path as above
   - Action: kept
   - Why: required for sortable card behavior and keyboard coordinates
 
