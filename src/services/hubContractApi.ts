@@ -116,6 +116,16 @@ export interface HubBacklink {
   };
 }
 
+export interface HubMaterializedMention {
+  mention_id: string;
+  project_id: string;
+  source_entity_type: string;
+  source_entity_id: string;
+  target_entity_type: string;
+  target_entity_id: string;
+  context: Record<string, unknown> | null;
+}
+
 export interface HubRecordSummary {
   record_id: string;
   collection_id: string;
@@ -673,27 +683,11 @@ export const createComment = async (
   },
 ): Promise<{
   comment_id: string;
-  mentions?: Array<{
-    mention_id: string;
-    project_id: string;
-    source_entity_type: string;
-    source_entity_id: string;
-    target_entity_type: string;
-    target_entity_id: string;
-    context: Record<string, unknown> | null;
-  }>;
+  mentions?: HubMaterializedMention[];
 }> => {
   return hubRequest<{
     comment_id: string;
-    mentions?: Array<{
-      mention_id: string;
-      project_id: string;
-      source_entity_type: string;
-      source_entity_id: string;
-      target_entity_type: string;
-      target_entity_id: string;
-      context: Record<string, unknown> | null;
-    }>;
+    mentions?: HubMaterializedMention[];
   }>(accessToken, '/api/hub/comments', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -715,27 +709,11 @@ export const createDocAnchorComment = async (
   },
 ): Promise<{
   comment_id: string;
-  mentions?: Array<{
-    mention_id: string;
-    project_id: string;
-    source_entity_type: string;
-    source_entity_id: string;
-    target_entity_type: string;
-    target_entity_id: string;
-    context: Record<string, unknown> | null;
-  }>;
+  mentions?: HubMaterializedMention[];
 }> => {
   return hubRequest<{
     comment_id: string;
-    mentions?: Array<{
-      mention_id: string;
-      project_id: string;
-      source_entity_type: string;
-      source_entity_id: string;
-      target_entity_type: string;
-      target_entity_id: string;
-      context: Record<string, unknown> | null;
-    }>;
+    mentions?: HubMaterializedMention[];
   }>(accessToken, '/api/hub/comments/doc-anchor', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -870,27 +848,9 @@ export const materializeMentions = async (
     mentions: Array<{ target_entity_type: string; target_entity_id: string; context?: Record<string, unknown> }>;
     replace_source?: boolean;
   },
-): Promise<
-  Array<{
-    mention_id: string;
-    project_id: string;
-    source_entity_type: string;
-    source_entity_id: string;
-    target_entity_type: string;
-    target_entity_id: string;
-    context: Record<string, unknown> | null;
-  }>
-> => {
+): Promise<HubMaterializedMention[]> => {
   const data = await hubRequest<{
-    mentions: Array<{
-      mention_id: string;
-      project_id: string;
-      source_entity_type: string;
-      source_entity_id: string;
-      target_entity_type: string;
-      target_entity_id: string;
-      context: Record<string, unknown> | null;
-    }>;
+    mentions: HubMaterializedMention[];
   }>(accessToken, '/api/hub/mentions/materialize', {
     method: 'POST',
     body: JSON.stringify(payload),

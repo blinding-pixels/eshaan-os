@@ -1196,6 +1196,7 @@ const mentionsBySourceStmt = db.prepare(`
   ORDER BY created_at ASC
 `);
 const deleteMentionByIdStmt = db.prepare('DELETE FROM mentions WHERE mention_id = ?');
+const updateMentionContextStmt = db.prepare('UPDATE mentions SET context = ? WHERE mention_id = ?');
 const mentionsByTargetStmt = db.prepare(`
   SELECT
     m.*,
@@ -1214,8 +1215,15 @@ const mentionsByTargetStmt = db.prepare(`
   LEFT JOIN comments c ON m.source_entity_type = 'comment' AND c.comment_id = m.source_entity_id
   LEFT JOIN docs cdoc ON c.target_entity_type = 'doc' AND cdoc.doc_id = c.target_entity_id
   LEFT JOIN panes cp ON cp.pane_id = cdoc.pane_id
+  LEFT JOIN pane_members spm ON spm.pane_id = d.pane_id AND spm.user_id = ?
+  LEFT JOIN pane_members cpm ON cpm.pane_id = cdoc.pane_id AND cpm.user_id = ?
   LEFT JOIN comment_anchors ca ON ca.comment_id = c.comment_id
   WHERE m.project_id = ? AND m.target_entity_type = ? AND m.target_entity_id = ?
+    AND (
+      (m.source_entity_type = 'doc' AND spm.user_id IS NOT NULL)
+      OR (m.source_entity_type = 'comment' AND (c.target_entity_type IS NULL OR c.target_entity_type != 'doc' OR cpm.user_id IS NOT NULL))
+      OR (m.source_entity_type != 'doc' AND m.source_entity_type != 'comment')
+    )
   ORDER BY m.created_at DESC
 `);
 
@@ -1787,11 +1795,15 @@ const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, ment
     const targetEntityType = mention.target_entity_type;
     const targetEntityId = mention.target_entity_id;
     const existing = existingByKey.get(mentionKey(mention));
+    const context = mention.context;
+    const contextJson = toJson(context);
     if (existing) {
+      if ((existing.context || null) !== contextJson) {
+        updateMentionContextStmt.run(contextJson, existing.mention_id);
+      }
       continue;
     }
     const mentionId = newId('mtn');
-    const context = mention.context;
     insertMentionStmt.run(
       mentionId,
       projectId,
@@ -1799,7 +1811,7 @@ const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, ment
       sourceEntityId,
       targetEntityType,
       targetEntityId,
-      toJson(context),
+      contextJson,
       nowIso(),
     );
 
@@ -3289,7 +3301,9 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const backlinks = mentionsByTargetStmt.all(projectId, targetEntityType, targetEntityId).map((row) => {
+      const backlinks = mentionsByTargetStmt
+        .all(auth.user.user_id, auth.user.user_id, projectId, targetEntityType, targetEntityId)
+        .map((row) => {
         const context = parseJson(row.context, null);
         const commentAnchor = parseJson(row.source_comment_anchor_payload, null);
         const commentNodeKey = asText(commentAnchor?.nodeKey);
@@ -3322,7 +3336,7 @@ const server = createServer(async (request, response) => {
             comment_author_user_id: asText(row.source_comment_author_user_id) || null,
           },
         };
-      });
+        });
 
       send(response, jsonResponse(200, okEnvelope({ backlinks })));
       return;
@@ -4026,6 +4040,13 @@ const server = createServer(async (request, response) => {
         if (!comment || comment.project_id !== projectId) {
           send(response, jsonResponse(404, errorEnvelope('not_found', 'Comment source not found in project.')));
           return;
+        }
+        if (comment.target_entity_type === 'doc') {
+          const docGate = requireDocAccess(comment.target_entity_id, auth.user.user_id);
+          if (docGate.error) {
+            send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
+            return;
+          }
         }
       }
 

@@ -62,7 +62,7 @@ import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
 import { CommentComposer } from '../components/project-space/CommentComposer';
 import { CommentRail } from '../components/project-space/CommentRail';
 import { MentionPicker } from '../components/project-space/MentionPicker';
-import { extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
+import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
 const defaultLexicalState = {
@@ -733,20 +733,30 @@ const ProjectSpaceWorkspace = ({
     setInspectorError(null);
     setInspectorBacklinksLoading(true);
     setInspectorBacklinksError(null);
+
     try {
-      const [record, backlinks] = await Promise.all([
-        getRecordDetail(accessToken, recordId),
-        listBacklinks(accessToken, project.project_id, 'record', recordId),
-      ]);
+      const record = await getRecordDetail(accessToken, recordId);
       setInspectorRecord(record);
-      setInspectorBacklinks(backlinks);
     } catch (error) {
       setInspectorRecord(null);
       setInspectorError(error instanceof Error ? error.message : 'Failed to load record detail.');
       setInspectorBacklinks([]);
-      setInspectorBacklinksError(error instanceof Error ? error.message : 'Failed to load backlinks.');
+      setInspectorBacklinksError(null);
+      setInspectorLoading(false);
+      setInspectorBacklinksLoading(false);
+      return;
     } finally {
       setInspectorLoading(false);
+    }
+
+    try {
+      const backlinks = await listBacklinks(accessToken, project.project_id, 'record', recordId);
+      setInspectorBacklinks(backlinks);
+      setInspectorBacklinksError(null);
+    } catch (error) {
+      setInspectorBacklinks([]);
+      setInspectorBacklinksError(error instanceof Error ? error.message : 'Failed to load backlinks.');
+    } finally {
       setInspectorBacklinksLoading(false);
     }
   };
@@ -2313,7 +2323,7 @@ const ProjectSpaceWorkspace = ({
                           entity_id: target.entity_ref.entity_id,
                           label: target.label,
                         });
-                        setInspectorCommentText((current) => `${current}${current.endsWith(' ') || !current ? '' : ' '}${token} `);
+                        setInspectorCommentText((current) => appendMentionToken(current, token));
                       }}
                       buttonLabel="@ Mention"
                       ariaLabel="Add mention to record comment"

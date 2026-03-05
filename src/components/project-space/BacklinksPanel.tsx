@@ -31,7 +31,7 @@ export const BacklinksPanel = ({ backlinks, loading, error, onOpenBacklink }: Ba
         <p className="mt-2 text-xs text-muted">No backlinks found for this record.</p>
       ) : null}
 
-      {backlinks.length > 0 ? (
+      {!loading && !error && backlinks.length > 0 ? (
         <ul className="mt-2 space-y-2" aria-label="Backlink list">
           {backlinks.map((backlink) => {
             const label = backlinkLabel(backlink);

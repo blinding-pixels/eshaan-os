@@ -28,6 +28,11 @@ export const ViewEmbedBlock = ({ viewId, sizing }: ViewEmbedBlockProps) => {
 
   useEffect(() => {
     if (!runtime?.accessToken || !viewId) {
+      queueMicrotask(() => {
+        setData(null);
+        setError(null);
+        setLoading(false);
+      });
       return;
     }
 

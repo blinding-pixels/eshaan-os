@@ -682,6 +682,103 @@ const run = async () => {
     failed = true;
   }
 
+  const createDocSourceComment = await requestJson({
+    method: 'POST',
+    path: '/api/hub/comments',
+    token: tokenA,
+    body: {
+      project_id: projectId,
+      target_entity_type: 'doc',
+      target_entity_id: docId,
+      body_json: {
+        text: 'Doc source comment for mention gate check',
+      },
+    },
+  });
+  const docSourceComment = requireSuccess('12e. Create doc-targeted comment source', createDocSourceComment, 201);
+  if (!docSourceComment?.comment_id) {
+    failed = true;
+    return;
+  }
+
+  const materializeDocCommentByA = await requestJson({
+    method: 'POST',
+    path: '/api/hub/mentions/materialize',
+    token: tokenA,
+    body: {
+      project_id: projectId,
+      source_entity_type: 'comment',
+      source_entity_id: docSourceComment.comment_id,
+      replace_source: true,
+      mentions: [
+        {
+          target_entity_type: 'record',
+          target_entity_id: recordId,
+          context: {
+            source: 'comment',
+            snippet: 'Doc comment mention',
+          },
+        },
+      ],
+    },
+  });
+  if (!requireSuccess('12f. Pane member can materialize mention from doc-targeted comment source', materializeDocCommentByA, 200)) {
+    failed = true;
+    return;
+  }
+
+  const backlinksByB = await requestJson({
+    method: 'GET',
+    path: `/api/hub/projects/${encodeURIComponent(projectId)}/backlinks?target_entity_type=record&target_entity_id=${encodeURIComponent(recordId)}`,
+    token: tokenB,
+  });
+  const backlinksDataByB = requireSuccess('12g. Non-pane-member backlinks query remains project-visible', backlinksByB, 200);
+  const backlinksLeakDocOrCommentDoc = Boolean(
+    backlinksDataByB?.backlinks?.some(
+      (entry) =>
+        (entry.source_entity_type === 'doc' && entry.source_entity_id === docId)
+        || (entry.source_entity_type === 'comment' && entry.source_entity_id === docSourceComment.comment_id),
+    ),
+  );
+  recordResult(
+    '12h. Non-pane-member backlinks exclude doc and doc-comment sources',
+    !backlinksLeakDocOrCommentDoc,
+    `doc_id=${docId}; comment_id=${docSourceComment.comment_id}`,
+  );
+  if (backlinksLeakDocOrCommentDoc) {
+    failed = true;
+  }
+
+  const materializeDocCommentByB = await requestJson({
+    method: 'POST',
+    path: '/api/hub/mentions/materialize',
+    token: tokenB,
+    body: {
+      project_id: projectId,
+      source_entity_type: 'comment',
+      source_entity_id: docSourceComment.comment_id,
+      replace_source: true,
+      mentions: [
+        {
+          target_entity_type: 'record',
+          target_entity_id: recordId,
+          context: {
+            source: 'comment',
+            snippet: 'Unauthorized mention write',
+          },
+        },
+      ],
+    },
+  });
+  const materializeDocCommentByBDenied = requireErrorEnvelope(
+    '12i. Non-pane-member cannot materialize mentions from doc-targeted comment source',
+    materializeDocCommentByB,
+    403,
+  );
+  if (!materializeDocCommentByBDenied) {
+    failed = true;
+  }
+
   const viewRefNodeKey = `view-ref-${Date.now()}`;
   const putDocWithViewRef = await requestJson({
     method: 'PUT',

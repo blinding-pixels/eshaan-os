@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { MentionPicker } from './MentionPicker';
-import { mentionToken } from '../../features/notes/mentionTokens';
+import { appendMentionToken, mentionToken } from '../../features/notes/mentionTokens';
 import type { HubMentionTarget } from '../../services/hubContractApi';
 
 interface CommentComposerProps {
@@ -39,7 +39,7 @@ export const CommentComposer = ({
       label: target.label,
     });
 
-    onChange(`${value}${value.endsWith(' ') || value.length === 0 ? '' : ' '}${token} `);
+    onChange(appendMentionToken(value, token));
   };
 
   return (

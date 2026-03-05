@@ -26,6 +26,13 @@ export const MentionPicker = ({
   const [items, setItems] = useState<HubMentionTarget[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  const onOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen) {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) {
       return;
@@ -65,7 +72,7 @@ export const MentionPicker = ({
   const filtered = useMemo(() => items.filter((item) => includeTypes.includes(item.entity_type)), [includeTypes, items]);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -105,7 +112,7 @@ export const MentionPicker = ({
                     className="block w-full rounded-panel px-2 py-1.5 text-left text-xs text-text hover:bg-muted-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     onClick={() => {
                       onSelect(item);
-                      setOpen(false);
+                      onOpenChange(false);
                       setQuery('');
                     }}
                   >

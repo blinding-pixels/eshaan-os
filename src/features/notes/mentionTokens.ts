@@ -4,7 +4,37 @@ export interface ParsedMention {
   label: string;
 }
 
-const mentionPattern = /@\[([^\]]+)\]\(((?:user|record):[^)]+|[^)]+)\)/g;
+const mentionPattern = /@\[((?:\\.|[^\]])*)\]\(((?:\\.|[^)])+)\)/g;
+
+const escapeMentionPart = (value: string, delimiters: string[]): string => {
+  const charsToEscape = new Set(['\\', ...delimiters]);
+  let result = '';
+  for (const char of String(value || '')) {
+    result += charsToEscape.has(char) ? `\\${char}` : char;
+  }
+  return result;
+};
+
+const unescapeMentionPart = (value: string): string => {
+  let result = '';
+  let escaped = false;
+  for (const char of String(value || '')) {
+    if (escaped) {
+      result += char;
+      escaped = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    result += char;
+  }
+  if (escaped) {
+    result += '\\';
+  }
+  return result;
+};
 
 export const extractMentionsFromText = (text: string): ParsedMention[] => {
   const source = typeof text === 'string' ? text : '';
@@ -12,8 +42,8 @@ export const extractMentionsFromText = (text: string): ParsedMention[] => {
   let match = mentionPattern.exec(source);
 
   while (match) {
-    const label = String(match[1] || '').trim();
-    const rawRef = String(match[2] || '').trim();
+    const label = unescapeMentionPart(String(match[1] || '').trim());
+    const rawRef = unescapeMentionPart(String(match[2] || '').trim());
     const typedMatch = rawRef.match(/^(user|record):(.+)$/);
     const targetEntityType = typedMatch ? typedMatch[1] : 'user';
     const targetEntityId = typedMatch ? String(typedMatch[2] || '').trim() : rawRef;
@@ -33,5 +63,10 @@ export const extractMentionsFromText = (text: string): ParsedMention[] => {
   return [...found.values()];
 };
 
+export const appendMentionToken = (currentText: string, token: string): string => {
+  const source = typeof currentText === 'string' ? currentText : '';
+  return `${source}${source.endsWith(' ') || source.length === 0 ? '' : ' '}${token} `;
+};
+
 export const mentionToken = (target: { entity_type: 'user' | 'record'; entity_id: string; label: string }): string =>
-  `@[${target.label}](${target.entity_type}:${target.entity_id})`;
+  `@[${escapeMentionPart(target.label, [']'])}](${target.entity_type}:${escapeMentionPart(target.entity_id, [')'])})`;
