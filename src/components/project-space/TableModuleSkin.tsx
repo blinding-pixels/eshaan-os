@@ -85,6 +85,7 @@ export const TableModuleSkin = ({ schema, records, loading, onOpenRecord }: Tabl
             className="truncate text-left font-semibold text-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             onClick={() => onOpenRecord(row.original.recordId)}
             aria-label={`Open record ${row.original.title}`}
+            data-testid="open-record-button"
           >
             {row.original.title}
           </button>
