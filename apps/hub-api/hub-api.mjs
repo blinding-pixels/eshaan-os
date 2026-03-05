@@ -948,6 +948,7 @@ const paneMembersStmt = db.prepare(`
 `);
 const paneMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
 const projectMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
+const projectMembershipRoleStmt = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
 const paneListForUserByProjectStmt = db.prepare(`
   SELECT p.*
   FROM panes p
@@ -3274,7 +3275,22 @@ const server = createServer(async (request, response) => {
         },
       }));
 
-      const items = [...users, ...records].slice(0, limit);
+      const items = [];
+      let userIndex = 0;
+      let recordIndex = 0;
+      while (items.length < limit && (userIndex < users.length || recordIndex < records.length)) {
+        if (userIndex < users.length) {
+          items.push(users[userIndex]);
+          userIndex += 1;
+        }
+        if (items.length >= limit) {
+          break;
+        }
+        if (recordIndex < records.length) {
+          items.push(records[recordIndex]);
+          recordIndex += 1;
+        }
+      }
       send(response, jsonResponse(200, okEnvelope({ query, items })));
       return;
     }
@@ -4050,6 +4066,14 @@ const server = createServer(async (request, response) => {
         const comment = commentByIdStmt.get(sourceEntityId);
         if (!comment || comment.project_id !== projectId) {
           send(response, jsonResponse(404, errorEnvelope('not_found', 'Comment source not found in project.')));
+          return;
+        }
+        const membership = projectMembershipRoleStmt.get(projectId, auth.user.user_id);
+        const membershipRole = asText(membership?.role || 'member');
+        const canMutateCommentMentions =
+          comment.author_user_id === auth.user.user_id || membershipRole === 'owner' || membershipRole === 'admin';
+        if (!canMutateCommentMentions) {
+          send(response, jsonResponse(403, errorEnvelope('forbidden', 'Comment mention mutation not permitted.')));
           return;
         }
         if (comment.target_entity_type === 'doc') {

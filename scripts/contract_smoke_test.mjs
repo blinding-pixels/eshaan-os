@@ -584,6 +584,33 @@ const run = async () => {
     return;
   }
 
+  const unauthorizedCommentMutation = await requestJson({
+    method: 'POST',
+    path: '/api/hub/mentions/materialize',
+    token: tokenB,
+    body: {
+      project_id: projectId,
+      source_entity_type: 'comment',
+      source_entity_id: createdMentionComment.comment_id,
+      replace_source: true,
+      mentions: [
+        {
+          target_entity_type: 'user',
+          target_entity_id: meA.user.user_id,
+          context: { source: 'unauthorized-check' },
+        },
+      ],
+    },
+  });
+  const unauthorizedCommentMutationPass = requireErrorEnvelope(
+    '11a2. Non-author cannot materialize mentions for another user comment source',
+    unauthorizedCommentMutation,
+    403,
+  );
+  if (!unauthorizedCommentMutationPass) {
+    failed = true;
+  }
+
   let mentionNotificationFound = false;
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const notificationListB = await requestJson({

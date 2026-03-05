@@ -500,9 +500,12 @@ const ProjectSpaceWorkspace = ({
 
       const nextViews = await listViews(accessToken, project.project_id);
       setViews(nextViews);
-      if (!selectedEmbedViewId || !nextViews.some((view) => view.view_id === selectedEmbedViewId)) {
-        setSelectedEmbedViewId(nextViews[0]?.view_id || '');
-      }
+      setSelectedEmbedViewId((current) => {
+        if (current && nextViews.some((view) => view.view_id === current)) {
+          return current;
+        }
+        return nextViews[0]?.view_id || '';
+      });
 
       const nextTableView = nextViews.find((view) => view.type === 'table');
       const nextKanbanView = nextViews.find((view) => view.type === 'kanban');
@@ -540,7 +543,7 @@ const ProjectSpaceWorkspace = ({
     } finally {
       setRecordsLoading(false);
     }
-  }, [accessToken, project.project_id, selectedEmbedViewId]);
+  }, [accessToken, project.project_id]);
 
   const refreshCalendar = useCallback(async () => {
     setCalendarLoading(true);
