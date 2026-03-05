@@ -8,21 +8,24 @@ export const ModuleLoadingState = ({
   label?: string;
   rows?: number;
   className?: string;
-}) => (
-  <div role="status" aria-live="polite" className={cn('space-y-2 rounded-panel border border-subtle bg-surface p-3', className)}>
-    <span className="sr-only">{label}</span>
-    {Array.from({ length: rows }).map((_, index) => (
-      <div
-        key={index}
-        className={cn(
-          'h-3 animate-pulse rounded-control bg-muted/30 motion-reduce:animate-none',
-          index === 0 ? 'w-3/4' : index === rows - 1 ? 'w-2/3' : 'w-full',
-        )}
-        aria-hidden="true"
-      />
-    ))}
-  </div>
-);
+}) => {
+  const safeRows = Number.isFinite(rows) ? Math.max(0, Math.floor(rows)) : 0;
+  return (
+    <div role="status" aria-live="polite" className={cn('space-y-2 rounded-panel border border-subtle bg-surface p-3', className)}>
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: safeRows }).map((_, index) => (
+        <div
+          key={index}
+          className={cn(
+            'h-3 animate-pulse rounded-control bg-muted/30 motion-reduce:animate-none',
+            index === 0 ? 'w-3/4' : index === safeRows - 1 ? 'w-2/3' : 'w-full',
+          )}
+          aria-hidden="true"
+        />
+      ))}
+    </div>
+  );
+};
 
 export const ModuleEmptyState = ({
   title,

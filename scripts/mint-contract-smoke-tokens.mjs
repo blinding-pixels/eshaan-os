@@ -298,4 +298,4 @@ const payload = [
 await writeFile(outputFile, payload, { encoding: 'utf8', mode: 0o600 });
 
 console.log(`Wrote fresh TOKEN_A/TOKEN_B to ${outputFile}`);
-console.log('Load them into shell with: set -a; source .env.contract-smoke.tokens.local; set +a');
+console.log(`Load them into shell with: set -a; source ${outputFile}; set +a`);

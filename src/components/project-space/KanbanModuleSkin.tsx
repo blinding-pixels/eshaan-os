@@ -28,9 +28,14 @@ interface KanbanModuleGroup {
   records: HubRecordSummary[];
 }
 
+interface KanbanGroupOption {
+  id: string;
+  label: string;
+}
+
 interface KanbanModuleSkinProps {
   groups: KanbanModuleGroup[];
-  groupOptions: string[];
+  groupOptions: KanbanGroupOption[];
   loading: boolean;
   groupingConfigured: boolean;
   groupingMessage?: string;
@@ -86,7 +91,7 @@ const SortableCard = ({
   metadataFieldIds?: { priority?: string | null; assignee?: string | null; dueDate?: string | null };
   currentGroupValue: string;
   onOpenRecord: (recordId: string) => void;
-  groupOptions: string[];
+  groupOptions: KanbanGroupOption[];
   onMoveRecord: (recordId: string, nextGroup: string) => void;
 }) => {
   const priorityRaw = readStringField(record, metadataFieldIds?.priority).toLowerCase();
@@ -149,8 +154,8 @@ const SortableCard = ({
           >
             <option value="">Unassigned</option>
             {groupOptions.map((option) => (
-              <option key={option} value={option}>
-                {option}
+              <option key={option.id} value={option.id}>
+                {option.label}
               </option>
             ))}
           </select>
@@ -174,7 +179,7 @@ const KanbanColumn = ({
   canMove: boolean;
   metadataFieldIds?: { priority?: string | null; assignee?: string | null; dueDate?: string | null };
   onOpenRecord: (recordId: string) => void;
-  groupOptions: string[];
+  groupOptions: KanbanGroupOption[];
   onMoveRecord: (recordId: string, nextGroup: string) => void;
 }) => {
   const { isOver, setNodeRef } = useDroppable({ id: group.id });
@@ -205,7 +210,7 @@ const KanbanColumn = ({
               record={record}
               canMove={canMove}
               metadataFieldIds={metadataFieldIds}
-              currentGroupValue={group.id === UNASSIGNED_ID ? '' : group.label}
+              currentGroupValue={group.id === UNASSIGNED_ID ? '' : group.id}
               onOpenRecord={onOpenRecord}
               groupOptions={groupOptions}
               onMoveRecord={onMoveRecord}

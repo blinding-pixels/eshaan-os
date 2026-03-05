@@ -42,12 +42,27 @@ const asDateLabel = (date: Date): string =>
     year: 'numeric',
   });
 
+const toLocalDateKey = (date: Date): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const fromLocalDateKey = (key: string): Date => {
+  const [year, month, day] = key.split('-').map((part) => Number.parseInt(part, 10));
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    return new Date(key);
+  }
+  return new Date(year, month - 1, day);
+};
+
 const toDateKey = (value: string): string => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     return '';
   }
-  return date.toISOString().slice(0, 10);
+  return toLocalDateKey(date);
 };
 
 const buildMonthCells = (monthCursor: Date): DayCell[] => {
@@ -62,18 +77,18 @@ const buildMonthCells = (monthCursor: Date): DayCell[] => {
   for (let i = firstWeekday - 1; i >= 0; i -= 1) {
     const day = previousMonthDays - i;
     const date = new Date(year, month - 1, day);
-    cells.push({ iso: date.toISOString().slice(0, 10), day, currentMonth: false });
+    cells.push({ iso: toLocalDateKey(date), day, currentMonth: false });
   }
 
   for (let day = 1; day <= daysInMonth; day += 1) {
     const date = new Date(year, month, day);
-    cells.push({ iso: date.toISOString().slice(0, 10), day, currentMonth: true });
+    cells.push({ iso: toLocalDateKey(date), day, currentMonth: true });
   }
 
   while (cells.length < 42) {
     const day = cells.length - (firstWeekday + daysInMonth) + 1;
     const date = new Date(year, month + 1, day);
-    cells.push({ iso: date.toISOString().slice(0, 10), day, currentMonth: false });
+    cells.push({ iso: toLocalDateKey(date), day, currentMonth: false });
   }
 
   return cells;
@@ -92,7 +107,7 @@ export const CalendarModuleSkin = ({
 
   const timezone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
   const monthLabel = monthCursor.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  const todayKey = toDateKey(new Date().toISOString());
+  const todayKey = toLocalDateKey(new Date());
 
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEventSummary[]>();
@@ -196,7 +211,7 @@ export const CalendarModuleSkin = ({
                 <div
                   key={cell.iso}
                   role="gridcell"
-                  aria-label={asDateLabel(new Date(cell.iso))}
+                  aria-label={asDateLabel(fromLocalDateKey(cell.iso))}
                   className={cn(
                     'relative min-h-24 rounded-control border p-1',
                     isToday ? 'border-primary bg-primary/10' : 'border-subtle bg-surface-elevated',
@@ -221,7 +236,7 @@ export const CalendarModuleSkin = ({
                         type="button"
                         onClick={() => setOverflowDay((current) => (current === cell.iso ? null : cell.iso))}
                         className="text-[11px] text-muted underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                        aria-label={`${hiddenCount} more events on ${asDateLabel(new Date(cell.iso))}. Show all.`}
+                        aria-label={`${hiddenCount} more events on ${asDateLabel(fromLocalDateKey(cell.iso))}. Show all.`}
                       >
                         +{hiddenCount} more
                       </button>

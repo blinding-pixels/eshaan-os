@@ -41,6 +41,24 @@ const sortHeaderValue = (value: unknown): string => {
   return String(value);
 };
 
+const toComparable = (value: unknown, type: string): number | string => {
+  if (value === null || value === undefined) {
+    return '';
+  }
+
+  if (type === 'number') {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    return Number.isNaN(parsed) ? '' : parsed;
+  }
+
+  if (type === 'date' || type === 'datetime') {
+    const timestamp = new Date(String(value)).getTime();
+    return Number.isNaN(timestamp) ? '' : timestamp;
+  }
+
+  return String(value).toLocaleLowerCase();
+};
+
 export const TableModuleSkin = ({ schema, records, loading, onOpenRecord }: TableModuleSkinProps) => {
   const [sorting, setSorting] = useState<SortingState>([]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -75,8 +93,16 @@ export const TableModuleSkin = ({ schema, records, loading, onOpenRecord }: Tabl
       ...((schema?.fields ?? []).map(
         (field): ColumnDef<TableRowData> => ({
           id: field.field_id,
-          accessorFn: (row) => sortHeaderValue(row.fields[field.field_id]),
+          accessorFn: (row) => row.fields[field.field_id],
           header: field.name,
+          sortingFn: (rowA, rowB, columnId) => {
+            const left = toComparable(rowA.getValue(columnId), field.type);
+            const right = toComparable(rowB.getValue(columnId), field.type);
+            if (left === right) {
+              return 0;
+            }
+            return left > right ? 1 : -1;
+          },
           cell: ({ getValue }) => (
             <span className="truncate text-[13px] font-normal text-text-secondary">
               {sortHeaderValue(getValue()) || '—'}

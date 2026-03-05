@@ -1237,20 +1237,37 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    const requestVersion = inspectorRequestVersionRef.current;
+    const recordId = inspectorRecord.record_id;
     setRelationMutationError(null);
     try {
-      await addRelation(accessToken, inspectorRecord.record_id, {
+      await addRelation(accessToken, recordId, {
         project_id: project.project_id,
-        from_record_id: inspectorRecord.record_id,
+        from_record_id: recordId,
         to_record_id: payload.to_record_id,
         via_field_id: payload.via_field_id,
       });
-      const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const refreshed = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       setInspectorRecord(refreshed);
       await refreshViewsAndRecords();
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       const nextTimeline = await listTimeline(accessToken, project.project_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       setTimeline(nextTimeline);
     } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Failed to add relation.';
       setRelationMutationError(message);
       throw error;
@@ -1261,20 +1278,39 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    const requestVersion = inspectorRequestVersionRef.current;
+    const recordId = inspectorRecord.record_id;
     setRelationMutationError(null);
     setRemovingRelationId(relationId);
     try {
       await removeRelation(accessToken, relationId);
-      const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const refreshed = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       setInspectorRecord(refreshed);
       await refreshViewsAndRecords();
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       const nextTimeline = await listTimeline(accessToken, project.project_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       setTimeline(nextTimeline);
     } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       setRelationMutationError(error instanceof Error ? error.message : 'Failed to remove relation.');
       throw error;
     } finally {
-      setRemovingRelationId(null);
+      if (inspectorRequestVersionRef.current === requestVersion) {
+        setRemovingRelationId(null);
+      }
     }
   };
 
@@ -1548,6 +1584,15 @@ const ProjectSpaceWorkspace = ({
           .filter((option): option is string => Boolean(option))
       : [];
   }, [kanbanGroupField]);
+
+  const kanbanMoveOptions = useMemo(
+    () =>
+      kanbanGroupOptions.map((option) => ({
+        id: normalizeKanbanGroupId(option),
+        label: option,
+      })),
+    [kanbanGroupOptions],
+  );
 
   const kanbanGroups = useMemo(() => {
     if (!kanbanGroupField) {
@@ -2188,7 +2233,7 @@ const ProjectSpaceWorkspace = ({
                       <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
                         <KanbanModuleSkin
                           groups={kanbanSchema ? kanbanGroups : []}
-                          groupOptions={kanbanGroupOptions}
+                          groupOptions={kanbanMoveOptions}
                           loading={recordsLoading}
                           groupingConfigured={Boolean(kanbanGroupField)}
                           groupingMessage="No grouping field configured for this Kanban view. Cards are shown in an ungrouped column."
@@ -2200,7 +2245,11 @@ const ProjectSpaceWorkspace = ({
                             if (!kanbanGroupField) {
                               return;
                             }
-                            void onMoveKanbanCard(recordId, kanbanGroupField.field_id, nextGroup);
+                            const resolvedGroupValue =
+                              nextGroup === normalizeKanbanGroupId('')
+                                ? ''
+                                : kanbanMoveOptions.find((option) => option.id === nextGroup)?.label ?? nextGroup;
+                            void onMoveKanbanCard(recordId, kanbanGroupField.field_id, resolvedGroupValue);
                           }}
                         />
                       </Suspense>

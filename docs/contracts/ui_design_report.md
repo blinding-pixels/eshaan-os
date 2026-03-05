@@ -126,7 +126,7 @@ This report documents the UI implementation for the contract-critical features:
 ## Bespoke Integration Pass (Designer Handoff 2026-03-04)
 
 ### Source Spec
-- `/Users/eshaansood/eshaan-os/docs/designer-ui design elements.md`
+- `docs/designer-ui design elements.md`
 
 ### Bespoke elements integrated
 - Project Space chrome:

@@ -847,6 +847,7 @@ const resetSchemaToContractV1 = () => {
       CREATE INDEX idx_record_values_record_field ON record_values(record_id, field_id);
       CREATE INDEX idx_record_relations_project_from ON record_relations(project_id, from_record_id);
       CREATE INDEX idx_record_relations_project_to ON record_relations(project_id, to_record_id);
+      CREATE UNIQUE INDEX idx_record_relations_unique_edge ON record_relations(project_id, from_record_id, to_record_id, via_field_id);
       CREATE INDEX idx_views_project_collection_type ON views(project_id, collection_id, type);
       CREATE INDEX idx_event_state_start ON event_state(start_dt);
       CREATE INDEX idx_event_participants_user_record ON event_participants(user_id, record_id);
@@ -900,6 +901,42 @@ if (!schemaReady()) {
   }
   resetSchemaToContractV1();
 }
+
+const ensureRelationUniqueEdgeIndex = () => {
+  const indexExists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_record_relations_unique_edge'")
+    .get();
+  if (indexExists) {
+    return;
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    // Keep the earliest inserted edge and remove duplicate rows before applying unique index.
+    db.exec(`
+      DELETE FROM record_relations
+      WHERE rowid NOT IN (
+        SELECT MIN(rowid)
+        FROM record_relations
+        GROUP BY project_id, from_record_id, to_record_id, via_field_id
+      );
+    `);
+    db.exec(`
+      CREATE UNIQUE INDEX idx_record_relations_unique_edge
+      ON record_relations(project_id, from_record_id, to_record_id, via_field_id);
+    `);
+    db.exec('COMMIT;');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // no-op
+    }
+    throw error;
+  }
+};
+
+ensureRelationUniqueEdgeIndex();
 
 const newId = (prefix) => `${prefix}_${randomUUID()}`;
 
@@ -3367,25 +3404,40 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Related record does not match relation field target collection.')));
         return;
       }
-      const duplicate = relationByEdgeStmt.get(fromRecord.project_id, fromRecordId, toRecordId, viaFieldId);
-      if (duplicate) {
-        send(response, jsonResponse(409, errorEnvelope('conflict', 'Relation already exists for this field.')));
-        return;
-      }
-
       const relationId = newId('rel');
       const createdAt = nowIso();
-      insertRelationStmt.run(relationId, fromRecord.project_id, fromRecordId, toRecordId, viaFieldId, auth.user.user_id, createdAt);
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const duplicate = relationByEdgeStmt.get(fromRecord.project_id, fromRecordId, toRecordId, viaFieldId);
+        if (duplicate) {
+          db.exec('ROLLBACK');
+          send(response, jsonResponse(409, errorEnvelope('conflict', 'Relation already exists for this field.')));
+          return;
+        }
 
-      emitTimelineEvent({
-        projectId: fromRecord.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'record.relation_added',
-        primaryEntityType: 'record',
-        primaryEntityId: fromRecordId,
-        secondaryEntities: [{ entity_type: 'record', entity_id: toRecordId }],
-        summary: { relation_id: relationId, via_field_id: viaFieldId },
-      });
+        insertRelationStmt.run(relationId, fromRecord.project_id, fromRecordId, toRecordId, viaFieldId, auth.user.user_id, createdAt);
+        emitTimelineEvent({
+          projectId: fromRecord.project_id,
+          actorUserId: auth.user.user_id,
+          eventType: 'record.relation_added',
+          primaryEntityType: 'record',
+          primaryEntityId: fromRecordId,
+          secondaryEntities: [{ entity_type: 'record', entity_id: toRecordId }],
+          summary: { relation_id: relationId, via_field_id: viaFieldId },
+        });
+        db.exec('COMMIT');
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // no-op
+        }
+        if (String(error?.message || '').includes('UNIQUE constraint failed')) {
+          send(response, jsonResponse(409, errorEnvelope('conflict', 'Relation already exists for this field.')));
+          return;
+        }
+        throw error;
+      }
 
       send(response, jsonResponse(201, okEnvelope({
         relation: {
@@ -3426,17 +3478,27 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      deleteRelationStmt.run(relationId);
-
-      emitTimelineEvent({
-        projectId: relation.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'record.relation_removed',
-        primaryEntityType: 'record',
-        primaryEntityId: relation.from_record_id,
-        secondaryEntities: [{ entity_type: 'record', entity_id: relation.to_record_id }],
-        summary: { relation_id: relationId, via_field_id: relation.via_field_id },
-      });
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        deleteRelationStmt.run(relationId);
+        emitTimelineEvent({
+          projectId: relation.project_id,
+          actorUserId: auth.user.user_id,
+          eventType: 'record.relation_removed',
+          primaryEntityType: 'record',
+          primaryEntityId: relation.from_record_id,
+          secondaryEntities: [{ entity_type: 'record', entity_id: relation.to_record_id }],
+          summary: { relation_id: relationId, via_field_id: relation.via_field_id },
+        });
+        db.exec('COMMIT');
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // no-op
+        }
+        throw error;
+      }
 
       send(response, jsonResponse(200, okEnvelope({ deleted: true, relation_id: relationId })));
       return;
