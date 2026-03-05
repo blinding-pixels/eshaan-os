@@ -8,6 +8,17 @@ import { createHubProject } from '../services/projectsService';
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
 
+const safeGetLastProjectId = (): string => {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  try {
+    return window.localStorage.getItem(LAST_PROJECT_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
 export const ProjectsPage = () => {
   const { projects, loading, error, refreshProjects } = useProjects();
   const { accessToken } = useAuthz();
@@ -15,7 +26,7 @@ export const ProjectsPage = () => {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const lastOpenedProjectId = typeof window === 'undefined' ? '' : window.localStorage.getItem(LAST_PROJECT_KEY) || '';
+  const lastOpenedProjectId = safeGetLastProjectId();
 
   const lastOpenedProject = useMemo(
     () => projects.find((project) => project.id === lastOpenedProjectId) || null,

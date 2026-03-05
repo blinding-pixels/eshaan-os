@@ -52,7 +52,10 @@ export const ModuleGrid = ({
                   value={module.lens}
                   disabled={disableMutations}
                   onChange={(event) => {
-                    onSetModuleLens(module.module_instance_id, event.target.value as ContractModuleLens);
+                    const value = event.target.value;
+                    if (value === 'project' || value === 'pane_scratch') {
+                      onSetModuleLens(module.module_instance_id, value);
+                    }
                   }}
                   className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
                 >

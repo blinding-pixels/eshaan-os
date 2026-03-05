@@ -91,7 +91,7 @@ const AssetEmbedInsertPlugin = ({
   const processedEmbedsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!pendingAssetEmbed || processedEmbedsRef.current.has(pendingAssetEmbed.embed_id)) {
+    if (!editor.isEditable() || !pendingAssetEmbed || processedEmbedsRef.current.has(pendingAssetEmbed.embed_id)) {
       return;
     }
 

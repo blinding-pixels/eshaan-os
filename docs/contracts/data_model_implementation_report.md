@@ -47,6 +47,9 @@ All tables below are implemented in `resetSchemaToContractV1()`.
 - `entity_attachments`
 - `asset_roots`
 
+`file_blobs` remains in the schema for contract completeness but is reserved/not used in V1 web flows.
+Actual binary storage is Nextcloud (`asset_roots`), while Hub persists provider references and metadata in `files` and `entity_attachments`.
+
 ### Comments/mentions
 - `comments`
 - `comment_anchors`
