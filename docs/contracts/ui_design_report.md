@@ -224,6 +224,52 @@ This report documents the UI implementation for the contract-critical features:
   - Remaining large main chunk is primarily existing app/runtime dependencies (notably `react-dom`, `react-router`, `yjs/lib0`, `lexical` families).
 - Further chunk reduction is deferred to a separate optimization pass to avoid broad refactors.
 
+## Build Output / Chunk Audit (2026-03-05)
+
+### Before (baseline from this pass)
+- Build command: `npm run build -- --sourcemap`
+- Output:
+  - `dist/assets/index-DOI4yMW-.js` 951.88 kB (gzip 290.62 kB, map 4,207.49 kB)
+  - `dist/assets/TableModuleSkin-CU8ukYzE.js` 69.26 kB
+  - `dist/assets/KanbanModuleSkin-BOGRu9x8.js` 50.45 kB
+- Vite warning: present (`Some chunks are larger than 500 kB`)
+- Main chunk top contributors (sourcemap attribution by module):
+  - `react-dom-client.production.js` ~173.2 kB
+  - `lexical/Lexical.prod.mjs` ~121.4 kB
+  - `yjs/dist/yjs.mjs` ~65.0 kB
+  - `src/pages/ProjectSpacePage.tsx` ~44.9 kB
+  - `react-router ... chunk-JZWAC4HX.mjs` ~35.4 kB
+
+### Changes applied (low risk)
+- Route lazy boundaries in `src/App.tsx`:
+  - `ProjectsPage`, `ProjectSpacePage`, `LoginPage`, and `NotFoundPage` now load via `React.lazy`.
+  - Added route-level `Suspense` loading state to avoid blank UI.
+- Work/overview lazy boundaries in `src/pages/ProjectSpacePage.tsx`:
+  - `CollaborativeLexicalEditor` now lazy-loaded behind `Suspense` with `ModuleLoadingState`.
+  - `CalendarModuleSkin` now lazy-loaded behind `Suspense` in both Overview and Work surfaces.
+- Import hygiene:
+  - Replaced barrel import `../components/primitives` with direct `../components/primitives/InlineNotice`.
+
+### After
+- Build command: `npm run build -- --sourcemap`
+- Output:
+  - `dist/assets/index-DwhpF5fB.js` 480.56 kB (gzip 148.21 kB, map 2,413.77 kB)
+  - `dist/assets/ProjectSpacePage-JIWZgfNY.js` 67.55 kB
+  - `dist/assets/CollaborativeLexicalEditor-FynXAmpl.js` 393.48 kB
+  - `dist/assets/CalendarModuleSkin-B9PgQbGK.js` 6.88 kB
+  - `dist/assets/TableModuleSkin-C7crxCY2.js` 69.31 kB
+  - `dist/assets/KanbanModuleSkin-fowg19BW.js` 50.50 kB
+- Vite warning: removed (main chunk now below 500 kB)
+- Attribution after split:
+  - Lexical/Yjs/lib0 and Prism stack moved out of main into `CollaborativeLexicalEditor-*.js`.
+  - Main chunk is now primarily app shell/runtime + auth/router/radix surfaces.
+
+### Deferred (intentional)
+- `manualChunks` tuning for `react-dom` / `react-router` vendor groups:
+  - deferred because warning is already resolved and this can affect cache behavior and chunk request patterns.
+- Further `ProjectSpacePage` decomposition by feature module:
+  - deferred because it is a broader structural refactor with higher regression risk than this pass.
+
 ## Accessibility Audit Pass (2026-03-05)
 
 ### Audit method
