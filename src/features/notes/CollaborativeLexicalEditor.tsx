@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef } from 'react';
 import { AutoLinkNode, LinkNode } from '@lexical/link';
 import { ListItemNode, ListNode } from '@lexical/list';
 import { TRANSFORMERS } from '@lexical/markdown';
+import { CodeNode } from '@lexical/code';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { CollaborationPlugin } from '@lexical/react/LexicalCollaborationPlugin';
+import { LexicalCollaboration } from '@lexical/react/LexicalCollaborationContext';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
 import { LexicalErrorBoundary } from '@lexical/react/LexicalErrorBoundary';
 import { LinkPlugin } from '@lexical/react/LexicalLinkPlugin';
@@ -271,7 +273,7 @@ export const CollaborativeLexicalEditor = ({
       theme: notesLexicalTheme,
       editorState: JSON.stringify(normalizeLexicalState(initialLexicalState)),
       editable,
-      nodes: [HeadingNode, QuoteNode, ListNode, ListItemNode, LinkNode, AutoLinkNode, ViewRefNode],
+      nodes: [HeadingNode, QuoteNode, ListNode, ListItemNode, LinkNode, AutoLinkNode, CodeNode, ViewRefNode],
       onError: (error: Error) => {
         throw error;
       },
@@ -358,43 +360,45 @@ export const CollaborativeLexicalEditor = ({
 
   return (
     <ViewEmbedProvider value={viewEmbedRuntime || null}>
-      <LexicalComposer initialConfig={initialConfig}>
-        <EditablePlugin editable={editable} />
-        <RichTextPlugin
-          contentEditable={
-            <ContentEditable
-              className="hub-editor__content min-h-56 rounded-panel border border-border-muted bg-surface-elevated px-3 py-3 text-sm text-text focus-visible:outline-none"
-              aria-label="Project note editor"
-            />
-          }
-          placeholder={<div className="hub-editor__placeholder">Write project notes...</div>}
-          ErrorBoundary={LexicalErrorBoundary}
-        />
-        <OnChangePlugin
-          ignoreHistoryMergeTagChange
-          ignoreSelectionChange
-          onChange={(editorState) => {
-            onDocumentChange(editorStateToLexicalSnapshot(editorState));
-          }}
-        />
-        <SelectionTrackingPlugin onSelectedNodeChange={onSelectedNodeChange} />
-        <FocusNodePlugin focusNodeKey={focusNodeKey} onNodeFocused={onNodeFocused} />
-        <AssetEmbedInsertPlugin pendingAssetEmbed={pendingAssetEmbed} onAssetEmbedApplied={onAssetEmbedApplied} />
-        <MentionInsertPlugin pendingMentionInsert={pendingMentionInsert} onMentionInserted={onMentionInserted} />
-        <ViewEmbedInsertPlugin pendingViewEmbedInsert={pendingViewEmbedInsert} onViewEmbedInserted={onViewEmbedInserted} />
-        <ListPlugin />
-        <LinkPlugin />
-        <MarkdownShortcutPlugin transformers={TRANSFORMERS} />
-        {collaborationSession ? (
-          <CollaborationPlugin
-            id={collaborationSession.roomId}
-            providerFactory={providerFactory}
-            shouldBootstrap
-            initialEditorState={JSON.stringify(normalizeLexicalState(initialLexicalState))}
-            awarenessData={{ name: userName }}
+      <LexicalCollaboration>
+        <LexicalComposer initialConfig={initialConfig}>
+          <EditablePlugin editable={editable} />
+          <RichTextPlugin
+            contentEditable={
+              <ContentEditable
+                className="hub-editor__content min-h-56 rounded-panel border border-border-muted bg-surface-elevated px-3 py-3 text-sm text-text focus-visible:outline-none"
+                aria-label="Project note editor"
+              />
+            }
+            placeholder={<div className="hub-editor__placeholder">Write project notes...</div>}
+            ErrorBoundary={LexicalErrorBoundary}
           />
-        ) : null}
-      </LexicalComposer>
+          <OnChangePlugin
+            ignoreHistoryMergeTagChange
+            ignoreSelectionChange
+            onChange={(editorState) => {
+              onDocumentChange(editorStateToLexicalSnapshot(editorState));
+            }}
+          />
+          <SelectionTrackingPlugin onSelectedNodeChange={onSelectedNodeChange} />
+          <FocusNodePlugin focusNodeKey={focusNodeKey} onNodeFocused={onNodeFocused} />
+          <AssetEmbedInsertPlugin pendingAssetEmbed={pendingAssetEmbed} onAssetEmbedApplied={onAssetEmbedApplied} />
+          <MentionInsertPlugin pendingMentionInsert={pendingMentionInsert} onMentionInserted={onMentionInserted} />
+          <ViewEmbedInsertPlugin pendingViewEmbedInsert={pendingViewEmbedInsert} onViewEmbedInserted={onViewEmbedInserted} />
+          <ListPlugin />
+          <LinkPlugin />
+          <MarkdownShortcutPlugin transformers={TRANSFORMERS} />
+          {collaborationSession ? (
+            <CollaborationPlugin
+              id={collaborationSession.roomId}
+              providerFactory={providerFactory}
+              shouldBootstrap
+              initialEditorState={JSON.stringify(normalizeLexicalState(initialLexicalState))}
+              awarenessData={{ name: userName }}
+            />
+          ) : null}
+        </LexicalComposer>
+      </LexicalCollaboration>
     </ViewEmbedProvider>
   );
 };

@@ -103,6 +103,31 @@ Access is invite-only at the hub policy layer.
   - Run: `npm run smoke:mint-tokens`
   - This writes `.env.contract-smoke.tokens.local` with `TOKEN_A` and `TOKEN_B`.
 
+## Playwright E2E Regression Suite
+
+- Install browsers once:
+  - `npx playwright install`
+- Test command:
+  - `npm run test:e2e`
+- Required environment variables:
+  - `TEST_EMAIL_A`
+  - `TEST_PASSWORD_A`
+  - `TEST_EMAIL_B`
+  - `TEST_PASSWORD_B`
+- Credential linking (auto-resolved by E2E helper):
+  - If `TEST_*` variables are not set, tests fall back to `HUB_SMOKE_USER_A_*` / `HUB_SMOKE_USER_B_*`.
+  - If those are not set, tests also read `.env.contract-smoke.users.local` (same source used by `smoke:mint-tokens`).
+- Optional environment variables:
+  - `BASE_URL` (defaults to `HUB_BASE_URL` when present, else `http://localhost:5173`)
+  - `PROJECT_ID`
+  - `PANE_ID`
+  - `PANE_ID_PRIVATE`
+  - `RECORD_ID`
+- Auth for E2E is minted at runtime via `scripts/mint-contract-smoke-tokens.mjs`; credentials/tokens are not committed.
+- If you want to run against a local dev server instead of the default base URL:
+  - terminal A: `npm run dev`
+  - terminal B: `BASE_URL=http://localhost:5173 npm run test:e2e`
+
 ## Change Log Policy
 
 - For any task that touches more than one file, add a short summary entry to `working files/change-log.md`.

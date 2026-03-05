@@ -122,6 +122,7 @@ export const RelationPicker = ({
           disabled={disabled || relationFields.length === 0}
           className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
           aria-label="Add relation"
+          data-testid="relation-picker-trigger"
         >
           Add relation
         </button>
@@ -206,6 +207,7 @@ export const RelationPicker = ({
               type="button"
               disabled={!selectedRecord || !selectedFieldId || submitting}
               className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+              data-testid="relation-picker-confirm"
               onClick={() => {
                 if (!selectedRecord || !selectedFieldId) {
                   return;

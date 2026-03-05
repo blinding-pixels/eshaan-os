@@ -61,6 +61,7 @@ import { env } from '../lib/env';
 import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexicalEditor';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { InlineNotice } from '../components/primitives';
+import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
 import { CalendarModuleSkin } from '../components/project-space/CalendarModuleSkin';
 import { CommentComposer } from '../components/project-space/CommentComposer';
@@ -536,6 +537,10 @@ const ProjectSpaceWorkspace = ({
     () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
     [paneId, panes],
   );
+  const hasRequestedPane = useMemo(
+    () => (paneId ? panes.some((pane) => pane.pane_id === paneId) : false),
+    [paneId, panes],
+  );
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
@@ -683,12 +688,12 @@ const ProjectSpaceWorkspace = ({
     if (activeTab !== 'work') {
       return;
     }
-    if (activePane && activePane.pane_id !== paneId) {
+    if (activePane && ((!paneId) || (activePane.pane_id !== paneId && hasRequestedPane))) {
       const nextPath = `/projects/${project.project_id}/work/${activePane.pane_id}`;
       const query = searchParams.toString();
       navigate(query ? `${nextPath}?${query}` : nextPath, { replace: true });
     }
-  }, [activePane, activeTab, navigate, paneId, project.project_id, searchParams]);
+  }, [activePane, activeTab, hasRequestedPane, navigate, paneId, project.project_id, searchParams]);
 
   useEffect(() => {
     if (activeTab === 'overview') {
@@ -1847,6 +1852,10 @@ const ProjectSpaceWorkspace = ({
 
       {activeTab === 'work' ? (
         <section className="space-y-4">
+          {paneId && !hasRequestedPane ? (
+            <AccessDeniedView message="Pane membership is required for this workspace." />
+          ) : (
+            <>
           <div className="rounded-panel border border-subtle bg-elevated p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="heading-3 text-primary">Work Panes</h2>
@@ -2321,6 +2330,8 @@ const ProjectSpaceWorkspace = ({
               <p className="text-sm text-muted">No pane is available yet. Create one above.</p>
             </section>
           )}
+            </>
+          )}
         </section>
       ) : null}
 
@@ -2593,7 +2604,7 @@ const ProjectSpaceWorkspace = ({
 };
 
 export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
-  const { projectId = '' } = useParams();
+  const { projectId = '', paneId = '' } = useParams();
   const { accessToken, sessionSummary } = useAuthz();
   const { refreshProjects } = useProjects();
 
@@ -2618,11 +2629,11 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
       return;
     }
 
-    const [nextProject, nextPanes, nextMembers, nextTimeline] = await Promise.all([
+    const [nextProject, nextPanes, nextTimeline, nextMembers] = await Promise.all([
       getProject(accessToken, projectId),
       listPanes(accessToken, projectId),
-      listProjectMembers(accessToken, projectId),
       listTimeline(accessToken, projectId),
+      listProjectMembers(accessToken, projectId).catch(() => [] as HubProjectMember[]),
     ]);
 
     setProject(nextProject);
@@ -2698,6 +2709,9 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
   }
 
   if (panes.length === 0 && activeTab === 'work') {
+    if (paneId) {
+      return <AccessDeniedView message="Pane membership is required for this workspace." />;
+    }
     return (
       <InlineNotice variant="warning" title="No panes available">
         No panes found for your membership in this project.
