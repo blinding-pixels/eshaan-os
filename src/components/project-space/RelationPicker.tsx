@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { searchRelationRecords, type HubRelationSearchRecord } from '../../services/hubContractApi';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 
@@ -26,6 +26,8 @@ export const RelationPicker = ({
   onAddRelation,
 }: RelationPickerProps) => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listboxId = `${useId()}-relation-targets`;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<HubRelationSearchRecord[]>([]);
@@ -34,6 +36,7 @@ export const RelationPicker = ({
   const [error, setError] = useState<string | null>(null);
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
   const [selectedFieldId, setSelectedFieldId] = useState<string>('');
+  const [activeOptionIndex, setActiveOptionIndex] = useState(-1);
 
   const selectedField = useMemo(
     () => relationFields.find((field) => field.field_id === selectedFieldId) || null,
@@ -84,6 +87,26 @@ export const RelationPicker = ({
     () => results.find((item) => item.record_id === selectedRecordId) || null,
     [results, selectedRecordId],
   );
+  const selectedOptionIndex = selectedRecordId ? results.findIndex((item) => item.record_id === selectedRecordId) : -1;
+  const resolvedActiveOptionIndex =
+    activeOptionIndex >= 0 && activeOptionIndex < results.length
+      ? activeOptionIndex
+      : selectedOptionIndex >= 0
+        ? selectedOptionIndex
+        : results.length > 0
+          ? 0
+          : -1;
+  const activeRecord = resolvedActiveOptionIndex >= 0 ? results[resolvedActiveOptionIndex] : null;
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 0);
+  }, [open]);
 
   const closePicker = () => {
     setOpen(false);
@@ -106,9 +129,11 @@ export const RelationPicker = ({
           return relationFields[0]?.field_id || '';
         });
         setSelectedRecordId(null);
+        setActiveOptionIndex(-1);
       }
       if (!nextOpen) {
         setLoading(false);
+        setActiveOptionIndex(-1);
         window.setTimeout(() => {
           triggerRef.current?.focus();
         }, 0);
@@ -122,6 +147,9 @@ export const RelationPicker = ({
           disabled={disabled || relationFields.length === 0}
           className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
           aria-label="Add relation"
+          aria-expanded={open}
+          aria-controls={listboxId}
+          aria-haspopup="listbox"
         >
           Add relation
         </button>
@@ -157,34 +185,84 @@ export const RelationPicker = ({
             </label>
             <input
               id="relation-target-search"
+              ref={searchInputRef}
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
                 setSelectedRecordId(null);
+                setActiveOptionIndex(-1);
+              }}
+              onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  closePicker();
+                  return;
+                }
+                if (event.key === 'ArrowDown') {
+                  if (results.length === 0) {
+                    return;
+                  }
+                  event.preventDefault();
+                  setActiveOptionIndex((current) => {
+                    const nextIndex = current >= results.length - 1 ? 0 : current + 1;
+                    setSelectedRecordId(results[nextIndex]?.record_id ?? null);
+                    return nextIndex;
+                  });
+                  return;
+                }
+                if (event.key === 'ArrowUp') {
+                  if (results.length === 0) {
+                    return;
+                  }
+                  event.preventDefault();
+                  setActiveOptionIndex((current) => {
+                    const nextIndex = current <= 0 ? results.length - 1 : current - 1;
+                    setSelectedRecordId(results[nextIndex]?.record_id ?? null);
+                    return nextIndex;
+                  });
+                  return;
+                }
+                if (event.key === 'Enter' && resolvedActiveOptionIndex >= 0 && resolvedActiveOptionIndex < results.length) {
+                  event.preventDefault();
+                  setSelectedRecordId(results[resolvedActiveOptionIndex].record_id);
+                }
               }}
               className="w-full rounded-panel border border-border-muted bg-surface px-2 py-1.5 text-sm text-text"
               placeholder="Search records"
               aria-label="Search target record"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={open}
+              aria-controls={listboxId}
+              aria-haspopup="listbox"
+              aria-activedescendant={activeRecord ? `${listboxId}-option-${activeRecord.record_id}` : undefined}
             />
           </div>
 
-          <div className="max-h-56 space-y-1 overflow-auto rounded-panel border border-border-muted p-1" role="listbox" aria-label="Relation target results">
+          <div id={listboxId} className="max-h-56 space-y-1 overflow-auto rounded-panel border border-border-muted p-1" role="listbox" aria-label="Relation target results">
             {loading ? <p className="px-2 py-2 text-xs text-muted">Loading...</p> : null}
             {!loading && error ? <p className="px-2 py-2 text-xs text-danger">{error}</p> : null}
             {!loading && !error && results.length === 0 ? <p className="px-2 py-2 text-xs text-muted">No records found.</p> : null}
             {!loading && !error
-              ? results.map((item) => {
+              ? results.map((item, index) => {
                   const selected = selectedRecordId === item.record_id;
+                  const active = resolvedActiveOptionIndex === index;
                   return (
                     <button
                       key={item.record_id}
+                      id={`${listboxId}-option-${item.record_id}`}
                       type="button"
                       role="option"
                       aria-selected={selected}
                       className={`block w-full rounded-panel px-2 py-1.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                        selected ? 'bg-muted-subtle text-primary' : 'text-text hover:bg-muted-subtle'
+                        selected || active ? 'bg-muted-subtle text-primary' : 'text-text hover:bg-muted-subtle'
                       }`}
-                      onClick={() => setSelectedRecordId(item.record_id)}
+                      onMouseEnter={() => setActiveOptionIndex(index)}
+                      onFocus={() => setActiveOptionIndex(index)}
+                      onClick={() => {
+                        setSelectedRecordId(item.record_id);
+                        setActiveOptionIndex(index);
+                      }}
                     >
                       <span className="font-semibold">{item.title || 'Untitled record'}</span>
                       <span className="ml-2 text-muted">{item.collection_name || item.collection_id}</span>

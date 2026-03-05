@@ -1,4 +1,4 @@
-import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, KeyboardEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   addRelation,
@@ -70,6 +70,7 @@ import { PaneSwitcher } from '../components/project-space/PaneSwitcher';
 import { RelationsSection } from '../components/project-space/RelationsSection';
 import { ModuleLoadingState } from '../components/project-space/ModuleFeedback';
 import type { RelationFieldOption } from '../components/project-space/RelationPicker';
+import { handleRovingTabKeyDown } from '../components/project-space/tabKeyboard';
 import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
 
 const TableModuleSkin = lazy(async () => {
@@ -105,6 +106,7 @@ const defaultLexicalState = {
 
 type TopLevelProjectTab = 'overview' | 'work' | 'tools';
 type OverviewView = 'timeline' | 'calendar' | 'tasks';
+const overviewViewOrder: OverviewView[] = ['timeline', 'calendar', 'tasks'];
 
 interface ProjectSpacePageProps {
   activeTab: TopLevelProjectTab;
@@ -557,6 +559,9 @@ const ProjectSpaceWorkspace = ({
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
   const inspectorRequestVersionRef = useRef(0);
+  const projectTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const overviewTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const inspectorReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const refreshViewsAndRecords = useCallback(async () => {
     setRecordsLoading(true);
@@ -815,6 +820,10 @@ const ProjectSpaceWorkspace = ({
   }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
 
   const openInspector = async (recordId: string) => {
+    if (!inspectorRecordId && document.activeElement instanceof HTMLElement) {
+      inspectorReturnFocusRef.current = document.activeElement;
+    }
+
     const reqVer = ++inspectorRequestVersionRef.current;
     setInspectorRecordId(recordId);
     setInspectorLoading(true);
@@ -868,6 +877,7 @@ const ProjectSpaceWorkspace = ({
   };
 
   const closeInspector = () => {
+    const focusTarget = inspectorReturnFocusRef.current;
     inspectorRequestVersionRef.current += 1;
     setInspectorRecordId(null);
     setInspectorRecord(null);
@@ -876,6 +886,13 @@ const ProjectSpaceWorkspace = ({
     setInspectorBacklinksError(null);
     setRelationMutationError(null);
     setRemovingRelationId(null);
+    inspectorReturnFocusRef.current = null;
+
+    window.setTimeout(() => {
+      if (focusTarget?.isConnected) {
+        focusTarget.focus();
+      }
+    }, 0);
   };
 
   const onDocEditorChange = useCallback(
@@ -1628,6 +1645,75 @@ const ProjectSpaceWorkspace = ({
     return tableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
   }, [collections, tableRecords]);
 
+  const selectedPinnedPane = useMemo(
+    () => (openedFromPinned ? pinnedPanes.find((pane) => pane.pane_id === paneId) || null : null),
+    [openedFromPinned, paneId, pinnedPanes],
+  );
+  const selectedProjectTabId = selectedPinnedPane ? `pinned:${selectedPinnedPane.pane_id}` : activeTab;
+  const projectTabOrder = useMemo(
+    () => ['overview', 'work', ...pinnedPanes.map((pane) => `pinned:${pane.pane_id}`), 'tools'],
+    [pinnedPanes],
+  );
+
+  const navigateProjectTab = useCallback(
+    (tabId: string) => {
+      if (tabId === 'overview') {
+        navigate(`/projects/${project.project_id}/overview`);
+        return;
+      }
+      if (tabId === 'work') {
+        navigate(`/projects/${project.project_id}/work/${activePane?.pane_id || ''}`);
+        return;
+      }
+      if (tabId === 'tools') {
+        navigate(`/projects/${project.project_id}/tools`);
+        return;
+      }
+      if (tabId.startsWith('pinned:')) {
+        const pinnedPaneId = tabId.slice('pinned:'.length);
+        if (pinnedPaneId) {
+          navigate(`/projects/${project.project_id}/work/${pinnedPaneId}?pinned=1`);
+        }
+      }
+    },
+    [activePane?.pane_id, navigate, project.project_id],
+  );
+
+  const onProjectTabKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      handleRovingTabKeyDown({
+        event,
+        items: projectTabOrder,
+        activeId: selectedProjectTabId,
+        onNavigate: navigateProjectTab,
+        focusByIndex: (index) => {
+          if (projectTabOrder.length === 0) {
+            return;
+          }
+          const clamped = (index + projectTabOrder.length) % projectTabOrder.length;
+          projectTabRefs.current[clamped]?.focus();
+        },
+      });
+    },
+    [navigateProjectTab, projectTabOrder, selectedProjectTabId],
+  );
+
+  const onOverviewTabKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      handleRovingTabKeyDown({
+        event,
+        items: overviewViewOrder,
+        activeId: overviewView,
+        onNavigate: setOverviewView,
+        focusByIndex: (index) => {
+          const clamped = (index + overviewViewOrder.length) % overviewViewOrder.length;
+          overviewTabRefs.current[clamped]?.focus();
+        },
+      });
+    },
+    [overviewView],
+  );
+
   const paneNavigator = (
     <div className="rounded-panel border border-subtle bg-elevated p-3">
       <div className="mb-3">
@@ -1645,46 +1731,69 @@ const ProjectSpaceWorkspace = ({
           {project.name}
         </h1>
       </div>
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Project space tabs">
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Project space tabs" aria-orientation="horizontal">
         <button
+          id="project-tab-overview"
+          ref={(node) => {
+            projectTabRefs.current[0] = node;
+          }}
           type="button"
-          onClick={() => navigate(`/projects/${project.project_id}/overview`)}
+          onClick={() => navigateProjectTab('overview')}
+          onKeyDown={onProjectTabKeyDown}
           className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-            activeTab === 'overview' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+            selectedProjectTabId === 'overview' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
-          aria-selected={activeTab === 'overview'}
-          aria-current={activeTab === 'overview' ? 'page' : undefined}
+          aria-selected={selectedProjectTabId === 'overview'}
+          aria-current={selectedProjectTabId === 'overview' ? 'page' : undefined}
+          aria-controls="project-panel-overview"
+          tabIndex={selectedProjectTabId === 'overview' ? 0 : -1}
         >
           Overview
         </button>
         <button
+          id="project-tab-work"
+          ref={(node) => {
+            projectTabRefs.current[1] = node;
+          }}
           type="button"
-          onClick={() => navigate(`/projects/${project.project_id}/work/${activePane?.pane_id || ''}`)}
+          onClick={() => navigateProjectTab('work')}
+          onKeyDown={onProjectTabKeyDown}
           className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-            activeTab === 'work' && !openedFromPinned ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+            selectedProjectTabId === 'work' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
-          aria-selected={activeTab === 'work' && !openedFromPinned}
-          aria-current={activeTab === 'work' && !openedFromPinned ? 'page' : undefined}
+          aria-selected={selectedProjectTabId === 'work'}
+          aria-current={selectedProjectTabId === 'work' ? 'page' : undefined}
+          aria-controls="project-panel-work"
+          tabIndex={selectedProjectTabId === 'work' ? 0 : -1}
         >
           Work
         </button>
 
         {pinnedPanes.map((pane) => {
-          const selected = paneId === pane.pane_id && openedFromPinned;
+          const tabId = `pinned:${pane.pane_id}`;
+          const selected = selectedProjectTabId === tabId;
           return (
             <button
               key={pane.pane_id}
+              id={`project-tab-pinned-${pane.pane_id}`}
+              ref={(node) => {
+                const tabIndex = pinnedPanes.findIndex((entry) => entry.pane_id === pane.pane_id);
+                projectTabRefs.current[tabIndex + 2] = node;
+              }}
               type="button"
-              onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}?pinned=1`)}
+              onClick={() => navigateProjectTab(tabId)}
+              onKeyDown={onProjectTabKeyDown}
               className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                 selected ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
               }`}
               role="tab"
               aria-selected={selected}
               aria-current={selected ? 'page' : undefined}
+              aria-controls="project-panel-work"
               aria-label={`Open pinned pane ${pane.name}`}
+              tabIndex={selected ? 0 : -1}
             >
               <span className="flex flex-col items-center leading-tight">
                 <span>{pane.name}</span>
@@ -1695,14 +1804,21 @@ const ProjectSpaceWorkspace = ({
         })}
 
         <button
+          id="project-tab-tools"
+          ref={(node) => {
+            projectTabRefs.current[pinnedPanes.length + 2] = node;
+          }}
           type="button"
-          onClick={() => navigate(`/projects/${project.project_id}/tools`)}
+          onClick={() => navigateProjectTab('tools')}
+          onKeyDown={onProjectTabKeyDown}
           className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-            activeTab === 'tools' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+            selectedProjectTabId === 'tools' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
-          aria-selected={activeTab === 'tools'}
-          aria-current={activeTab === 'tools' ? 'page' : undefined}
+          aria-selected={selectedProjectTabId === 'tools'}
+          aria-current={selectedProjectTabId === 'tools' ? 'page' : undefined}
+          aria-controls="project-panel-tools"
+          tabIndex={selectedProjectTabId === 'tools' ? 0 : -1}
         >
           Tools
         </button>
@@ -1715,7 +1831,7 @@ const ProjectSpaceWorkspace = ({
       {paneNavigator}
 
       {activeTab === 'overview' ? (
-        <section className="space-y-4">
+        <section id="project-panel-overview" role="tabpanel" aria-labelledby="project-tab-overview" className="space-y-4">
           <header className="rounded-panel border border-subtle bg-elevated p-4">
             <h1 className="heading-2 text-primary">{project.name}</h1>
             <p className="mt-1 text-sm text-muted">Overview shows project-wide timeline, calendar, and tasks.</p>
@@ -1744,10 +1860,19 @@ const ProjectSpaceWorkspace = ({
           </header>
 
           <div className="rounded-panel border border-subtle bg-elevated p-3">
-            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Overview views">
+            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Overview views" aria-orientation="horizontal">
               <button
+                id="overview-tab-timeline"
+                ref={(node) => {
+                  overviewTabRefs.current[0] = node;
+                }}
                 type="button"
-                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                role="tab"
+                aria-selected={overviewView === 'timeline'}
+                aria-controls="overview-panel-timeline"
+                tabIndex={overviewView === 'timeline' ? 0 : -1}
+                onKeyDown={onOverviewTabKeyDown}
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                   overviewView === 'timeline' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
                 }`}
                 onClick={() => setOverviewView('timeline')}
@@ -1755,8 +1880,17 @@ const ProjectSpaceWorkspace = ({
                 Timeline
               </button>
               <button
+                id="overview-tab-calendar"
+                ref={(node) => {
+                  overviewTabRefs.current[1] = node;
+                }}
                 type="button"
-                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                role="tab"
+                aria-selected={overviewView === 'calendar'}
+                aria-controls="overview-panel-calendar"
+                tabIndex={overviewView === 'calendar' ? 0 : -1}
+                onKeyDown={onOverviewTabKeyDown}
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                   overviewView === 'calendar' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
                 }`}
                 onClick={() => setOverviewView('calendar')}
@@ -1764,8 +1898,17 @@ const ProjectSpaceWorkspace = ({
                 Calendar
               </button>
               <button
+                id="overview-tab-tasks"
+                ref={(node) => {
+                  overviewTabRefs.current[2] = node;
+                }}
                 type="button"
-                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                role="tab"
+                aria-selected={overviewView === 'tasks'}
+                aria-controls="overview-panel-tasks"
+                tabIndex={overviewView === 'tasks' ? 0 : -1}
+                onKeyDown={onOverviewTabKeyDown}
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                   overviewView === 'tasks' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
                 }`}
                 onClick={() => setOverviewView('tasks')}
@@ -1776,7 +1919,7 @@ const ProjectSpaceWorkspace = ({
           </div>
 
           {overviewView === 'timeline' ? (
-            <section className="rounded-panel border border-subtle bg-elevated p-4">
+            <section id="overview-panel-timeline" role="tabpanel" aria-labelledby="overview-tab-timeline" className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Timeline</h2>
               <ul className="mt-3 space-y-2">
                 {timeline.map((item) => (
@@ -1804,7 +1947,7 @@ const ProjectSpaceWorkspace = ({
           ) : null}
 
           {overviewView === 'calendar' ? (
-            <section className="rounded-panel border border-subtle bg-elevated p-4">
+            <section id="overview-panel-calendar" role="tabpanel" aria-labelledby="overview-tab-calendar" className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Calendar</h2>
               <div className="mt-3">
                 <CalendarModuleSkin
@@ -1821,7 +1964,7 @@ const ProjectSpaceWorkspace = ({
           ) : null}
 
           {overviewView === 'tasks' ? (
-            <section className="rounded-panel border border-subtle bg-elevated p-4">
+            <section id="overview-panel-tasks" role="tabpanel" aria-labelledby="overview-tab-tasks" className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Tasks</h2>
               {tasksOverviewRows.length === 0 ? (
                 <p className="mt-2 text-sm text-muted">No task rows yet. Use Work to create tasks collection and records.</p>
@@ -1846,7 +1989,12 @@ const ProjectSpaceWorkspace = ({
       ) : null}
 
       {activeTab === 'work' ? (
-        <section className="space-y-4">
+        <section
+          id="project-panel-work"
+          role="tabpanel"
+          aria-labelledby={selectedPinnedPane ? `project-tab-pinned-${selectedPinnedPane.pane_id}` : 'project-tab-work'}
+          className="space-y-4"
+        >
           <div className="rounded-panel border border-subtle bg-elevated p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="heading-3 text-primary">Work Panes</h2>
@@ -1856,6 +2004,8 @@ const ProjectSpaceWorkspace = ({
                   className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                   onClick={() => setShowPaneSwitcher((current) => !current)}
                   aria-label={showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
+                  aria-expanded={showPaneSwitcher}
+                  aria-controls="project-pane-switcher-region"
                 >
                   {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
                 </button>
@@ -1863,7 +2013,7 @@ const ProjectSpaceWorkspace = ({
             </div>
 
             {showPaneSwitcher ? (
-              <div className="mt-3 space-y-3">
+              <div id="project-pane-switcher-region" className="mt-3 space-y-3">
                 <PaneSwitcher
                   panes={panes.map((pane, index) => ({
                     id: pane.pane_id,
@@ -1971,7 +2121,9 @@ const ProjectSpaceWorkspace = ({
                 </details>
               </div>
             ) : openedFromPinned ? (
-              <p className="mt-3 text-xs text-muted">Pane switcher hidden. Use the focusable toggle above to reveal it.</p>
+              <p id="project-pane-switcher-region" className="mt-3 text-xs text-muted">
+                Pane switcher hidden. Use the focusable toggle above to reveal it.
+              </p>
             ) : null}
 
             <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreatePane}>
@@ -2318,14 +2470,15 @@ const ProjectSpaceWorkspace = ({
             </>
           ) : (
             <section className="rounded-panel border border-subtle bg-elevated p-4">
-              <p className="text-sm text-muted">No pane is available yet. Create one above.</p>
+              <h3 className="heading-4 text-primary">No work pane available</h3>
+              <p className="mt-1 text-sm text-muted">Create a pane above to start organizing records and docs.</p>
             </section>
           )}
         </section>
       ) : null}
 
       {activeTab === 'tools' ? (
-        <section className="space-y-4">
+        <section id="project-panel-tools" role="tabpanel" aria-labelledby="project-tab-tools" className="space-y-4">
           <article className="rounded-panel border border-subtle bg-elevated p-4">
             <h2 className="heading-3 text-primary">Notifications Center</h2>
             <ul className="mt-3 space-y-2">

@@ -9,13 +9,14 @@ export interface PaneSwitcherPane {
 }
 
 interface PaneSwitcherProps {
+  id?: string;
   panes: PaneSwitcherPane[];
   activePaneId: string | null;
   onPaneChange: (paneId: string) => void;
   onMovePane?: (paneId: string, direction: 'up' | 'down') => void;
 }
 
-export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: PaneSwitcherProps) => {
+export const PaneSwitcher = ({ id, panes, activePaneId, onPaneChange, onMovePane }: PaneSwitcherProps) => {
   const [hoveredPaneId, setHoveredPaneId] = useState<string | null>(null);
   const paneRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -30,12 +31,20 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
   }, [panes]);
 
   const focusByIndex = (index: number) => {
+    if (panes.length === 0) {
+      return;
+    }
     const clamped = (index + panes.length) % panes.length;
     paneRefs.current[clamped]?.focus();
   };
 
+  if (panes.length === 0) {
+    return <p className="text-xs text-muted">No panes available.</p>;
+  }
+
   return (
-    <div role="toolbar" aria-label="Open panes" className="flex items-center gap-0.5 px-2 py-1">
+    <div id={id} role="toolbar" aria-label="Open panes" className="flex items-center gap-0.5 px-2 py-1">
+      <span className="sr-only">Use Left and Right arrows to move focus. Use Ctrl plus arrows to reorder panes.</span>
       {panes.map((pane, index) => {
         const isActive = pane.id === activePaneId;
         const isHovered = hoveredPaneId === pane.id;
@@ -52,6 +61,7 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
             aria-label={`${pane.label}${pane.shortcutNumber ? `, pane ${pane.shortcutNumber}` : ''}`}
             disabled={pane.disabled}
             onClick={() => onPaneChange(pane.id)}
+            aria-keyshortcuts="Control+ArrowLeft Control+ArrowRight"
             onMouseEnter={() => setHoveredPaneId(pane.id)}
             onMouseLeave={() => setHoveredPaneId((current) => (current === pane.id ? null : current))}
             onFocus={() => setHoveredPaneId(pane.id)}
@@ -75,6 +85,18 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
                 return;
               }
 
+              if (event.key === 'Home') {
+                event.preventDefault();
+                focusByIndex(0);
+                return;
+              }
+
+              if (event.key === 'End') {
+                event.preventDefault();
+                focusByIndex(panes.length - 1);
+                return;
+              }
+
               if (event.ctrlKey && event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
                 const shortcut = Number.parseInt(event.code.slice('Digit'.length), 10);
                 const targetPane = paneByShortcut.get(shortcut);
@@ -89,7 +111,7 @@ export const PaneSwitcher = ({ panes, activePaneId, onPaneChange, onMovePane }: 
             <span
               className={cn(
                 'inline-flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] font-medium transition-[max-width,padding,border-radius,color,background-color,box-shadow] duration-200 motion-reduce:transition-none',
-                revealLabel ? 'max-w-28 rounded-control px-2 py-1 delay-[350ms]' : 'max-w-2 rounded-full px-0 py-0 delay-0',
+                revealLabel ? 'max-w-28 rounded-control px-2 py-1 delay-[350ms] motion-reduce:delay-0' : 'max-w-2 rounded-full px-0 py-0 delay-0',
                 isActive
                   ? 'bg-accent text-on-primary'
                   : isHovered
