@@ -1,316 +1,180 @@
-import { useMemo, useRef, useState } from 'react';
-import {
-  AccessibleDialog,
-  Button,
-  Card,
-  CheckboxField,
-  CheckboxGroup,
-  InlineNotice,
-} from '../primitives';
-import { FocusModeToolbar } from './FocusModeToolbar';
-import { ModuleGrid } from './ModuleGrid';
-import { PaneHeaderControls } from './PaneHeaderControls';
-import { PaneSwitcher } from './PaneSwitcher';
-import { MAX_MODULES_PER_PANE, moduleTemplates } from './mockProjectSpace';
-import type { AudienceMode, Collaborator, ModuleTemplate, WorkPane } from './types';
+import { AccessDeniedView } from '../auth/AccessDeniedView';
+import { ModuleGrid, type ContractModuleConfig } from './ModuleGrid';
+import type { HubPaneSummary } from '../../services/hubContractApi';
 
 interface WorkViewProps {
-  projectId: string;
-  panes: WorkPane[];
-  activePaneId: string | null;
-  collaborators: Collaborator[];
-  openedFromPinnedTab: boolean;
-  isPinned: boolean;
+  pane: HubPaneSummary | null;
+  accessDenied?: boolean;
   onSelectPane: (paneId: string) => void;
-  onCreatePane: () => void;
-  onMovePane: (paneId: string, direction: 'up' | 'down') => void;
-  onRenamePane: (paneId: string, title: string) => void;
-  onSetAudienceMode: (paneId: string, mode: AudienceMode) => void;
-  onToggleCustomMember: (paneId: string, collaboratorId: string) => void;
-  onSetPaneRegions: (paneId: string, nextRegions: { modulesEnabled: boolean; workspaceEnabled: boolean }) => void;
-  onTogglePin: (paneId: string) => void;
-  onAddModule: (paneId: string, template: ModuleTemplate) => void;
-  onRemoveModule: (paneId: string, moduleId: string) => void;
-  onSetModuleLens: (paneId: string, moduleId: string, nextLens: 'project' | 'pane_scratch') => void;
+  onUpdatePane: (paneId: string, payload: { name?: string; pinned?: boolean; sort_order?: number; layout_config?: Record<string, unknown> }) => Promise<void>;
+  onOpenRecordInspector?: (recordId: string) => void;
 }
 
-const audienceOptions: Array<{ id: AudienceMode; label: string }> = [
-  { id: 'project', label: 'Project' },
-  { id: 'personal', label: 'Personal' },
-  { id: 'custom', label: 'Custom' },
-];
+const parseModules = (layoutConfig: Record<string, unknown>): ContractModuleConfig[] => {
+  const raw = Array.isArray(layoutConfig.modules) ? layoutConfig.modules : [];
+  const modules: ContractModuleConfig[] = [];
 
-export const WorkView = ({
-  projectId,
-  panes,
-  activePaneId,
-  collaborators,
-  openedFromPinnedTab,
-  isPinned,
-  onSelectPane,
-  onCreatePane,
-  onMovePane,
-  onRenamePane,
-  onSetAudienceMode,
-  onToggleCustomMember,
-  onSetPaneRegions,
-  onTogglePin,
-  onAddModule,
-  onRemoveModule,
-  onSetModuleLens,
-}: WorkViewProps) => {
-  const [paneSwitcherDismissed, setPaneSwitcherDismissed] = useState(openedFromPinnedTab);
-  const [focusMode, setFocusMode] = useState(false);
-  const [modulePickerOpen, setModulePickerOpen] = useState(false);
-  const [activeFocusModuleId, setActiveFocusModuleId] = useState<string | null>(null);
+  for (const [index, candidate] of raw.entries()) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      continue;
+    }
 
-  const addModuleButtonRef = useRef<HTMLButtonElement | null>(null);
+    const value = candidate as Record<string, unknown>;
+    const sizeTier = value.size_tier;
+    const lens = value.lens;
 
-  const activePane = useMemo(
-    () => panes.find((pane) => pane.id === activePaneId) ?? null,
-    [activePaneId, panes],
-  );
-  const paneSwitcherVisible = !openedFromPinnedTab || !paneSwitcherDismissed;
+    modules.push({
+      module_instance_id:
+        typeof value.module_instance_id === 'string' && value.module_instance_id
+          ? value.module_instance_id
+          : `module-${index + 1}`,
+      module_type: typeof value.module_type === 'string' ? value.module_type : 'unknown',
+      size_tier: sizeTier === 'S' || sizeTier === 'M' || sizeTier === 'L' ? sizeTier : 'M',
+      lens: lens === 'pane_scratch' ? 'pane_scratch' : 'project',
+    });
+  }
 
-  const memberLookup = useMemo(
-    () => Object.fromEntries(collaborators.map((collaborator) => [collaborator.id, collaborator.name])),
-    [collaborators],
-  );
+  return modules;
+};
 
-  if (panes.length === 0) {
+const serializeModules = (modules: ContractModuleConfig[]): Array<Record<string, unknown>> =>
+  modules.map((module) => ({
+    module_instance_id: module.module_instance_id,
+    module_type: module.module_type,
+    size_tier: module.size_tier,
+    lens: module.lens,
+  }));
+
+export const WorkView = ({ pane, accessDenied = false, onSelectPane, onUpdatePane, onOpenRecordInspector }: WorkViewProps) => {
+  if (accessDenied) {
+    return <AccessDeniedView message="Pane membership is required for this workspace." />;
+  }
+
+  if (!pane) {
     return (
-      <section id="project-panel-work" role="tabpanel" aria-labelledby="project-tab-work" className="space-y-4">
-        <Card>
-          <h2 className="heading-2 text-primary">Work</h2>
-          <p className="mt-2 text-sm text-muted">No panes configured yet.</p>
-          <Button type="button" onClick={onCreatePane} className="mt-3">
-            Create first pane
-          </Button>
-        </Card>
+      <section className="rounded-panel border border-subtle bg-elevated p-4">
+        <p className="text-sm text-muted">No pane selected.</p>
       </section>
     );
   }
 
-  if (!activePane) {
-    return (
-      <section id="project-panel-work" role="tabpanel" aria-labelledby="project-tab-work" className="space-y-4">
-        <Card className="border-danger bg-danger-subtle">
-          <h2 className="heading-2 text-danger">Pane not found</h2>
-          <p className="mt-2 text-sm text-danger">The requested pane does not exist in this project space.</p>
-          <Button type="button" variant="danger" onClick={() => onSelectPane(panes[0].id)} className="mt-3">
-            Open first available pane
-          </Button>
-        </Card>
-      </section>
+  const modules = parseModules(pane.layout_config);
+
+  const saveModules = async (nextModules: ContractModuleConfig[]) => {
+    await onUpdatePane(pane.pane_id, {
+      layout_config: {
+        ...pane.layout_config,
+        modules: serializeModules(nextModules),
+      },
+    });
+  };
+
+  const handleAddModule = (moduleType: string) => {
+    const nextModules: ContractModuleConfig[] = [
+      ...modules,
+      {
+        module_instance_id: `${moduleType}-${Date.now()}`,
+        module_type: moduleType,
+        size_tier: 'M',
+        lens: 'project',
+      },
+    ];
+    void saveModules(nextModules);
+  };
+
+  const handleRemoveModule = (moduleInstanceId: string) => {
+    const nextModules = modules.filter((module) => module.module_instance_id !== moduleInstanceId);
+    void saveModules(nextModules);
+  };
+
+  const handleSetModuleLens = (moduleInstanceId: string, lens: 'project' | 'pane_scratch') => {
+    const nextModules = modules.map((module) =>
+      module.module_instance_id === moduleInstanceId
+        ? {
+            ...module,
+            lens,
+          }
+        : module,
     );
-  }
-
-  const moduleLimitReached = activePane.modules.length >= MAX_MODULES_PER_PANE;
-  const currentUserName = memberLookup['current-user'] ?? 'Current User';
-
-  const activeMembers =
-    activePane.audienceMode === 'project'
-      ? collaborators.map((member) => member.name)
-      : activePane.audienceMode === 'personal'
-        ? [currentUserName]
-        : activePane.customMemberIds.map((memberId) => memberLookup[memberId]).filter(Boolean);
+    void saveModules(nextModules);
+  };
 
   return (
-    <section id="project-panel-work" role="tabpanel" aria-labelledby="project-tab-work" className="space-y-4">
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="space-y-4">
+      <header className="rounded-panel border border-subtle bg-elevated p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="heading-2 text-primary">Work</h2>
-            <p className="text-sm text-muted">Route-level pane selection is active at /projects/{projectId}/work/:paneId.</p>
+            <h2 className="heading-3 text-primary">{pane.name}</h2>
+            <p className="text-sm text-muted">Pane and doc access are server-gated by pane membership.</p>
           </div>
-
-          <Button type="button" size="sm" onClick={onCreatePane}>
-            Add Pane
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+              onClick={() => void onUpdatePane(pane.pane_id, { pinned: !pane.pinned })}
+            >
+              {pane.pinned ? 'Unpin' : 'Pin'}
+            </button>
+            <button
+              type="button"
+              className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+              onClick={() => onSelectPane(pane.pane_id)}
+            >
+              Open pane route
+            </button>
+          </div>
         </div>
-      </Card>
 
-      {openedFromPinnedTab && !paneSwitcherVisible ? (
-        <InlineNotice
-          title="Pinned Pane Shortcut"
-          action={
-            <Button type="button" size="sm" onClick={() => setPaneSwitcherDismissed(false)}>
-              Show pane switcher
-            </Button>
-          }
-        >
-          Pane switcher is hidden because this pane was opened from a pinned shortcut.
-        </InlineNotice>
-      ) : null}
+        <div className="mt-3">
+          <label className="flex flex-col gap-1 text-xs text-muted" htmlFor="pane-name-input">
+            Pane name
+            <input
+              id="pane-name-input"
+              defaultValue={pane.name}
+              onBlur={(event) => {
+                const nextName = event.target.value.trim();
+                if (nextName && nextName !== pane.name) {
+                  void onUpdatePane(pane.pane_id, { name: nextName });
+                }
+              }}
+              className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+            />
+          </label>
+        </div>
+      </header>
 
-      {paneSwitcherVisible ? (
-        <Card aria-label="Pane switcher">
-          <PaneSwitcher
-            panes={panes.map((pane, index) => ({
-              id: pane.id,
-              label: pane.title,
-              shortcutNumber: index + 1,
-            }))}
-            activePaneId={activePane.id}
-            onPaneChange={onSelectPane}
-            onMovePane={onMovePane}
-          />
-        </Card>
-      ) : null}
-
-      <Card aria-label="Pane header controls" className="space-y-3">
-        <PaneHeaderControls
-          paneName={activePane.title}
-          onRename={(nextValue) => onRenamePane(activePane.id, nextValue)}
-          isPinned={isPinned}
-          onPinToggle={() => onTogglePin(activePane.id)}
-          isFocusMode={focusMode}
-          onFocusToggle={() => setFocusMode((current) => !current)}
-          audience={activePane.audienceMode}
-          audienceOptions={audienceOptions}
-          onAudienceChange={(nextAudience) => onSetAudienceMode(activePane.id, nextAudience)}
-          regions={[
-            {
-              id: 'modules',
-              label: 'Organization Area',
-              enabled: activePane.modulesEnabled,
-              disabled: !activePane.workspaceEnabled && activePane.modulesEnabled,
-            },
-            {
-              id: 'workspace',
-              label: 'Creative Workspace',
-              enabled: activePane.workspaceEnabled,
-              disabled: !activePane.modulesEnabled && activePane.workspaceEnabled,
-            },
-          ]}
-          onRegionToggle={(regionId, nextEnabled) => {
-            onSetPaneRegions(activePane.id, {
-              modulesEnabled: regionId === 'modules' ? nextEnabled : activePane.modulesEnabled,
-              workspaceEnabled: regionId === 'workspace' ? nextEnabled : activePane.workspaceEnabled,
-            });
-          }}
-        />
-
-        <p className="text-xs text-muted">Members: {activeMembers.join(', ') || 'No members selected.'}</p>
-      </Card>
-
-      {activePane.audienceMode === 'custom' ? (
-        <CheckboxGroup
-          legend="Custom pane members"
-          description="Members must be chosen from project collaborators."
-        >
-          <div className="grid gap-2 sm:grid-cols-2">
-            {collaborators.map((collaborator) => {
-              const checked = activePane.customMemberIds.includes(collaborator.id);
-              return (
-                <CheckboxField
-                  key={collaborator.id}
-                  id={`custom-member-${collaborator.id}`}
-                  checked={checked}
-                  onCheckedChange={() => onToggleCustomMember(activePane.id, collaborator.id)}
-                  label={collaborator.name}
-                />
-              );
-            })}
-          </div>
-        </CheckboxGroup>
-      ) : null}
-
-      {activePane.modulesEnabled ? (
-        <Card aria-label="Organization area" className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-primary">Organization Area</h3>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted">
-                {activePane.modules.length}/{MAX_MODULES_PER_PANE}
-              </span>
-              <Button
-                ref={addModuleButtonRef}
+      <ModuleGrid
+        modules={modules}
+        onAddModule={handleAddModule}
+        onRemoveModule={handleRemoveModule}
+        onSetModuleLens={handleSetModuleLens}
+        renderModuleBody={(module) => {
+          if (module.module_type === 'table' || module.module_type === 'kanban' || module.module_type === 'calendar') {
+            return (
+              <button
                 type="button"
-                size="sm"
-                onClick={() => setModulePickerOpen(true)}
-                disabled={moduleLimitReached}
-              >
-                Add Module
-              </Button>
-            </div>
-          </div>
-
-          <ModuleGrid
-            modules={activePane.modules}
-            maxModules={MAX_MODULES_PER_PANE}
-            onAddModule={() => setModulePickerOpen(true)}
-            onDeleteModule={(moduleId) => onRemoveModule(activePane.id, moduleId)}
-            onSetModuleLens={(moduleId, nextLens) => onSetModuleLens(activePane.id, moduleId, nextLens)}
-          />
-        </Card>
-      ) : (
-        <Card aria-label="Organization area disabled">
-          <h3 className="text-sm font-semibold text-primary">Organization Area</h3>
-          <p className="mt-1 text-sm text-muted">This pane is workspace-only. Organization modules are not enabled.</p>
-        </Card>
-      )}
-
-      {focusMode && activePane.modulesEnabled ? (
-        <FocusModeToolbar
-          visible={focusMode}
-          modules={activePane.modules}
-          activeModuleId={activeFocusModuleId}
-          onActiveModuleChange={setActiveFocusModuleId}
-        />
-      ) : null}
-
-      {activePane.workspaceEnabled ? (
-        <Card aria-label="Creative workspace">
-          <h3 className="text-sm font-semibold text-primary">Creative Workspace</h3>
-          <p className="mt-1 text-xs text-muted">Typed embeds only. Deterministic node serialization boundary.</p>
-          <div className="mt-3 min-h-56 rounded-panel border border-subtle bg-surface p-4">
-            <p className="text-sm text-text">Workspace Surface</p>
-            <ul className="mt-3 space-y-1 text-xs text-muted">
-              <li>Boundary: typed embeds only (TaskRef, EventRef, FileRef, PersonRef).</li>
-              <li>Doc binding mode: {activePane.docBindingMode}.</li>
-              <li>Pane ownership: one workspace doc per pane in v1.</li>
-            </ul>
-          </div>
-        </Card>
-      ) : (
-        <Card aria-label="Creative workspace disabled">
-          <h3 className="text-sm font-semibold text-primary">Creative Workspace</h3>
-          <p className="mt-1 text-sm text-muted">This pane is modules-only. No workspace surface is enabled.</p>
-        </Card>
-      )}
-
-      <AccessibleDialog
-        open={modulePickerOpen}
-        title="Module Picker"
-        description="Select a module type to add to this pane organization area."
-        onClose={() => setModulePickerOpen(false)}
-        triggerRef={addModuleButtonRef}
-      >
-        <div className="space-y-2">
-          {moduleTemplates.map((template) => (
-            <div key={template.type} className="flex items-center justify-between gap-2 rounded-panel border border-subtle bg-surface p-3">
-              <div>
-                <p className="text-sm font-semibold text-primary">{template.label}</p>
-                <p className="text-xs text-muted">
-                  Default size {template.defaultSize} | Lens {template.defaultLens}
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="sm"
+                className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
                 onClick={() => {
-                  onAddModule(activePane.id, template);
-                  setModulePickerOpen(false);
+                  if (onOpenRecordInspector) {
+                    onOpenRecordInspector('');
+                  }
                 }}
-                disabled={moduleLimitReached}
               >
-                Add
-              </Button>
-            </div>
-          ))}
-        </div>
-      </AccessibleDialog>
+                Open inspector
+              </button>
+            );
+          }
+          return <p>{module.module_type} module</p>;
+        }}
+      />
+
+      <section className="rounded-panel border border-subtle bg-elevated p-4">
+        <h3 className="heading-4 text-primary">Workspace Doc</h3>
+        <p className="mt-1 text-sm text-muted">Doc ID: {pane.doc_id || 'missing'}</p>
+        <p className="mt-1 text-xs text-muted">
+          Collab room identity must be doc_id, and access checks must enforce project + pane membership.
+        </p>
+      </section>
     </section>
   );
 };

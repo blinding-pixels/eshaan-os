@@ -1,495 +1,2229 @@
-import { useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Navigate,
-  type NavigateFunction,
-  type SetURLSearchParams,
-  useNavigate,
-  useParams,
-  useSearchParams,
-} from 'react-router-dom';
-import { OverviewView } from '../components/project-space/OverviewView';
-import { TopNavTabs } from '../components/project-space/TopNavTabs';
-import { ToolsView } from '../components/project-space/ToolsView';
-import {
-  MAX_MODULES_PER_PANE,
-  buildClientReferences,
-  buildCollaborators,
-  createModuleId,
-  createUniquePaneId,
-  createSeedPanes,
-  getNextModuleSequence,
-  parseStoredPanes,
-} from '../components/project-space/mockProjectSpace';
-import type {
-  AudienceMode,
-  ClientReference,
-  Collaborator,
-  ModuleLens,
-  ModuleTemplate,
-  OverviewViewId,
-  TopLevelProjectTab,
-  WorkPane,
-} from '../components/project-space/types';
-import { WorkView } from '../components/project-space/WorkView';
+  addPaneMember,
+  addProjectMember,
+  attachFile,
+  createAssetRoot,
+  createAutomationRule,
+  createCollection,
+  createCollectionField,
+  createComment,
+  createDocAnchorComment,
+  createEventFromNlp,
+  createPane,
+  createRecord,
+  createView,
+  deletePane,
+  getDocSnapshot,
+  getProject,
+  getRecordDetail,
+  listAssetRoots,
+  listAssets,
+  listAutomationRules,
+  listAutomationRuns,
+  listCollectionFields,
+  listCollections,
+  listComments,
+  listNotifications,
+  listPanes,
+  listProjectMembers,
+  listTimeline,
+  listViews,
+  markNotificationRead,
+  materializeMentions,
+  postDocPresence,
+  queryCalendar,
+  queryView,
+  removePaneMember,
+  saveDocSnapshot,
+  setCommentStatus,
+  setRecordValues,
+  updatePane,
+  uploadFile,
+  type HubCollection,
+  type HubPaneSummary,
+  type HubProject,
+  type HubProjectMember,
+  type HubRecordDetail,
+  type HubRecordSummary,
+  type HubView,
+} from '../services/hubContractApi';
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
-import type { ProjectRecord } from '../types/domain';
+import { env } from '../lib/env';
+import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexicalEditor';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 
-const validOverviewViews = new Set<OverviewViewId>(['timeline', 'calendar', 'tasks']);
-
-const moveItem = <T,>(items: T[], fromIndex: number, toIndex: number): T[] => {
-  const next = [...items];
-  const [moved] = next.splice(fromIndex, 1);
-  next.splice(toIndex, 0, moved);
-  return next;
+const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
+const defaultLexicalState = {
+  root: {
+    children: [
+      {
+        children: [],
+        direction: null,
+        format: '',
+        indent: 0,
+        type: 'paragraph',
+        version: 1,
+      },
+    ],
+    direction: null,
+    format: '',
+    indent: 0,
+    type: 'root',
+    version: 1,
+  },
 };
 
-const toOverviewViewId = (value: string | null): OverviewViewId => {
-  if (value && validOverviewViews.has(value as OverviewViewId)) {
-    return value as OverviewViewId;
-  }
-  return 'timeline';
-};
-
-const readInitialPinnedPaneIds = (pinStorageKey: string, paneIds: Set<string>): string[] => {
-  if (typeof window === 'undefined') {
-    return [];
-  }
-
-  try {
-    const raw = window.localStorage.getItem(pinStorageKey);
-    if (!raw) {
-      return [];
-    }
-
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-
-    return parsed.filter((item): item is string => typeof item === 'string' && paneIds.has(item));
-  } catch {
-    return [];
-  }
-};
+type TopLevelProjectTab = 'overview' | 'work' | 'tools';
+type OverviewView = 'timeline' | 'calendar' | 'tasks';
 
 interface ProjectSpacePageProps {
   activeTab: TopLevelProjectTab;
 }
 
-interface ProjectSpaceWorkspaceProps {
-  activeTab: TopLevelProjectTab;
-  project: ProjectRecord;
-  projectId: string;
-  paneId: string | undefined;
-  collaborators: Collaborator[];
-  clients: ClientReference[];
-  sessionUserId: string;
-  searchParams: URLSearchParams;
-  setSearchParams: SetURLSearchParams;
-  navigate: NavigateFunction;
+interface CalendarEventSummary {
+  record_id: string;
+  title: string;
+  event_state: {
+    start_dt: string;
+    end_dt: string;
+    timezone: string;
+    location: string | null;
+    updated_at: string;
+  };
+  participants: Array<{ user_id: string; role: string | null }>;
 }
+
+const readPlainComment = (bodyJson: Record<string, unknown>): string => {
+  const text = bodyJson.text;
+  if (typeof text === 'string') {
+    return text;
+  }
+  const content = bodyJson.content;
+  if (typeof content === 'string') {
+    return content;
+  }
+  return JSON.stringify(bodyJson);
+};
+
+const collectLexicalNodeKeys = (candidate: unknown, output: Set<string>) => {
+  if (!candidate || typeof candidate !== 'object') {
+    return;
+  }
+
+  if (Array.isArray(candidate)) {
+    for (const item of candidate) {
+      collectLexicalNodeKeys(item, output);
+    }
+    return;
+  }
+
+  const record = candidate as Record<string, unknown>;
+  if (typeof record.key === 'string' && record.key.trim()) {
+    output.add(record.key.trim());
+  }
+
+  for (const value of Object.values(record)) {
+    if (value && typeof value === 'object') {
+      collectLexicalNodeKeys(value, output);
+    }
+  }
+};
+
+const extractNodeKeysFromLexicalState = (lexicalState: Record<string, unknown>): string[] => {
+  const keys = new Set<string>();
+  collectLexicalNodeKeys(lexicalState, keys);
+  return [...keys];
+};
+
+const toBase64 = async (file: File): Promise<string> => {
+  const arrayBuffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return window.btoa(binary);
+};
+
+const extractMentionTokens = (text: string): string[] => {
+  const matches = text.match(/@\[([^\]]+)\]\(([^)]+)\)/g) || [];
+  const userIds: string[] = [];
+  for (const match of matches) {
+    const inner = match.match(/@\[[^\]]+\]\(([^)]+)\)/);
+    if (!inner || !inner[1]) {
+      continue;
+    }
+    userIds.push(inner[1]);
+  }
+  return [...new Set(userIds)];
+};
+
+const nowLocalInput = (): string => {
+  const date = new Date();
+  const offset = date.getTimezoneOffset();
+  const local = new Date(date.getTime() - offset * 60_000);
+  return local.toISOString().slice(0, 16);
+};
+
+const ensureStarterSchema = async (
+  accessToken: string,
+  projectId: string,
+  collections: HubCollection[],
+  views: HubView[],
+): Promise<void> => {
+  let tasksCollection = collections.find((collection) => collection.name.toLowerCase() === 'tasks');
+  if (!tasksCollection) {
+    const createdCollection = await createCollection(accessToken, projectId, {
+      name: 'Tasks',
+      icon: 'check-square',
+      color: 'amber',
+    });
+    tasksCollection = {
+      collection_id: createdCollection.collection_id,
+      project_id: projectId,
+      name: 'Tasks',
+      icon: 'check-square',
+      color: 'amber',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    await createCollectionField(accessToken, tasksCollection.collection_id, {
+      name: 'Status',
+      type: 'select',
+      config: {
+        options: ['todo', 'in_progress', 'done'],
+      },
+      sort_order: 1,
+    });
+    await createCollectionField(accessToken, tasksCollection.collection_id, {
+      name: 'Lane',
+      type: 'select',
+      config: {
+        options: ['Backlog', 'Doing', 'Done'],
+      },
+      sort_order: 2,
+    });
+    await createCollectionField(accessToken, tasksCollection.collection_id, {
+      name: 'Due',
+      type: 'date',
+      config: {},
+      sort_order: 3,
+    });
+    await createCollectionField(accessToken, tasksCollection.collection_id, {
+      name: 'Assignee',
+      type: 'person',
+      config: {},
+      sort_order: 4,
+    });
+  }
+
+  const currentViews = views.filter((view) => view.collection_id === tasksCollection.collection_id);
+  if (!currentViews.some((view) => view.type === 'table')) {
+    await createView(accessToken, projectId, {
+      collection_id: tasksCollection.collection_id,
+      type: 'table',
+      name: 'Tasks Table',
+      config: {
+        visible_field_ids: [],
+      },
+    });
+  }
+
+  if (!currentViews.some((view) => view.type === 'kanban')) {
+    const fields = await listCollectionFields(accessToken, tasksCollection.collection_id);
+    const laneField = fields.find((field) => field.name.toLowerCase() === 'lane');
+    await createView(accessToken, projectId, {
+      collection_id: tasksCollection.collection_id,
+      type: 'kanban',
+      name: 'Tasks Board',
+      config: {
+        group_by_field_id: laneField?.field_id || '',
+      },
+    });
+  }
+};
 
 const ProjectSpaceWorkspace = ({
   activeTab,
   project,
-  projectId,
-  paneId,
-  collaborators,
-  clients,
+  panes,
+  setPanes,
+  projectMembers,
+  accessToken,
   sessionUserId,
-  searchParams,
-  setSearchParams,
-  navigate,
-}: ProjectSpaceWorkspaceProps) => {
-  const collaboratorIds = useMemo(() => collaborators.map((member) => member.id), [collaborators]);
-  const paneStorageKey = useMemo(() => `project-space:panes:${projectId}`, [projectId]);
-  const pinStorageKey = useMemo(() => `project-space:pins:${sessionUserId}:${projectId}`, [projectId, sessionUserId]);
+  refreshProjectData,
+  timeline,
+  setTimeline,
+}: {
+  activeTab: TopLevelProjectTab;
+  project: HubProject;
+  panes: HubPaneSummary[];
+  setPanes: React.Dispatch<React.SetStateAction<HubPaneSummary[]>>;
+  projectMembers: HubProjectMember[];
+  accessToken: string;
+  sessionUserId: string;
+  refreshProjectData: () => Promise<void>;
+  timeline: Array<{
+    timeline_event_id: string;
+    event_type: string;
+    primary_entity_type: string;
+    primary_entity_id: string;
+    summary_json: Record<string, unknown>;
+    created_at: string;
+  }>;
+  setTimeline: React.Dispatch<
+    React.SetStateAction<
+      Array<{
+        timeline_event_id: string;
+        event_type: string;
+        primary_entity_type: string;
+        primary_entity_id: string;
+        summary_json: Record<string, unknown>;
+        created_at: string;
+      }>
+    >
+  >;
+}) => {
+  const { paneId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
 
-  const [panes, setPanes] = useState<WorkPane[]>(() => {
-    if (typeof window === 'undefined') {
-      return createSeedPanes(project.id, collaboratorIds);
+  const [overviewView, setOverviewView] = useState<OverviewView>(() => {
+    const value = searchParams.get('view');
+    if (value === 'calendar' || value === 'tasks') {
+      return value;
     }
-
-    const stored = parseStoredPanes(window.localStorage.getItem(paneStorageKey), collaboratorIds);
-    const seed = createSeedPanes(project.id, collaboratorIds);
-    return stored || seed;
+    return 'timeline';
   });
 
-  const [pinnedPaneIds, setPinnedPaneIds] = useState<string[]>(() => {
-    const paneIds = new Set(panes.map((pane) => pane.id));
-    return readInitialPinnedPaneIds(pinStorageKey, paneIds);
-  });
+  const [creatingPaneName, setCreatingPaneName] = useState('');
+  const [showPaneSwitcher, setShowPaneSwitcher] = useState(searchParams.get('pinned') !== '1');
+  const [paneMutationError, setPaneMutationError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || panes.length === 0) {
-      return;
+  const [collections, setCollections] = useState<HubCollection[]>([]);
+  const [views, setViews] = useState<HubView[]>([]);
+  const [tableViewId, setTableViewId] = useState('');
+  const [kanbanViewId, setKanbanViewId] = useState('');
+  const [tableRecords, setTableRecords] = useState<HubRecordSummary[]>([]);
+  const [tableSchema, setTableSchema] = useState<{ collection_id: string; name: string; fields: Array<{ field_id: string; name: string; type: string; config: Record<string, unknown>; sort_order: number }> } | null>(null);
+  const [kanbanRecords, setKanbanRecords] = useState<HubRecordSummary[]>([]);
+  const [kanbanSchema, setKanbanSchema] = useState<{ collection_id: string; name: string; fields: Array<{ field_id: string; name: string; type: string; config: Record<string, unknown>; sort_order: number }> } | null>(null);
+  const [recordsLoading, setRecordsLoading] = useState(false);
+  const [recordsError, setRecordsError] = useState<string | null>(null);
+  const [newCollectionName, setNewCollectionName] = useState('Tasks');
+  const [newRecordTitle, setNewRecordTitle] = useState('');
+
+  const [calendarMode, setCalendarMode] = useState<'relevant' | 'all'>('relevant');
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventSummary[]>([]);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const [newEventTitle, setNewEventTitle] = useState('');
+  const [newEventStart, setNewEventStart] = useState(nowLocalInput());
+  const [newEventEnd, setNewEventEnd] = useState(nowLocalInput());
+  const [newEventParticipants, setNewEventParticipants] = useState<string[]>([]);
+
+  const [inspectorRecordId, setInspectorRecordId] = useState<string | null>(null);
+  const [inspectorRecord, setInspectorRecord] = useState<HubRecordDetail | null>(null);
+  const [inspectorLoading, setInspectorLoading] = useState(false);
+  const [inspectorError, setInspectorError] = useState<string | null>(null);
+  const [inspectorCommentText, setInspectorCommentText] = useState('');
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [savingValues, setSavingValues] = useState(false);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+
+  const [docComments, setDocComments] = useState<
+    Array<{
+      comment_id: string;
+      doc_id?: string;
+      body_json: Record<string, unknown>;
+      status: 'open' | 'resolved';
+      author_user_id: string;
+      created_at: string;
+      anchor_payload?: {
+        kind: 'node';
+        nodeKey: string;
+        context?: Record<string, unknown> | null;
+      };
+      is_orphaned?: boolean;
+    }>
+  >([]);
+  const [orphanedDocComments, setOrphanedDocComments] = useState<
+    Array<{
+      comment_id: string;
+      doc_id?: string;
+      body_json: Record<string, unknown>;
+      status: 'open' | 'resolved';
+      author_user_id: string;
+      created_at: string;
+      anchor_payload?: {
+        kind: 'node';
+        nodeKey: string;
+        context?: Record<string, unknown> | null;
+      };
+      is_orphaned?: boolean;
+    }>
+  >([]);
+  const [docCommentText, setDocCommentText] = useState('');
+  const [selectedDocNodeKey, setSelectedDocNodeKey] = useState<string | null>(null);
+  const [uploadingDocAsset, setUploadingDocAsset] = useState(false);
+  const [pendingDocAssetEmbed, setPendingDocAssetEmbed] = useState<{ embed_id: string; label: string; reference: string } | null>(null);
+
+  const [notifications, setNotifications] = useState<
+    Array<{
+      notification_id: string;
+      project_id: string;
+      user_id: string;
+      reason: string;
+      entity_type: string;
+      entity_id: string;
+      payload_json: Record<string, unknown>;
+      read_at: string | null;
+      created_at: string;
+    }>
+  >([]);
+  const [assetRoots, setAssetRoots] = useState<
+    Array<{
+      asset_root_id: string;
+      project_id: string;
+      provider: string;
+      root_path: string;
+      connection_ref: Record<string, unknown> | null;
+      created_at: string;
+      updated_at: string;
+    }>
+  >([]);
+  const [assetEntries, setAssetEntries] = useState<Array<{ name: string; path: string }>>([]);
+  const [assetWarning, setAssetWarning] = useState<string | undefined>(undefined);
+  const [newAssetRootPath, setNewAssetRootPath] = useState('/');
+
+  const [automationRules, setAutomationRules] = useState<
+    Array<{ automation_rule_id: string; name: string; enabled: boolean; trigger_json: Record<string, unknown>; actions_json: unknown[] }>
+  >([]);
+  const [automationRuns, setAutomationRuns] = useState<
+    Array<{ automation_run_id: string; automation_rule_id: string; status: string; started_at: string; finished_at: string | null }>
+  >([]);
+
+  const activePane = useMemo(
+    () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
+    [paneId, panes],
+  );
+
+  const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
+  const openedFromPinned = searchParams.get('pinned') === '1';
+
+  const availableMentionTargets = useMemo(
+    () => projectMembers.filter((member) => member.user_id !== sessionUserId),
+    [projectMembers, sessionUserId],
+  );
+
+  const mentionSuggestions = useMemo(() => {
+    const query = mentionQuery.trim().toLowerCase();
+    if (!query) {
+      return availableMentionTargets.slice(0, 6);
     }
+    return availableMentionTargets
+      .filter((member) => member.display_name.toLowerCase().includes(query) || member.email?.toLowerCase().includes(query))
+      .slice(0, 6);
+  }, [availableMentionTargets, mentionQuery]);
 
-    window.localStorage.setItem(paneStorageKey, JSON.stringify(panes));
-  }, [paneStorageKey, panes]);
+  const activePaneDocId = activePane?.doc_id || null;
 
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    window.localStorage.setItem(pinStorageKey, JSON.stringify(pinnedPaneIds));
-  }, [pinStorageKey, pinnedPaneIds]);
-
-  const activePaneId = useMemo(() => {
-    if (activeTab !== 'work') {
+  const collabSession = useMemo(() => {
+    if (!activePaneDocId) {
       return null;
     }
 
-    if (paneId && panes.some((pane) => pane.id === paneId)) {
-      return paneId;
+    return {
+      roomId: activePaneDocId,
+      websocketUrl: env.hubCollabWsUrl,
+      token: accessToken,
+      expiresAt: '',
+    };
+  }, [activePaneDocId, accessToken]);
+  const docSnapshotSaveTimerRef = useRef<number | null>(null);
+  const docSnapshotVersionRef = useRef(0);
+  const lastDocSnapshotHashRef = useRef('');
+
+  const refreshViewsAndRecords = useCallback(async () => {
+    setRecordsLoading(true);
+    setRecordsError(null);
+    try {
+      const nextCollections = await listCollections(accessToken, project.project_id);
+      setCollections(nextCollections);
+
+      for (const collection of nextCollections) {
+        await listCollectionFields(accessToken, collection.collection_id);
+      }
+
+      const nextViews = await listViews(accessToken, project.project_id);
+      setViews(nextViews);
+
+      const nextTableView = nextViews.find((view) => view.type === 'table');
+      const nextKanbanView = nextViews.find((view) => view.type === 'kanban');
+      if (nextTableView) {
+        setTableViewId(nextTableView.view_id);
+        const tableQuery = await queryView(accessToken, {
+          view_id: nextTableView.view_id,
+          pagination: {
+            limit: 200,
+          },
+        });
+        setTableSchema(tableQuery.schema);
+        setTableRecords(tableQuery.records);
+      } else {
+        setTableSchema(null);
+        setTableRecords([]);
+      }
+
+      if (nextKanbanView) {
+        setKanbanViewId(nextKanbanView.view_id);
+        const kanbanQuery = await queryView(accessToken, {
+          view_id: nextKanbanView.view_id,
+          pagination: {
+            limit: 200,
+          },
+        });
+        setKanbanSchema(kanbanQuery.schema);
+        setKanbanRecords(kanbanQuery.records);
+      } else {
+        setKanbanSchema(null);
+        setKanbanRecords([]);
+      }
+    } catch (error) {
+      setRecordsError(error instanceof Error ? error.message : 'Failed to load collections, views, and records.');
+    } finally {
+      setRecordsLoading(false);
+    }
+  }, [accessToken, project.project_id]);
+
+  const refreshCalendar = useCallback(async () => {
+    setCalendarLoading(true);
+    try {
+      const result = await queryCalendar(accessToken, project.project_id, calendarMode);
+      setCalendarEvents(result.events);
+    } finally {
+      setCalendarLoading(false);
+    }
+  }, [accessToken, project.project_id, calendarMode]);
+
+  const refreshDocComments = useCallback(async () => {
+    if (!activePaneDocId) {
+      setDocComments([]);
+      setOrphanedDocComments([]);
+      return;
     }
 
-    return panes[0]?.id ?? null;
-  }, [activeTab, paneId, panes]);
+    const response = await listComments(accessToken, {
+      project_id: project.project_id,
+      doc_id: activePaneDocId,
+    });
 
-  const serializedSearch = searchParams.toString();
+    setDocComments(
+      response.comments.map((comment) => ({
+        comment_id: comment.comment_id,
+        doc_id: comment.doc_id,
+        body_json: comment.body_json,
+        status: comment.status,
+        author_user_id: comment.author_user_id,
+        created_at: comment.created_at,
+        anchor_payload: comment.anchor_payload,
+        is_orphaned: comment.is_orphaned,
+      })),
+    );
+    setOrphanedDocComments(
+      response.orphaned_comments.map((comment) => ({
+        comment_id: comment.comment_id,
+        doc_id: comment.doc_id,
+        body_json: comment.body_json,
+        status: comment.status,
+        author_user_id: comment.author_user_id,
+        created_at: comment.created_at,
+        anchor_payload: comment.anchor_payload,
+        is_orphaned: comment.is_orphaned,
+      })),
+    );
+  }, [accessToken, activePaneDocId, project.project_id]);
+
+  const refreshToolsData = useCallback(async () => {
+    const [nextNotifications, nextAssetRoots, nextAutomationRules, nextAutomationRuns] = await Promise.all([
+      listNotifications(accessToken),
+      listAssetRoots(accessToken, project.project_id),
+      listAutomationRules(accessToken, project.project_id),
+      listAutomationRuns(accessToken, project.project_id),
+    ]);
+    setNotifications(nextNotifications);
+    setAssetRoots(nextAssetRoots);
+    setAutomationRules(nextAutomationRules);
+    setAutomationRuns(nextAutomationRuns);
+  }, [accessToken, project.project_id]);
 
   useEffect(() => {
-    if (activeTab !== 'work' || panes.length === 0 || !projectId) {
+    if (activeTab !== 'work') {
+      return;
+    }
+    if (activePane && activePane.pane_id !== paneId) {
+      const nextPath = `/projects/${project.project_id}/work/${activePane.pane_id}`;
+      const query = searchParams.toString();
+      navigate(query ? `${nextPath}?${query}` : nextPath, { replace: true });
+    }
+  }, [activePane, activeTab, navigate, paneId, project.project_id, searchParams]);
+
+  useEffect(() => {
+    if (activeTab === 'overview') {
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set('view', overviewView);
+        return next;
+      }, { replace: true });
+    }
+  }, [activeTab, overviewView, setSearchParams]);
+
+  useEffect(() => {
+    if (activePane?.members.length) {
+      setNewEventParticipants(activePane.members.map((member) => member.user_id));
+    }
+  }, [activePane?.members]);
+
+  useEffect(() => {
+    lastDocSnapshotHashRef.current = '';
+    setSelectedDocNodeKey(null);
+    if (docSnapshotSaveTimerRef.current !== null) {
+      window.clearTimeout(docSnapshotSaveTimerRef.current);
+      docSnapshotSaveTimerRef.current = null;
+    }
+  }, [activePaneDocId]);
+
+  useEffect(() => {
+    void refreshViewsAndRecords();
+  }, [refreshViewsAndRecords]);
+
+  useEffect(() => {
+    void refreshCalendar();
+  }, [refreshCalendar]);
+
+  useEffect(() => {
+    void refreshDocComments();
+  }, [refreshDocComments]);
+
+  useEffect(() => {
+    void refreshToolsData();
+  }, [refreshToolsData]);
+
+  useEffect(() => {
+    if (!activePaneDocId) {
       return;
     }
 
-    if (!paneId || !panes.some((pane) => pane.id === paneId)) {
-      const nextPath = `/projects/${projectId}/work/${panes[0].id}`;
-      navigate(serializedSearch ? `${nextPath}?${serializedSearch}` : nextPath, { replace: true });
+    const syncPresence = async () => {
+      try {
+        const doc = await getDocSnapshot(accessToken, activePaneDocId);
+        docSnapshotVersionRef.current = doc.snapshot_version;
+        await postDocPresence(accessToken, activePaneDocId, {
+          surface: activeTab,
+          pane_id: activePane?.pane_id,
+        });
+      } catch {
+        // best-effort presence
+      }
+    };
+
+    void syncPresence();
+    const timer = window.setInterval(() => {
+      void syncPresence();
+    }, 15_000);
+
+    return () => {
+      window.clearInterval(timer);
+      if (docSnapshotSaveTimerRef.current !== null) {
+        window.clearTimeout(docSnapshotSaveTimerRef.current);
+        docSnapshotSaveTimerRef.current = null;
+      }
+    };
+  }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
+
+  const openInspector = async (recordId: string) => {
+    setInspectorRecordId(recordId);
+    setInspectorLoading(true);
+    setInspectorError(null);
+    try {
+      const record = await getRecordDetail(accessToken, recordId);
+      setInspectorRecord(record);
+    } catch (error) {
+      setInspectorRecord(null);
+      setInspectorError(error instanceof Error ? error.message : 'Failed to load record detail.');
+    } finally {
+      setInspectorLoading(false);
     }
-  }, [activeTab, navigate, paneId, panes, projectId, serializedSearch]);
+  };
 
-  const openedFromPinnedTab = activeTab === 'work' && searchParams.get('pinned') === '1';
+  const closeInspector = () => {
+    setInspectorRecordId(null);
+    setInspectorRecord(null);
+    setInspectorCommentText('');
+    setMentionQuery('');
+  };
 
-  const pinnedPanes = useMemo(
-    () => pinnedPaneIds.map((id) => panes.find((pane) => pane.id === id)).filter((pane): pane is WorkPane => Boolean(pane)),
-    [panes, pinnedPaneIds],
+  const onDocEditorChange = useCallback(
+    (payload: { lexicalState: Record<string, unknown>; plainText: string }) => {
+      if (!activePaneDocId) {
+        return;
+      }
+
+      const nodeKeys = extractNodeKeysFromLexicalState(payload.lexicalState);
+      const snapshotPayload = {
+        lexical_state: payload.lexicalState,
+        plain_text: payload.plainText,
+        node_keys: nodeKeys,
+      };
+      const nextHash = JSON.stringify(snapshotPayload);
+      if (nextHash === lastDocSnapshotHashRef.current) {
+        return;
+      }
+      lastDocSnapshotHashRef.current = nextHash;
+
+      if (docSnapshotSaveTimerRef.current !== null) {
+        window.clearTimeout(docSnapshotSaveTimerRef.current);
+      }
+
+      docSnapshotSaveTimerRef.current = window.setTimeout(() => {
+        void saveDocSnapshot(accessToken, activePaneDocId, {
+          snapshot_payload: snapshotPayload,
+        })
+          .then((result) => {
+            docSnapshotVersionRef.current = result.snapshot_version;
+          })
+          .catch(() => {
+            // best-effort doc metadata persistence for comment anchoring
+          });
+      }, 600);
+    },
+    [accessToken, activePaneDocId],
   );
 
-  const navigateToTab = (tab: TopLevelProjectTab) => {
-    if (!projectId) {
+  const updatePaneInState = (nextPane: HubPaneSummary) => {
+    setPanes((current) => current.map((pane) => (pane.pane_id === nextPane.pane_id ? nextPane : pane)));
+  };
+
+  const onCreatePane = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = creatingPaneName.trim();
+    if (!trimmed) {
+      setPaneMutationError('Pane name is required.');
       return;
     }
 
-    if (tab === 'overview') {
-      navigate(`/projects/${projectId}/overview`);
-      return;
-    }
-
-    if (tab === 'tools') {
-      navigate(`/projects/${projectId}/tools`);
-      return;
-    }
-
-    const targetPaneId = activePaneId || panes[0]?.id;
-    if (!targetPaneId) {
-      return;
-    }
-
-    navigate(`/projects/${projectId}/work/${targetPaneId}`);
-  };
-
-  const openPinnedPane = (targetPaneId: string) => {
-    navigate(`/projects/${projectId}/work/${targetPaneId}?pinned=1`);
-  };
-
-  const selectPane = (targetPaneId: string) => {
-    navigate(`/projects/${projectId}/work/${targetPaneId}`);
-  };
-
-  const createPane = () => {
-    setPanes((current) => {
-      const nextCount = current.length + 1;
-      const title = `New Pane ${nextCount}`;
-      const nextPaneId = createUniquePaneId(title, new Set(current.map((pane) => pane.id)));
-      const nextPane: WorkPane = {
-        id: nextPaneId,
-        title,
-        audienceMode: 'project',
-        customMemberIds: [],
-        modulesEnabled: true,
-        workspaceEnabled: true,
-        docBindingMode: 'owned',
-        modules: [],
-      };
-
-      window.setTimeout(() => {
-        navigate(`/projects/${projectId}/work/${nextPane.id}`);
-      }, 0);
-
-      return [...current, nextPane];
-    });
-  };
-
-  const movePane = (targetPaneId: string, direction: 'up' | 'down') => {
-    setPanes((current) => {
-      const index = current.findIndex((pane) => pane.id === targetPaneId);
-      if (index < 0) {
-        return current;
-      }
-
-      const toIndex = direction === 'up' ? index - 1 : index + 1;
-      if (toIndex < 0 || toIndex >= current.length) {
-        return current;
-      }
-
-      return moveItem(current, index, toIndex);
-    });
-  };
-
-  const renamePane = (targetPaneId: string, title: string) => {
-    const nextTitle = title.trim();
-    if (!nextTitle) {
-      return;
-    }
-
-    setPanes((current) =>
-      current.map((pane) =>
-        pane.id === targetPaneId
-          ? {
-              ...pane,
-              title: nextTitle,
-            }
-          : pane,
-      ),
-    );
-  };
-
-  const setAudienceMode = (targetPaneId: string, mode: AudienceMode) => {
-    setPanes((current) =>
-      current.map((pane) => {
-        if (pane.id !== targetPaneId) {
-          return pane;
-        }
-
-        if (mode === 'project') {
-          return {
-            ...pane,
-            audienceMode: mode,
-            customMemberIds: [],
-          };
-        }
-
-        if (mode === 'personal') {
-          return {
-            ...pane,
-            audienceMode: mode,
-            customMemberIds: ['current-user'],
-          };
-        }
-
-        return {
-          ...pane,
-          audienceMode: mode,
-          customMemberIds: pane.customMemberIds.length > 0 ? pane.customMemberIds : ['current-user'],
-        };
-      }),
-    );
-  };
-
-  const toggleCustomMember = (targetPaneId: string, collaboratorId: string) => {
-    setPanes((current) =>
-      current.map((pane) => {
-        if (pane.id !== targetPaneId || pane.audienceMode !== 'custom') {
-          return pane;
-        }
-
-        const included = pane.customMemberIds.includes(collaboratorId);
-        const nextMembers = included
-          ? pane.customMemberIds.filter((member) => member !== collaboratorId)
-          : [...pane.customMemberIds, collaboratorId];
-
-        return {
-          ...pane,
-          customMemberIds: nextMembers,
-        };
-      }),
-    );
-  };
-
-  const togglePinPane = (targetPaneId: string) => {
-    setPinnedPaneIds((current) => {
-      const next = current.includes(targetPaneId)
-        ? current.filter((paneValue) => paneValue !== targetPaneId)
-        : [...current, targetPaneId];
-
-      if (current.includes(targetPaneId) && openedFromPinnedTab && activePaneId === targetPaneId) {
-        window.setTimeout(() => {
-          navigate(`/projects/${projectId}/work/${targetPaneId}`, { replace: true });
-        }, 0);
-      }
-
-      return next;
-    });
-  };
-
-  const addModule = (targetPaneId: string, template: ModuleTemplate) => {
-    setPanes((current) =>
-      current.map((pane) => {
-        if (pane.id !== targetPaneId || pane.modules.length >= MAX_MODULES_PER_PANE) {
-          return pane;
-        }
-
-        const count = getNextModuleSequence(pane, template.type);
-        return {
-          ...pane,
+    setPaneMutationError(null);
+    try {
+      const nextPane = await createPane(accessToken, project.project_id, {
+        name: trimmed,
+        sort_order: panes.length + 1,
+        pinned: false,
+        layout_config: {
+          modules_enabled: true,
+          workspace_enabled: true,
+          doc_binding_mode: 'owned',
           modules: [
-            ...pane.modules,
             {
-              id: createModuleId(pane.id, template.type, count),
-              type: template.type,
-              label: template.label,
-              size: template.defaultSize,
-              lens: template.defaultLens,
+              module_type: 'table',
+              size_tier: 'L',
+              lens: 'project',
+            },
+            {
+              module_type: 'kanban',
+              size_tier: 'L',
+              lens: 'project',
+            },
+            {
+              module_type: 'calendar',
+              size_tier: 'M',
+              lens: 'project',
             },
           ],
-        };
-      }),
-    );
+        },
+        member_user_ids: [sessionUserId],
+      });
+
+      setPanes((current) => [...current, nextPane].sort((a, b) => a.sort_order - b.sort_order));
+      setCreatingPaneName('');
+      navigate(`/projects/${project.project_id}/work/${nextPane.pane_id}`);
+      await refreshProjectData();
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      setTimeline(nextTimeline);
+    } catch (error) {
+      setPaneMutationError(error instanceof Error ? error.message : 'Failed to create pane.');
+    }
   };
 
-  const setModuleLens = (targetPaneId: string, moduleId: string, nextLens: ModuleLens) => {
-    setPanes((current) =>
-      current.map((pane) => {
-        if (pane.id !== targetPaneId) {
-          return pane;
-        }
+  const onRenamePane = async (pane: HubPaneSummary, nextName: string) => {
+    const trimmed = nextName.trim();
+    if (!trimmed || trimmed === pane.name) {
+      return;
+    }
 
-        return {
-          ...pane,
-          modules: pane.modules.map((module) =>
-            module.id === moduleId
-              ? {
-                  ...module,
-                  lens: nextLens,
-                }
-              : module,
-          ),
-        };
-      }),
-    );
+    try {
+      const updated = await updatePane(accessToken, pane.pane_id, {
+        name: trimmed,
+      });
+      updatePaneInState(updated);
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      setTimeline(nextTimeline);
+    } catch (error) {
+      setPaneMutationError(error instanceof Error ? error.message : 'Failed to rename pane.');
+    }
   };
 
-  const setPaneRegions = (
-    targetPaneId: string,
-    nextRegions: { modulesEnabled: boolean; workspaceEnabled: boolean },
-  ) => {
-    setPanes((current) =>
-      current.map((pane) => {
-        if (pane.id !== targetPaneId) {
-          return pane;
-        }
+  const onMovePane = async (pane: HubPaneSummary, direction: 'up' | 'down') => {
+    const ordered = [...panes].sort((a, b) => a.sort_order - b.sort_order);
+    const index = ordered.findIndex((entry) => entry.pane_id === pane.pane_id);
+    if (index < 0) {
+      return;
+    }
 
-        // Contract guard: a pane can be modules-only or workspace-only, but not fully empty.
-        if (!nextRegions.modulesEnabled && !nextRegions.workspaceEnabled) {
-          return {
-            ...pane,
-            modulesEnabled: true,
-            workspaceEnabled: false,
-          };
-        }
+    const nextIndex = direction === 'up' ? index - 1 : index + 1;
+    if (nextIndex < 0 || nextIndex >= ordered.length) {
+      return;
+    }
 
-        return {
-          ...pane,
-          modulesEnabled: nextRegions.modulesEnabled,
-          workspaceEnabled: nextRegions.workspaceEnabled,
-        };
-      }),
-    );
+    const target = ordered[nextIndex];
+    await updatePane(accessToken, pane.pane_id, { sort_order: target.sort_order });
+    await updatePane(accessToken, target.pane_id, { sort_order: pane.sort_order });
+
+    await refreshProjectData();
   };
 
-  const removeModule = (targetPaneId: string, moduleId: string) => {
-    setPanes((current) =>
-      current.map((pane) =>
-        pane.id === targetPaneId
-          ? {
-              ...pane,
-              modules: pane.modules.filter((module) => module.id !== moduleId),
-            }
-          : pane,
-      ),
-    );
+  const onTogglePinned = async (pane: HubPaneSummary) => {
+    const updated = await updatePane(accessToken, pane.pane_id, { pinned: !pane.pinned });
+    updatePaneInState(updated);
   };
 
-  const activeOverviewView = toOverviewViewId(searchParams.get('view'));
-
-  const setOverviewView = (viewId: OverviewViewId) => {
-    setSearchParams({ view: viewId }, { replace: true });
+  const onDeletePane = async (pane: HubPaneSummary) => {
+    await deletePane(accessToken, pane.pane_id);
+    setPanes((current) => current.filter((entry) => entry.pane_id !== pane.pane_id));
+    if (activePane?.pane_id === pane.pane_id) {
+      const fallback = panes.find((entry) => entry.pane_id !== pane.pane_id);
+      navigate(fallback ? `/projects/${project.project_id}/work/${fallback.pane_id}` : `/projects/${project.project_id}/overview`);
+    }
   };
+
+  const onTogglePaneMember = async (pane: HubPaneSummary, userId: string) => {
+    const isMember = pane.members.some((member) => member.user_id === userId);
+    if (isMember) {
+      await removePaneMember(accessToken, pane.pane_id, userId);
+    } else {
+      await addPaneMember(accessToken, pane.pane_id, userId);
+    }
+
+    const refreshed = await listPanes(accessToken, project.project_id);
+    setPanes(refreshed);
+  };
+
+  const onCreateCollection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = newCollectionName.trim();
+    if (!name) {
+      return;
+    }
+
+    await createCollection(accessToken, project.project_id, {
+      name,
+      icon: 'table',
+      color: 'slate',
+    });
+    setNewCollectionName('');
+    await refreshViewsAndRecords();
+  };
+
+  const onCreateTaskStarter = async () => {
+    await ensureStarterSchema(accessToken, project.project_id, collections, views);
+    await refreshViewsAndRecords();
+  };
+
+  const onCreateRecord = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!tableSchema) {
+      return;
+    }
+
+    const title = newRecordTitle.trim();
+    if (!title) {
+      return;
+    }
+
+    const laneField = tableSchema.fields.find((field) => field.name.toLowerCase() === 'lane');
+    const statusField = tableSchema.fields.find((field) => field.name.toLowerCase() === 'status');
+    const values: Record<string, unknown> = {};
+    if (laneField) {
+      values[laneField.field_id] = 'Backlog';
+    }
+    if (statusField) {
+      values[statusField.field_id] = 'todo';
+    }
+
+    await createRecord(accessToken, project.project_id, {
+      collection_id: tableSchema.collection_id,
+      title,
+      values,
+      capability_types: ['task'],
+      task_state: {
+        status: 'todo',
+      },
+    });
+    setNewRecordTitle('');
+    await refreshViewsAndRecords();
+    const nextTimeline = await listTimeline(accessToken, project.project_id);
+    setTimeline(nextTimeline);
+  };
+
+  const onMoveKanbanCard = async (recordId: string, fieldId: string, value: string) => {
+    await setRecordValues(accessToken, recordId, {
+      [fieldId]: value,
+    });
+    await refreshViewsAndRecords();
+  };
+
+  const onCreateCalendarEvent = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const title = newEventTitle.trim();
+    if (!title || !newEventStart || !newEventEnd) {
+      return;
+    }
+
+    const created = await createEventFromNlp(accessToken, project.project_id, {
+      pane_id: activePane?.pane_id,
+      title,
+      start_dt: new Date(newEventStart).toISOString(),
+      end_dt: new Date(newEventEnd).toISOString(),
+      participants_user_ids: newEventParticipants,
+      nlp_fields_json: {
+        source: 'manual-form',
+      },
+    });
+
+    setNewEventTitle('');
+    await refreshCalendar();
+    const nextTimeline = await listTimeline(accessToken, project.project_id);
+    setTimeline(nextTimeline);
+    await openInspector(created.record.record_id);
+  };
+
+  const onSaveRecordField = async (fieldId: string, rawValue: string) => {
+    if (!inspectorRecord) {
+      return;
+    }
+
+    setSavingValues(true);
+    try {
+      await setRecordValues(accessToken, inspectorRecord.record_id, {
+        [fieldId]: rawValue,
+      });
+      const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+      setInspectorRecord(refreshed);
+      await refreshViewsAndRecords();
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      setTimeline(nextTimeline);
+    } finally {
+      setSavingValues(false);
+    }
+  };
+
+  const onAddRecordComment = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!inspectorRecord) {
+      return;
+    }
+
+    const text = inspectorCommentText.trim();
+    if (!text) {
+      return;
+    }
+
+    const mentionUserIds = extractMentionTokens(text);
+    const created = await createComment(accessToken, {
+      project_id: project.project_id,
+      target_entity_type: 'record',
+      target_entity_id: inspectorRecord.record_id,
+      body_json: {
+        text,
+      },
+      mention_user_ids: mentionUserIds,
+    });
+
+    if (mentionUserIds.length > 0) {
+      await materializeMentions(accessToken, {
+        project_id: project.project_id,
+        source_entity_type: 'comment',
+        source_entity_id: created.comment_id,
+        mentions: mentionUserIds.map((userId) => ({
+          target_entity_type: 'user',
+          target_entity_id: userId,
+          context: {
+            surface: 'record_inspector',
+          },
+        })),
+      });
+    }
+
+    setInspectorCommentText('');
+    setMentionQuery('');
+    const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+    setInspectorRecord(refreshed);
+    const nextTools = await listNotifications(accessToken);
+    setNotifications(nextTools);
+  };
+
+  const onInsertMention = (member: HubProjectMember) => {
+    const snippet = `@[${member.display_name}](${member.user_id})`;
+    setInspectorCommentText((current) => `${current}${current.endsWith(' ') || current.length === 0 ? '' : ' '}${snippet} `);
+    setMentionQuery('');
+  };
+
+  const onAttachFile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!inspectorRecord) {
+      return;
+    }
+
+    const form = event.currentTarget;
+    const input = form.elements.namedItem('attachment-file') as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    const base64 = await toBase64(file);
+
+    setUploadingAttachment(true);
+    try {
+      const uploaded = await uploadFile(accessToken, {
+        project_id: project.project_id,
+        name: file.name,
+        mime_type: file.type || 'application/octet-stream',
+        content_base64: base64,
+        path: 'Uploads',
+      });
+
+      await attachFile(accessToken, {
+        project_id: project.project_id,
+        entity_type: 'record',
+        entity_id: inspectorRecord.record_id,
+        provider: uploaded.file.provider,
+        asset_root_id: uploaded.file.asset_root_id,
+        asset_path: uploaded.file.asset_path,
+        name: uploaded.file.name,
+        mime_type: uploaded.file.mime_type,
+        size_bytes: uploaded.file.size_bytes,
+        metadata: {},
+      });
+
+      const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+      setInspectorRecord(refreshed);
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      setTimeline(nextTimeline);
+    } finally {
+      setUploadingAttachment(false);
+      form.reset();
+    }
+  };
+
+  const onUploadDocAsset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!activePaneDocId) {
+      return;
+    }
+
+    const form = event.currentTarget;
+    const input = form.elements.namedItem('doc-asset-file') as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    const base64 = await toBase64(file);
+    setUploadingDocAsset(true);
+    try {
+      const uploaded = await uploadFile(accessToken, {
+        project_id: project.project_id,
+        name: file.name,
+        mime_type: file.type || 'application/octet-stream',
+        content_base64: base64,
+        path: 'Uploads',
+      });
+
+      setPendingDocAssetEmbed({
+        embed_id: `embed-${Date.now()}`,
+        label: uploaded.file.name,
+        reference: uploaded.file.proxy_url,
+      });
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      setTimeline(nextTimeline);
+    } finally {
+      setUploadingDocAsset(false);
+      form.reset();
+    }
+  };
+
+  const onAddDocComment = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!activePaneDocId || !selectedDocNodeKey) {
+      return;
+    }
+
+    const text = docCommentText.trim();
+    if (!text) {
+      return;
+    }
+
+    await createDocAnchorComment(accessToken, {
+      project_id: project.project_id,
+      doc_id: activePaneDocId,
+      anchor_payload: {
+        kind: 'node',
+        nodeKey: selectedDocNodeKey,
+        context: {
+          surface: 'lexical-node',
+        },
+      },
+      body_json: {
+        text,
+      },
+    });
+
+    setDocCommentText('');
+    await refreshDocComments();
+    const nextTimeline = await listTimeline(accessToken, project.project_id);
+    setTimeline(nextTimeline);
+  };
+
+  const onResolveDocComment = async (commentId: string, nextStatus: 'open' | 'resolved') => {
+    await setCommentStatus(accessToken, commentId, nextStatus);
+    await refreshDocComments();
+  };
+
+  const onMarkNotificationRead = async (notificationId: string) => {
+    await markNotificationRead(accessToken, notificationId);
+    const nextNotifications = await listNotifications(accessToken);
+    setNotifications(nextNotifications);
+  };
+
+  const onAddAssetRoot = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const rootPath = newAssetRootPath.trim();
+    if (!rootPath) {
+      return;
+    }
+
+    await createAssetRoot(accessToken, project.project_id, {
+      provider: 'nextcloud',
+      root_path: rootPath,
+    });
+    setNewAssetRootPath('/');
+    const roots = await listAssetRoots(accessToken, project.project_id);
+    setAssetRoots(roots);
+  };
+
+  const onLoadAssets = async (assetRootId: string) => {
+    const result = await listAssets(accessToken, project.project_id, assetRootId, '/');
+    setAssetEntries(result.entries);
+    setAssetWarning(result.warning);
+  };
+
+  const onCreateProjectMember = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const input = form.elements.namedItem('member-email') as HTMLInputElement | null;
+    if (!input) {
+      return;
+    }
+    const email = input?.value.trim() || '';
+    if (!email) {
+      return;
+    }
+
+    await addProjectMember(accessToken, project.project_id, {
+      email,
+      display_name: email.split('@')[0] || 'Member',
+      role: 'member',
+    });
+
+    input.value = '';
+    await refreshProjectData();
+  };
+
+  const onCreateAutomationRule = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await createAutomationRule(accessToken, project.project_id, {
+      name: 'When record updated, append timeline note',
+      enabled: true,
+      trigger_json: {
+        event_type: 'record.updated',
+      },
+      actions_json: [
+        {
+          action_type: 'timeline.append',
+          payload: {
+            message: 'Automation placeholder action',
+          },
+        },
+      ],
+    });
+    const rules = await listAutomationRules(accessToken, project.project_id);
+    setAutomationRules(rules);
+  };
+
+  const kanbanGroupField = useMemo(() => {
+    if (!kanbanSchema || !kanbanViewId) {
+      return null;
+    }
+
+    const kanbanView = views.find((view) => view.view_id === kanbanViewId);
+    const groupFieldId = typeof kanbanView?.config?.group_by_field_id === 'string' ? kanbanView.config.group_by_field_id : '';
+    const field = kanbanSchema.fields.find((entry) => entry.field_id === groupFieldId);
+    if (!field) {
+      return null;
+    }
+
+    return field;
+  }, [kanbanSchema, kanbanViewId, views]);
+
+  const kanbanGroups = useMemo(() => {
+    if (!kanbanGroupField) {
+      return [];
+    }
+
+    const options = Array.isArray(kanbanGroupField.config.options)
+      ? kanbanGroupField.config.options
+          .map((option) => (typeof option === 'string' ? option : null))
+          .filter((option): option is string => Boolean(option))
+      : [];
+
+    const groups = options.map((option) => ({
+      name: option,
+      records: kanbanRecords.filter((record) => String(record.fields[kanbanGroupField.field_id] || '') === option),
+    }));
+
+    groups.push({
+      name: 'Unassigned',
+      records: kanbanRecords.filter((record) => !String(record.fields[kanbanGroupField.field_id] || '')),
+    });
+
+    return groups;
+  }, [kanbanGroupField, kanbanRecords]);
+
+  const tasksOverviewRows = useMemo(() => {
+    const taskCollectionIds = collections
+      .filter((collection) => collection.name.toLowerCase().includes('task'))
+      .map((collection) => collection.collection_id);
+
+    return tableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
+  }, [collections, tableRecords]);
+
+  const paneNavigator = (
+    <div className="rounded-panel border border-subtle bg-elevated p-3">
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Project space tabs">
+        <button
+          type="button"
+          onClick={() => navigate(`/projects/${project.project_id}/overview`)}
+          className={`rounded-panel px-3 py-2 text-sm font-semibold ${
+            activeTab === 'overview' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+          }`}
+          role="tab"
+          aria-selected={activeTab === 'overview'}
+        >
+          Overview
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate(`/projects/${project.project_id}/work/${activePane?.pane_id || ''}`)}
+          className={`rounded-panel px-3 py-2 text-sm font-semibold ${
+            activeTab === 'work' && !openedFromPinned ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+          }`}
+          role="tab"
+          aria-selected={activeTab === 'work' && !openedFromPinned}
+        >
+          Work
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate(`/projects/${project.project_id}/tools`)}
+          className={`rounded-panel px-3 py-2 text-sm font-semibold ${
+            activeTab === 'tools' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+          }`}
+          role="tab"
+          aria-selected={activeTab === 'tools'}
+        >
+          Tools
+        </button>
+
+        {pinnedPanes.map((pane) => (
+          <button
+            key={pane.pane_id}
+            type="button"
+            onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}?pinned=1`)}
+            className={`rounded-panel px-3 py-2 text-sm font-semibold ${
+              paneId === pane.pane_id && openedFromPinned ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+            }`}
+            role="tab"
+            aria-selected={paneId === pane.pane_id && openedFromPinned}
+          >
+            {pane.name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
-      <TopNavTabs
-        activeTab={activeTab}
-        onNavigateTab={navigateToTab}
-        pinnedPanes={pinnedPanes}
-        activePaneId={activePaneId}
-        openedFromPinnedTab={openedFromPinnedTab}
-        onOpenPinnedPane={openPinnedPane}
-        onUnpinPane={togglePinPane}
-      />
+      {paneNavigator}
 
       {activeTab === 'overview' ? (
-        <OverviewView
-          projectName={project.name}
-          projectSummary={project.summary}
-          collaborators={collaborators}
-          clients={clients}
-          activeView={activeOverviewView}
-          onSelectView={setOverviewView}
-        />
+        <section className="space-y-4">
+          <header className="rounded-panel border border-subtle bg-elevated p-4">
+            <h1 className="heading-2 text-primary">{project.name}</h1>
+            <p className="mt-1 text-sm text-muted">Overview shows project-wide timeline, calendar, and tasks.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {projectMembers.map((member) => (
+                <span key={member.user_id} className="rounded-panel border border-border-muted px-2 py-1 text-xs text-muted">
+                  {member.display_name}
+                </span>
+              ))}
+            </div>
+            <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreateProjectMember}>
+              <input
+                name="member-email"
+                type="email"
+                className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                placeholder="Add collaborator by email"
+                aria-label="Collaborator email"
+              />
+              <button
+                type="submit"
+                className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+              >
+                Add collaborator
+              </button>
+            </form>
+          </header>
+
+          <div className="rounded-panel border border-subtle bg-elevated p-3">
+            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Overview views">
+              <button
+                type="button"
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                  overviewView === 'timeline' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                }`}
+                onClick={() => setOverviewView('timeline')}
+              >
+                Timeline
+              </button>
+              <button
+                type="button"
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                  overviewView === 'calendar' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                }`}
+                onClick={() => setOverviewView('calendar')}
+              >
+                Calendar
+              </button>
+              <button
+                type="button"
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                  overviewView === 'tasks' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                }`}
+                onClick={() => setOverviewView('tasks')}
+              >
+                Tasks
+              </button>
+            </div>
+          </div>
+
+          {overviewView === 'timeline' ? (
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
+              <h2 className="heading-3 text-primary">Project Timeline</h2>
+              <ul className="mt-3 space-y-2">
+                {timeline.map((item) => (
+                  <li key={item.timeline_event_id} className="rounded-panel border border-border-muted p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm text-text">
+                        <span className="font-semibold text-primary">{item.event_type}</span>{' '}
+                        {typeof item.summary_json.message === 'string' ? item.summary_json.message : 'Activity event'}
+                      </p>
+                      <p className="text-xs text-muted">{new Date(item.created_at).toLocaleString()}</p>
+                    </div>
+                    {item.primary_entity_type === 'record' ? (
+                      <button
+                        type="button"
+                        className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                        onClick={() => void openInspector(item.primary_entity_id)}
+                      >
+                        Open record
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {overviewView === 'calendar' ? (
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
+              <h2 className="heading-3 text-primary">Project Calendar</h2>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                    calendarMode === 'relevant' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                  }`}
+                  onClick={() => setCalendarMode('relevant')}
+                >
+                  Relevant
+                </button>
+                <button
+                  type="button"
+                  className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                    calendarMode === 'all' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                  }`}
+                  onClick={() => setCalendarMode('all')}
+                >
+                  All
+                </button>
+              </div>
+              {calendarLoading ? <p className="mt-2 text-sm text-muted">Loading calendar...</p> : null}
+              <ul className="mt-3 space-y-2">
+                {calendarEvents.map((entry) => (
+                  <li key={entry.record_id} className="rounded-panel border border-border-muted p-3">
+                    <p className="font-semibold text-primary">{entry.title}</p>
+                    <p className="text-sm text-muted">
+                      {new Date(entry.event_state.start_dt).toLocaleString()} - {new Date(entry.event_state.end_dt).toLocaleString()}
+                    </p>
+                    <button
+                      type="button"
+                      className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => void openInspector(entry.record_id)}
+                    >
+                      Open record
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {overviewView === 'tasks' ? (
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
+              <h2 className="heading-3 text-primary">Project Tasks</h2>
+              {tasksOverviewRows.length === 0 ? (
+                <p className="mt-2 text-sm text-muted">No task rows yet. Use Work to create tasks collection and records.</p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {tasksOverviewRows.map((record) => (
+                    <li key={record.record_id} className="rounded-panel border border-border-muted p-2">
+                      <button
+                        type="button"
+                        className="w-full text-left text-sm text-text"
+                        onClick={() => void openInspector(record.record_id)}
+                      >
+                        {record.title}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : null}
+        </section>
       ) : null}
 
       {activeTab === 'work' ? (
-        <WorkView
-          key={`${activePaneId ?? 'none'}:${openedFromPinnedTab ? 'pinned' : 'default'}`}
-          projectId={project.id}
-          panes={panes}
-          activePaneId={activePaneId}
-          collaborators={collaborators}
-          openedFromPinnedTab={openedFromPinnedTab}
-          isPinned={activePaneId ? pinnedPaneIds.includes(activePaneId) : false}
-          onSelectPane={selectPane}
-          onCreatePane={createPane}
-          onMovePane={movePane}
-          onRenamePane={renamePane}
-          onSetAudienceMode={setAudienceMode}
-          onToggleCustomMember={toggleCustomMember}
-          onSetPaneRegions={setPaneRegions}
-          onTogglePin={togglePinPane}
-          onAddModule={addModule}
-          onRemoveModule={removeModule}
-          onSetModuleLens={setModuleLens}
-        />
+        <section className="space-y-4">
+          <div className="rounded-panel border border-subtle bg-elevated p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="heading-3 text-primary">Work Panes</h2>
+              {openedFromPinned ? (
+                <button
+                  type="button"
+                  className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                  onClick={() => setShowPaneSwitcher((current) => !current)}
+                >
+                  {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
+                </button>
+              ) : null}
+            </div>
+
+            {showPaneSwitcher ? (
+              <div className="mt-3 space-y-2">
+                {panes.map((pane) => (
+                  <article key={pane.pane_id} className="rounded-panel border border-border-muted p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}`)}
+                        className="font-semibold text-primary underline"
+                      >
+                        {pane.name}
+                      </button>
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                          onClick={() => void onMovePane(pane, 'up')}
+                        >
+                          Up
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                          onClick={() => void onMovePane(pane, 'down')}
+                        >
+                          Down
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                          onClick={() => void onTogglePinned(pane)}
+                        >
+                          {pane.pinned ? 'Unpin' : 'Pin'}
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                          onClick={() => {
+                            const nextName = window.prompt('Rename pane', pane.name);
+                            if (nextName) {
+                              void onRenamePane(pane, nextName);
+                            }
+                          }}
+                        >
+                          Rename
+                        </button>
+                        {panes.length > 1 ? (
+                          <button
+                            type="button"
+                            className="rounded-panel border border-danger px-2 py-1 text-xs font-semibold text-danger"
+                            onClick={() => void onDeletePane(pane)}
+                          >
+                            Delete
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {projectMembers.map((member) => {
+                        const selected = pane.members.some((entry) => entry.user_id === member.user_id);
+                        return (
+                          <label
+                            key={member.user_id}
+                            className={`rounded-panel border px-2 py-1 text-xs ${
+                              selected ? 'border-primary text-primary' : 'border-border-muted text-muted'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              className="mr-1"
+                              checked={selected}
+                              onChange={() => {
+                                void onTogglePaneMember(pane, member.user_id);
+                              }}
+                              disabled={member.user_id === sessionUserId}
+                            />
+                            {member.display_name}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : null}
+
+            <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreatePane}>
+              <input
+                value={creatingPaneName}
+                onChange={(event) => setCreatingPaneName(event.target.value)}
+                className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                placeholder="New pane name"
+                aria-label="New pane name"
+              />
+              <button type="submit" className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary">
+                Create pane
+              </button>
+            </form>
+            {paneMutationError ? <p className="mt-2 text-sm text-danger">{paneMutationError}</p> : null}
+          </div>
+
+          {activePane ? (
+            <>
+              <section className="rounded-panel border border-subtle bg-elevated p-4">
+                <h3 className="heading-3 text-primary">Pane: {activePane.name}</h3>
+                <p className="mt-1 text-sm text-muted">Audience is enforced by pane membership; records remain project scoped.</p>
+              </section>
+
+              <section className="rounded-panel border border-subtle bg-elevated p-4">
+                <h3 className="heading-3 text-primary">Workspace Doc</h3>
+                {collabSession ? (
+                  <>
+                    <CollaborativeLexicalEditor
+                      projectId={project.project_id}
+                      noteId={collabSession.roomId}
+                      initialLexicalState={defaultLexicalState}
+                      collaborationSession={collabSession}
+                      userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
+                      editable
+                      onDocumentChange={onDocEditorChange}
+                      onSelectedNodeChange={setSelectedDocNodeKey}
+                      pendingAssetEmbed={pendingDocAssetEmbed}
+                      onAssetEmbedApplied={(embedId) => {
+                        if (pendingDocAssetEmbed?.embed_id === embedId) {
+                          setPendingDocAssetEmbed(null);
+                        }
+                      }}
+                    />
+                    <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={onUploadDocAsset}>
+                      <input name="doc-asset-file" type="file" className="text-xs text-muted" aria-label="Upload doc asset" />
+                      <button
+                        type="submit"
+                        disabled={uploadingDocAsset}
+                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {uploadingDocAsset ? 'Uploading...' : 'Upload + embed'}
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <p className="mt-2 text-sm text-muted">Pane doc unavailable.</p>
+                )}
+              </section>
+
+              <section className="rounded-panel border border-subtle bg-elevated p-4">
+                <h3 className="heading-3 text-primary">Doc Node Comments</h3>
+                <p className="mt-1 text-xs text-muted">
+                  Selected node: <span className="font-semibold text-primary">{selectedDocNodeKey || 'none'}</span>
+                </p>
+                <form className="mt-2 grid gap-2 md:grid-cols-3" onSubmit={onAddDocComment}>
+                  <input
+                    value={docCommentText}
+                    onChange={(event) => setDocCommentText(event.target.value)}
+                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                    placeholder="Comment on selected node"
+                    aria-label="Doc comment text"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!selectedDocNodeKey}
+                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    Add node comment
+                  </button>
+                </form>
+
+                <ul className="mt-3 space-y-2">
+                  {docComments.map((comment) => (
+                    <li key={comment.comment_id} className="rounded-panel border border-border-muted p-3">
+                      <p className="text-sm text-text">{readPlainComment(comment.body_json)}</p>
+                      <p className="mt-1 text-xs text-muted">
+                        Node: {comment.anchor_payload?.nodeKey || 'unknown'} · {comment.status}
+                      </p>
+                      <button
+                        type="button"
+                        className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                        onClick={() => void onResolveDocComment(comment.comment_id, comment.status === 'open' ? 'resolved' : 'open')}
+                      >
+                        {comment.status === 'open' ? 'Resolve' : 'Reopen'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+
+                {orphanedDocComments.length > 0 ? (
+                  <div className="mt-4">
+                    <h4 className="text-sm font-semibold text-primary">Orphaned comments</h4>
+                    <ul className="mt-2 space-y-2">
+                      {orphanedDocComments.map((comment) => (
+                        <li key={comment.comment_id} className="rounded-panel border border-border-muted p-3">
+                          <p className="text-sm text-text">{readPlainComment(comment.body_json)}</p>
+                          <p className="mt-1 text-xs text-muted">
+                            Orphaned node: {comment.anchor_payload?.nodeKey || 'unknown'} · {comment.status}
+                          </p>
+                          <button
+                            type="button"
+                            className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                            onClick={() => void onResolveDocComment(comment.comment_id, comment.status === 'open' ? 'resolved' : 'open')}
+                          >
+                            {comment.status === 'open' ? 'Resolve' : 'Reopen'}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </section>
+
+              <section className="rounded-panel border border-subtle bg-elevated p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="heading-3 text-primary">Collections + Views</h3>
+                  <button
+                    type="button"
+                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                    onClick={() => void onCreateTaskStarter()}
+                  >
+                    Create Tasks Starter
+                  </button>
+                </div>
+
+                <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreateCollection}>
+                  <input
+                    value={newCollectionName}
+                    onChange={(event) => setNewCollectionName(event.target.value)}
+                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                    placeholder="Collection name"
+                    aria-label="Collection name"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                  >
+                    Create collection
+                  </button>
+                </form>
+
+                {recordsLoading ? <p className="mt-2 text-sm text-muted">Loading views...</p> : null}
+                {recordsError ? <p className="mt-2 text-sm text-danger">{recordsError}</p> : null}
+
+                <div className="mt-3 grid gap-4 xl:grid-cols-12">
+                  <article className="rounded-panel border border-border-muted p-3 xl:col-span-6">
+                    <h4 className="heading-4 text-primary">Table Module</h4>
+                    {tableSchema ? (
+                      <>
+                        <p className="mt-1 text-xs text-muted">View: {views.find((view) => view.view_id === tableViewId)?.name || 'table'}</p>
+                        <form className="mt-2 flex gap-2" onSubmit={onCreateRecord}>
+                          <input
+                            value={newRecordTitle}
+                            onChange={(event) => setNewRecordTitle(event.target.value)}
+                            className="flex-1 rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                            placeholder="New task title"
+                            aria-label="New task title"
+                          />
+                          <button
+                            type="submit"
+                            className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                          >
+                            Add
+                          </button>
+                        </form>
+                        <div className="mt-3 overflow-auto">
+                          <table className="w-full min-w-[520px] border-collapse text-sm">
+                            <thead>
+                              <tr className="border-b border-border-muted text-left text-xs uppercase tracking-wide text-muted">
+                                <th className="py-2 pr-3">Title</th>
+                                {tableSchema.fields.map((field) => (
+                                  <th key={field.field_id} className="py-2 pr-3">
+                                    {field.name}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {tableRecords.map((record) => (
+                                <tr key={record.record_id} className="border-b border-border-muted">
+                                  <td className="py-2 pr-3">
+                                    <button
+                                      type="button"
+                                      className="text-left font-semibold text-primary underline"
+                                      onClick={() => void openInspector(record.record_id)}
+                                    >
+                                      {record.title}
+                                    </button>
+                                  </td>
+                                  {tableSchema.fields.map((field) => (
+                                    <td key={field.field_id} className="py-2 pr-3 text-muted">
+                                      {String(record.fields[field.field_id] || '')}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="mt-2 text-sm text-muted">No table view found yet.</p>
+                    )}
+                  </article>
+
+                  <article className="rounded-panel border border-border-muted p-3 xl:col-span-6">
+                    <h4 className="heading-4 text-primary">Kanban Module</h4>
+                    {kanbanSchema && kanbanGroupField ? (
+                      <div className="mt-2 grid gap-3 md:grid-cols-3">
+                        {kanbanGroups.map((group) => (
+                          <section key={group.name} className="rounded-panel border border-border-muted p-2">
+                            <h5 className="text-sm font-semibold text-primary">{group.name}</h5>
+                            <div className="mt-2 space-y-2">
+                              {group.records.map((record) => (
+                                <article key={record.record_id} className="rounded-panel border border-border-muted p-2">
+                                  <button
+                                    type="button"
+                                    className="text-left text-sm font-semibold text-primary underline"
+                                    onClick={() => void openInspector(record.record_id)}
+                                  >
+                                    {record.title}
+                                  </button>
+                                  <label className="mt-2 flex flex-col gap-1 text-xs text-muted">
+                                    Move
+                                    <select
+                                      className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                                      value={String(record.fields[kanbanGroupField.field_id] || '')}
+                                      onChange={(event) => {
+                                        void onMoveKanbanCard(record.record_id, kanbanGroupField.field_id, event.target.value);
+                                      }}
+                                    >
+                                      <option value="">Unassigned</option>
+                                      {Array.isArray(kanbanGroupField.config.options)
+                                        ? kanbanGroupField.config.options
+                                            .map((option) => (typeof option === 'string' ? option : null))
+                                            .filter((option): option is string => Boolean(option))
+                                            .map((option) => (
+                                              <option key={option} value={option}>
+                                                {option}
+                                              </option>
+                                            ))
+                                        : null}
+                                    </select>
+                                  </label>
+                                </article>
+                              ))}
+                            </div>
+                          </section>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-sm text-muted">No kanban view with group field is configured yet.</p>
+                    )}
+                  </article>
+                </div>
+              </section>
+
+              <section className="rounded-panel border border-subtle bg-elevated p-4">
+                <h3 className="heading-3 text-primary">Calendar Module</h3>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                      calendarMode === 'relevant' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                    }`}
+                    onClick={() => setCalendarMode('relevant')}
+                  >
+                    Relevant
+                  </button>
+                  <button
+                    type="button"
+                    className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                      calendarMode === 'all' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                    }`}
+                    onClick={() => setCalendarMode('all')}
+                  >
+                    All
+                  </button>
+                </div>
+
+                <form className="mt-3 grid gap-2 md:grid-cols-5" onSubmit={onCreateCalendarEvent}>
+                  <input
+                    value={newEventTitle}
+                    onChange={(event) => setNewEventTitle(event.target.value)}
+                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                    placeholder="Event title"
+                    aria-label="Event title"
+                  />
+                  <input
+                    type="datetime-local"
+                    value={newEventStart}
+                    onChange={(event) => setNewEventStart(event.target.value)}
+                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                    aria-label="Event start"
+                  />
+                  <input
+                    type="datetime-local"
+                    value={newEventEnd}
+                    onChange={(event) => setNewEventEnd(event.target.value)}
+                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                    aria-label="Event end"
+                  />
+                  <select
+                    multiple
+                    value={newEventParticipants}
+                    onChange={(event) => {
+                      const selected = Array.from(event.currentTarget.selectedOptions).map((option) => option.value);
+                      setNewEventParticipants(selected);
+                    }}
+                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                    aria-label="Event participants"
+                  >
+                    {projectMembers.map((member) => (
+                      <option key={member.user_id} value={member.user_id}>
+                        {member.display_name}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="submit" className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary">
+                    Create event
+                  </button>
+                </form>
+
+                <ul className="mt-3 space-y-2">
+                  {calendarEvents.map((entry) => (
+                    <li key={entry.record_id} className="rounded-panel border border-border-muted p-3">
+                      <p className="font-semibold text-primary">{entry.title}</p>
+                      <p className="text-xs text-muted">
+                        {new Date(entry.event_state.start_dt).toLocaleString()} - {new Date(entry.event_state.end_dt).toLocaleString()}
+                      </p>
+                      <button
+                        type="button"
+                        className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                        onClick={() => void openInspector(entry.record_id)}
+                      >
+                        Open record
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </>
+          ) : (
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
+              <p className="text-sm text-muted">No pane is available yet. Create one above.</p>
+            </section>
+          )}
+        </section>
       ) : null}
 
-      {activeTab === 'tools' ? <ToolsView /> : null}
+      {activeTab === 'tools' ? (
+        <section className="space-y-4">
+          <article className="rounded-panel border border-subtle bg-elevated p-4">
+            <h2 className="heading-3 text-primary">Notifications Center</h2>
+            <ul className="mt-3 space-y-2">
+              {notifications.map((notification) => (
+                <li key={notification.notification_id} className="rounded-panel border border-border-muted p-3">
+                  <p className="text-sm text-text">
+                    <span className="font-semibold text-primary">{notification.reason}</span>{' '}
+                    {typeof notification.payload_json.message === 'string'
+                      ? notification.payload_json.message
+                      : `Entity ${notification.entity_type}:${notification.entity_id}`}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {notification.entity_type === 'record' ? (
+                      <button
+                        type="button"
+                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                        onClick={() => void openInspector(notification.entity_id)}
+                      >
+                        Open record
+                      </button>
+                    ) : null}
+                    {!notification.read_at ? (
+                      <button
+                        type="button"
+                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                        onClick={() => void onMarkNotificationRead(notification.notification_id)}
+                      >
+                        Mark read
+                      </button>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </article>
+
+          <article className="rounded-panel border border-subtle bg-elevated p-4">
+            <h2 className="heading-3 text-primary">Asset Library Roots</h2>
+            <form className="mt-2 flex flex-wrap gap-2" onSubmit={onAddAssetRoot}>
+              <input
+                value={newAssetRootPath}
+                onChange={(event) => setNewAssetRootPath(event.target.value)}
+                className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                placeholder="/Projects/Hub"
+                aria-label="Asset root path"
+              />
+              <button type="submit" className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary">
+                Add root
+              </button>
+            </form>
+            <ul className="mt-3 space-y-2">
+              {assetRoots.map((root) => (
+                <li key={root.asset_root_id} className="rounded-panel border border-border-muted p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm text-text">{root.root_path}</p>
+                    <button
+                      type="button"
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => void onLoadAssets(root.asset_root_id)}
+                    >
+                      List assets
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {assetWarning ? <p className="mt-2 text-sm text-muted">{assetWarning}</p> : null}
+            {assetEntries.length > 0 ? (
+              <ul className="mt-2 space-y-1">
+                {assetEntries.map((entry) => (
+                  <li key={entry.path} className="text-sm text-muted">
+                    {entry.name}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </article>
+
+          <article className="rounded-panel border border-subtle bg-elevated p-4">
+            <h2 className="heading-3 text-primary">Automation Builder (Scaffold)</h2>
+            <form onSubmit={onCreateAutomationRule}>
+              <button
+                type="submit"
+                className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+              >
+                Create sample rule
+              </button>
+            </form>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              <section>
+                <h3 className="text-sm font-semibold text-primary">Rules</h3>
+                <ul className="mt-2 space-y-2">
+                  {automationRules.map((rule) => (
+                    <li key={rule.automation_rule_id} className="rounded-panel border border-border-muted p-2 text-sm text-muted">
+                      {rule.name} · {rule.enabled ? 'enabled' : 'disabled'}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+              <section>
+                <h3 className="text-sm font-semibold text-primary">Runs</h3>
+                <ul className="mt-2 space-y-2">
+                  {automationRuns.map((run) => (
+                    <li key={run.automation_run_id} className="rounded-panel border border-border-muted p-2 text-sm text-muted">
+                      {run.status} · {new Date(run.started_at).toLocaleString()}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </div>
+          </article>
+        </section>
+      ) : null}
+
+      <Dialog open={Boolean(inspectorRecordId)} onOpenChange={(open) => (!open ? closeInspector() : undefined)}>
+        <DialogContent className="left-0 top-0 h-screen max-w-[min(42rem,92vw)] translate-x-0 translate-y-0 overflow-y-auto rounded-none border-r border-border-muted">
+          <DialogHeader>
+            <DialogTitle>Record Inspector</DialogTitle>
+            <DialogDescription>
+              Quick dismissible inspector. Press Escape or close to return focus to the invoking control.
+            </DialogDescription>
+          </DialogHeader>
+
+          {inspectorLoading ? <p className="mt-3 text-sm text-muted">Loading record...</p> : null}
+          {inspectorError ? <p className="mt-3 text-sm text-danger">{inspectorError}</p> : null}
+
+          {inspectorRecord ? (
+            <div className="mt-4 space-y-4">
+              <section className="rounded-panel border border-border-muted p-3">
+                <h3 className="text-sm font-semibold text-primary">{inspectorRecord.title}</h3>
+                <p className="mt-1 text-xs text-muted">Collection: {inspectorRecord.schema?.name || inspectorRecord.collection_id}</p>
+                <div className="mt-2 space-y-2">
+                  {inspectorRecord.schema?.fields.map((field) => (
+                    <label key={field.field_id} className="flex flex-col gap-1 text-xs text-muted">
+                      {field.name}
+                      <input
+                        defaultValue={String(inspectorRecord.values[field.field_id] || '')}
+                        className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-sm text-text"
+                        onBlur={(event) => {
+                          void onSaveRecordField(field.field_id, event.target.value);
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+                {savingValues ? <p className="mt-2 text-xs text-muted">Saving...</p> : null}
+              </section>
+
+              <section className="rounded-panel border border-border-muted p-3">
+                <h3 className="text-sm font-semibold text-primary">Attachments</h3>
+                <ul className="mt-2 space-y-1">
+                  {inspectorRecord.attachments.map((attachment) => (
+                    <li key={attachment.attachment_id} className="text-sm text-muted">
+                      {attachment.name} ({attachment.mime_type})
+                    </li>
+                  ))}
+                </ul>
+                <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={onAttachFile}>
+                  <input name="attachment-file" type="file" className="text-xs text-muted" aria-label="Attach file" />
+                  <button
+                    type="submit"
+                    disabled={uploadingAttachment}
+                    className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {uploadingAttachment ? 'Uploading...' : 'Attach'}
+                  </button>
+                </form>
+              </section>
+
+              <section className="rounded-panel border border-border-muted p-3">
+                <h3 className="text-sm font-semibold text-primary">Comments + Mentions</h3>
+                <ul className="mt-2 space-y-2">
+                  {inspectorRecord.comments.map((comment) => (
+                    <li key={comment.comment_id} className="rounded-panel border border-border-muted p-2">
+                      <p className="text-sm text-text">{readPlainComment(comment.body_json)}</p>
+                      <p className="text-xs text-muted">{comment.status}</p>
+                    </li>
+                  ))}
+                </ul>
+
+                <form className="mt-2 space-y-2" onSubmit={onAddRecordComment}>
+                  <textarea
+                    value={inspectorCommentText}
+                    onChange={(event) => {
+                      const nextValue = event.target.value;
+                      setInspectorCommentText(nextValue);
+                      const mentionMatch = nextValue.match(/@([^\s@[(]+)$/);
+                      setMentionQuery(mentionMatch ? mentionMatch[1] : '');
+                    }}
+                    className="w-full rounded-panel border border-border-muted bg-surface px-3 py-2 text-sm text-text"
+                    rows={3}
+                    placeholder="Type comment. Mention format: @name then pick suggestion."
+                    aria-label="Record comment"
+                  />
+                  {mentionSuggestions.length > 0 && mentionQuery ? (
+                    <div className="rounded-panel border border-border-muted bg-surface p-2" role="listbox" aria-label="Mention suggestions">
+                      {mentionSuggestions.map((member) => (
+                        <button
+                          key={member.user_id}
+                          type="button"
+                          className="block w-full rounded-panel px-2 py-1 text-left text-xs text-primary hover:bg-muted-subtle"
+                          onClick={() => onInsertMention(member)}
+                        >
+                          {member.display_name}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  <button
+                    type="submit"
+                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                  >
+                    Add comment
+                  </button>
+                </form>
+              </section>
+
+              <section className="rounded-panel border border-border-muted p-3">
+                <h3 className="text-sm font-semibold text-primary">Activity</h3>
+                <ul className="mt-2 space-y-1">
+                  {inspectorRecord.activity.map((entry) => (
+                    <li key={entry.timeline_event_id} className="text-xs text-muted">
+                      {entry.event_type} · {new Date(entry.created_at).toLocaleString()}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </div>
+          ) : null}
+
+          <div className="mt-4">
+            <DialogClose className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary">
+              Close inspector
+            </DialogClose>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
 
 export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
-  const { projectId = '', paneId } = useParams();
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { projects, loading, error } = useProjects();
-  const { sessionSummary } = useAuthz();
+  const { projectId = '' } = useParams();
+  const { accessToken, sessionSummary } = useAuthz();
+  const { refreshProjects } = useProjects();
 
-  const project = useMemo(() => projects.find((entry) => entry.id === projectId) ?? null, [projects, projectId]);
+  const [project, setProject] = useState<HubProject | null>(null);
+  const [panes, setPanes] = useState<HubPaneSummary[]>([]);
+  const [projectMembers, setProjectMembers] = useState<HubProjectMember[]>([]);
+  const [timeline, setTimeline] = useState<
+    Array<{
+      timeline_event_id: string;
+      event_type: string;
+      primary_entity_type: string;
+      primary_entity_id: string;
+      summary_json: Record<string, unknown>;
+      created_at: string;
+    }>
+  >([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const collaborators = useMemo(
-    () => (project ? buildCollaborators(project, sessionSummary.name || 'Current User') : []),
-    [project, sessionSummary.name],
-  );
+  const refreshProjectData = useCallback(async () => {
+    if (!accessToken || !projectId) {
+      return;
+    }
 
-  const clients = useMemo(() => (project ? buildClientReferences(project) : []), [project]);
-  const collaboratorsKey = useMemo(
-    () => collaborators.map((member) => member.id).sort().join(','),
-    [collaborators],
-  );
+    const [nextProject, nextPanes, nextMembers, nextTimeline] = await Promise.all([
+      getProject(accessToken, projectId),
+      listPanes(accessToken, projectId),
+      listProjectMembers(accessToken, projectId),
+      listTimeline(accessToken, projectId),
+    ]);
+
+    setProject(nextProject);
+    setPanes(nextPanes.sort((a, b) => a.sort_order - b.sort_order));
+    setProjectMembers(nextMembers);
+    setTimeline(nextTimeline);
+  }, [accessToken, projectId]);
+
+  useEffect(() => {
+    if (!accessToken || !projectId) {
+      return;
+    }
+
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        await refreshProjectData();
+        if (!cancelled) {
+          window.localStorage.setItem(LAST_PROJECT_KEY, projectId);
+          await refreshProjects();
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load project space.');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, projectId, refreshProjectData, refreshProjects]);
+
+  if (!projectId) {
+    return <Navigate to="/projects" replace />;
+  }
+
+  if (!accessToken) {
+    return (
+      <div className="rounded-panel border border-danger bg-danger-subtle p-4">
+        <p className="text-sm text-danger">Authentication token is missing. Re-authenticate and retry.</p>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -499,31 +2233,39 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
     );
   }
 
-  if (error) {
+  if (error || !project) {
     return (
       <div className="rounded-panel border border-danger bg-danger-subtle p-4">
-        <p className="text-sm text-danger">{error}</p>
+        <p className="text-sm text-danger">{error || 'Project not found.'}</p>
+        <p className="mt-2 text-sm text-muted">
+          <Link to="/projects" className="font-semibold text-primary underline">
+            Return to projects
+          </Link>
+        </p>
       </div>
     );
   }
 
-  if (!project) {
-    return <Navigate to="/projects" replace />;
+  if (panes.length === 0 && activeTab === 'work') {
+    return (
+      <div className="rounded-panel border border-subtle bg-elevated p-4">
+        <p className="text-sm text-muted">No panes found for your membership in this project.</p>
+      </div>
+    );
   }
 
   return (
     <ProjectSpaceWorkspace
-      key={`${project.id}:${sessionSummary.userId}:${collaboratorsKey}`}
       activeTab={activeTab}
       project={project}
-      projectId={projectId}
-      paneId={paneId}
-      collaborators={collaborators}
-      clients={clients}
+      panes={panes}
+      setPanes={setPanes}
+      projectMembers={projectMembers}
+      accessToken={accessToken}
       sessionUserId={sessionSummary.userId}
-      searchParams={searchParams}
-      setSearchParams={setSearchParams}
-      navigate={navigate}
+      refreshProjectData={refreshProjectData}
+      timeline={timeline}
+      setTimeline={setTimeline}
     />
   );
 };

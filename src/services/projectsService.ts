@@ -11,6 +11,7 @@ import type {
   ProjectMembership,
   ProjectRecord,
 } from '../types/domain';
+import type { HubEnvelope, HubProject } from './hubContractApi';
 
 interface NoteResponse {
   note?: HubProjectNote | null;
@@ -43,14 +44,43 @@ const parseResponse = async <T>(
   requiredField: string,
   fallbackError: string,
 ): Promise<IntegrationOutcome<T>> => {
-  const body = (await response.json().catch(() => ({}))) as Record<string, unknown> & { error?: string };
-  const value = body[requiredField] as T | undefined;
+  const body = (await response.json().catch(() => ({}))) as
+    | (Record<string, unknown> & { error?: string })
+    | HubEnvelope<Record<string, unknown>>;
+
+  const envelope = body as HubEnvelope<Record<string, unknown>>;
+  if (typeof envelope?.ok === 'boolean') {
+    if (!response.ok || !envelope.ok || !envelope.data) {
+      return { error: envelope.error?.message || `${fallbackError} (${response.status})` };
+    }
+    const value = envelope.data[requiredField] as T | undefined;
+    if (typeof value === 'undefined') {
+      return { error: `${fallbackError} (${response.status})` };
+    }
+    return { data: value };
+  }
+
+  const legacy = body as Record<string, unknown> & { error?: string };
+  const value = legacy[requiredField] as T | undefined;
   if (!response.ok || typeof value === 'undefined') {
-    return { error: body.error || `${fallbackError} (${response.status})` };
+    return { error: legacy.error || `${fallbackError} (${response.status})` };
   }
 
   return { data: value };
 };
+
+const toProjectRecord = (project: HubProject): ProjectRecord => ({
+  id: project.project_id,
+  name: project.name,
+  status: 'active',
+  summary: '',
+  openProjectProjectId: null,
+  nextcloudFolder: null,
+  membershipRole:
+    project.membership_role === 'owner' || project.membership_role === 'editor' || project.membership_role === 'viewer'
+      ? project.membership_role
+      : 'viewer',
+});
 
 export const listHubProjects = async (accessToken: string): Promise<IntegrationOutcome<ProjectRecord[]>> => {
   try {
@@ -58,7 +88,11 @@ export const listHubProjects = async (accessToken: string): Promise<IntegrationO
       method: 'GET',
       headers: authHeaders(accessToken),
     });
-    return parseResponse<ProjectRecord[]>(response, 'projects', 'Project list request failed');
+    const result = await parseResponse<HubProject[]>(response, 'projects', 'Project list request failed');
+    if (result.error || !result.data) {
+      return { error: result.error };
+    }
+    return { data: result.data.map(toProjectRecord) };
   } catch {
     return { error: 'Unable to reach project service endpoint.' };
   }
@@ -72,9 +106,13 @@ export const createHubProject = async (
     const response = await fetch('/api/hub/projects', {
       method: 'POST',
       headers: authHeaders(accessToken),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ project_id: payload.id, name: payload.name }),
     });
-    return parseResponse<ProjectRecord>(response, 'project', 'Project create request failed');
+    const result = await parseResponse<HubProject>(response, 'project', 'Project create request failed');
+    if (result.error || !result.data) {
+      return { error: result.error };
+    }
+    return { data: toProjectRecord(result.data) };
   } catch {
     return { error: 'Unable to create project.' };
   }

@@ -1,7 +1,5 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import * as Y from 'yjs';
@@ -9,846 +7,494 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import * as syncProtocol from 'y-protocols/sync';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
+import { createJwksVerifier } from '../shared/jwksVerifier.mjs';
 
 const PORT = Number(process.env.PORT || '1234');
 const HOST = (process.env.HOST || '0.0.0.0').trim();
-const HUB_COLLAB_TOKEN_SECRET = (process.env.HUB_COLLAB_TOKEN_SECRET || '').trim();
+const HUB_API_URL = (process.env.HUB_API_URL || 'http://127.0.0.1:3001').trim().replace(/\/+$/, '');
+const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
+const KEYCLOAK_ISSUER = (process.env.KEYCLOAK_ISSUER || '').trim();
+const KEYCLOAK_AUDIENCE = (process.env.KEYCLOAK_AUDIENCE || '').trim();
+const KEYCLOAK_JWKS_CACHE_MAX_AGE_MS = Number(process.env.KEYCLOAK_JWKS_CACHE_MAX_AGE_MS || '600000');
+const HUB_COLLAB_ALLOWED_ORIGINS = (process.env.HUB_COLLAB_ALLOWED_ORIGINS || '').split(',').map((item) => item.trim()).filter(Boolean);
+const HUB_COLLAB_REQUIRE_ORIGIN = process.env.HUB_COLLAB_REQUIRE_ORIGIN === 'true';
 const HUB_COLLAB_MAX_CONNECTIONS = Number(process.env.HUB_COLLAB_MAX_CONNECTIONS || '250');
 const HUB_COLLAB_MAX_DOCUMENTS = Number(process.env.HUB_COLLAB_MAX_DOCUMENTS || '500');
-const HUB_COLLAB_ALLOWED_ORIGINS = (process.env.HUB_COLLAB_ALLOWED_ORIGINS || 'https://eshaansood.org')
-  .split(',')
-  .map((item) => item.trim())
-  .filter(Boolean);
-const HUB_COLLAB_REQUIRE_ORIGIN = process.env.HUB_COLLAB_REQUIRE_ORIGIN === 'true';
-const HUB_COLLAB_PING_TIMEOUT_MS = Number(process.env.HUB_COLLAB_PING_TIMEOUT_MS || '30000');
-const HUB_COLLAB_LOG_LEVEL = (process.env.HUB_COLLAB_LOG_LEVEL || 'info').trim().toLowerCase();
-const HUB_COLLAB_DEBUG = process.env.HUB_COLLAB_DEBUG === '1';
-const DOC_PERSISTENCE_DIR = resolve(process.cwd(), '.data', 'yjs-docs');
-const DOC_SAVE_DEBOUNCE_MS = 750;
+const DOC_SAVE_DEBOUNCE_MS = Number(process.env.HUB_COLLAB_SAVE_DEBOUNCE_MS || '750');
 
-const LOG_LEVELS = {
-  error: 0,
-  warn: 1,
-  info: 2,
-  debug: 3,
+const wsReadyStateConnecting = WebSocket.CONNECTING;
+const wsReadyStateOpen = WebSocket.OPEN;
+
+const docs = new Map();
+const messageSync = 0;
+const messageAwareness = 1;
+
+const jwtVerifier = createJwksVerifier({
+  issuer: KEYCLOAK_ISSUER,
+  audience: KEYCLOAK_AUDIENCE,
+  jwksCacheMaxAgeMs: Number.isFinite(KEYCLOAK_JWKS_CACHE_MAX_AGE_MS) && KEYCLOAK_JWKS_CACHE_MAX_AGE_MS > 0
+    ? Math.floor(KEYCLOAK_JWKS_CACHE_MAX_AGE_MS)
+    : 600_000,
+});
+
+const db = new DatabaseSync(HUB_DB_PATH, {
+  readOnly: true,
+});
+db.exec('PRAGMA foreign_keys = ON;');
+
+const userByKcSubStmt = db.prepare('SELECT user_id, display_name FROM users WHERE kc_sub = ? LIMIT 1');
+const docAccessByIdStmt = db.prepare(`
+  SELECT d.doc_id, d.pane_id, p.project_id
+  FROM docs d
+  JOIN panes p ON p.pane_id = d.pane_id
+  WHERE d.doc_id = ?
+  LIMIT 1
+`);
+const projectMembershipStmt = db.prepare('SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
+const paneMembershipStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
+
+const nowIso = () => new Date().toISOString();
+const asText = (value) => (typeof value === 'string' ? value.trim() : '');
+const parseJson = (value, fallback = null) => {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  if (typeof value === 'object') {
+    return value;
+  }
+  try {
+    return JSON.parse(String(value));
+  } catch {
+    return fallback;
+  }
 };
 
-const ACTIVE_LOG_LEVEL = LOG_LEVELS[HUB_COLLAB_LOG_LEVEL] ?? LOG_LEVELS.info;
-let nextConnectionId = 1;
-
 const log = (level, message, details = undefined) => {
-  if ((LOG_LEVELS[level] ?? LOG_LEVELS.info) > ACTIVE_LOG_LEVEL) {
-    return;
-  }
-
   const payload = {
-    ts: new Date().toISOString(),
+    ts: nowIso(),
     level,
     scope: 'hub-collab',
     message,
     ...(details && typeof details === 'object' ? details : {}),
   };
-
-  const serialized = JSON.stringify(payload);
-  if (level === 'error') {
-    console.error(serialized);
-    return;
-  }
-
-  if (level === 'warn') {
-    console.warn(serialized);
-    return;
-  }
-
-  console.log(serialized);
-};
-
-const debugLog = (message, details = undefined) => {
-  if (!HUB_COLLAB_DEBUG) {
-    return;
-  }
-  log('info', message, details);
-};
-
-const toBase64 = (value) => {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-  return Buffer.from(padded, 'base64').toString('utf8');
-};
-
-const sign = (payloadBase64, secret) => createHmac('sha256', secret).update(payloadBase64).digest('base64url');
-
-const equalsSafe = (left, right) => {
-  const leftBuffer = Buffer.from(left, 'utf8');
-  const rightBuffer = Buffer.from(right, 'utf8');
-  if (leftBuffer.length !== rightBuffer.length) {
-    return false;
-  }
-
-  return timingSafeEqual(leftBuffer, rightBuffer);
-};
-
-const hashIdentifier = (value) => createHash('sha256').update(String(value || '')).digest('hex').slice(0, 12);
-
-const assertNoteRoom = (room) => {
-  if (typeof room !== 'string' || !/^note_[a-z0-9-]{8,120}$/.test(room)) {
-    throw new Error('invalid_room');
-  }
-};
-
-const verifyToken = (token, connectionContext) => {
-  if (!HUB_COLLAB_TOKEN_SECRET) {
-    throw new Error('server_not_configured');
-  }
-
-  const projectId = connectionContext?.projectId || '';
-  const noteId = connectionContext?.noteId || '';
-  const roomId = connectionContext?.roomId || '';
-  if (!projectId || !noteId || !roomId) {
-    throw new Error('connection_context_invalid');
-  }
-
-  const [payloadBase64, signature] = String(token || '').split('.');
-  if (!payloadBase64 || !signature) {
-    throw new Error('token_missing_parts');
-  }
-
-  const expectedSignature = sign(payloadBase64, HUB_COLLAB_TOKEN_SECRET);
-  if (!equalsSafe(signature, expectedSignature)) {
-    throw new Error('token_signature_invalid');
-  }
-
-  let payload;
-  try {
-    payload = JSON.parse(toBase64(payloadBase64));
-  } catch {
-    throw new Error('token_payload_invalid');
-  }
-
-  const tokenNoteId = typeof payload?.noteId === 'string' ? payload.noteId.trim() : '';
-  const tokenRoomId = typeof payload?.roomId === 'string' ? payload.roomId.trim() : '';
-  const tokenProjectId = typeof payload?.projectId === 'string' ? payload.projectId.trim().toLowerCase() : '';
-  const userId = typeof payload?.userId === 'string' ? payload.userId.trim() : '';
-  const email = typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : '';
-  const expiresAt = typeof payload?.expiresAt === 'string' ? payload.expiresAt : '';
-
-  if (!tokenNoteId || !tokenRoomId || !tokenProjectId || !userId || !email || !expiresAt) {
-    throw new Error('token_claims_missing');
-  }
-
-  if (tokenNoteId !== noteId) {
-    throw new Error('note_id_mismatch');
-  }
-
-  if (tokenRoomId !== roomId) {
-    throw new Error('room_id_mismatch');
-  }
-
-  if (tokenProjectId !== projectId) {
-    throw new Error('project_id_mismatch');
-  }
-
-  const expiresMs = Date.parse(expiresAt);
-  if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
-    throw new Error('token_expired');
-  }
-
-  return {
-    userId,
-    email,
-    room: roomId,
-    projectId: tokenProjectId,
-    expiresAt,
-  };
-};
-
-const readQueryParam = (requestUrl, key, legacyKey) => {
-  const value = (requestUrl.searchParams.get(key) || requestUrl.searchParams.get(legacyKey) || '').trim();
-  return value;
-};
-
-const parseConnectionContext = (requestUrl) => {
-  const queryProjectId = readQueryParam(requestUrl, 'projectId', 'project_id').toLowerCase();
-  const queryNoteId = readQueryParam(requestUrl, 'noteId', 'note_id');
-  const queryRoomId = readQueryParam(requestUrl, 'roomId', 'room_id');
-
-  if (queryProjectId && !/^[a-z0-9-]{3,40}$/.test(queryProjectId)) {
-    throw new Error('query_project_invalid');
-  }
-
-  if (queryNoteId && !/^note_[a-z0-9-]{8,120}$/.test(queryNoteId)) {
-    throw new Error('query_note_invalid');
-  }
-
-  if (queryRoomId && !/^note_[a-z0-9-]{8,120}$/.test(queryRoomId)) {
-    throw new Error('query_room_invalid');
-  }
-
-  if (!queryProjectId) {
-    throw new Error('project_id_required');
-  }
-  if (!queryNoteId) {
-    throw new Error('note_id_required');
-  }
-  if (!queryRoomId) {
-    throw new Error('room_id_required');
-  }
-  if (queryNoteId !== queryRoomId) {
-    throw new Error('query_room_mismatch');
-  }
-
-  return {
-    projectId: queryProjectId,
-    noteId: queryNoteId,
-    roomId: queryRoomId,
-  };
+  // eslint-disable-next-line no-console
+  console.log(JSON.stringify(payload));
 };
 
 const ensureOriginAllowed = (origin) => {
   if (!origin && HUB_COLLAB_REQUIRE_ORIGIN) {
     throw new Error('origin_required');
   }
-
   if (!origin || HUB_COLLAB_ALLOWED_ORIGINS.length === 0) {
     return;
   }
-
   if (!HUB_COLLAB_ALLOWED_ORIGINS.includes(origin)) {
     throw new Error('origin_not_allowed');
   }
 };
 
-const createFilePersistenceAdapter = (rootDir) => {
-  let readyPromise = null;
-  const ensureReady = () => {
-    if (!readyPromise) {
-      readyPromise = mkdir(rootDir, { recursive: true });
-    }
-    return readyPromise;
-  };
-
-  const resolveRoomPath = (room) => {
-    const roomHash = createHash('sha256').update(room).digest('hex');
-    return join(rootDir, `${roomHash}.bin`);
-  };
-
-  return {
-    async load(room) {
-      await ensureReady();
-      const roomPath = resolveRoomPath(room);
-      try {
-        const encodedDoc = await readFile(roomPath);
-        return new Uint8Array(encodedDoc);
-      } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-          return null;
-        }
-        throw error;
-      }
-    },
-    async save(room, encodedDoc) {
-      await ensureReady();
-      const roomPath = resolveRoomPath(room);
-      const tempPath = `${roomPath}.${process.pid}.${Date.now()}.tmp`;
-      try {
-        await writeFile(tempPath, encodedDoc);
-        await rename(tempPath, roomPath);
-      } finally {
-        await unlink(tempPath).catch(() => {
-          // Ignore cleanup failures for temp file best-effort deletion.
-        });
-      }
-    },
-  };
-};
-
-const docs = new Map();
-const docLoads = new Map();
-const docPersistenceStates = new WeakMap();
-const persistenceAdapter = createFilePersistenceAdapter(DOC_PERSISTENCE_DIR);
-const messageSync = 0;
-const messageAwareness = 1;
-const wsReadyStateConnecting = WebSocket.CONNECTING;
-const wsReadyStateOpen = WebSocket.OPEN;
-
-const initDocPersistenceState = (doc) => {
-  docPersistenceStates.set(doc, {
-    dirty: false,
-    timer: null,
-    writeQueue: Promise.resolve(),
-    closing: false,
-  });
-};
-
-const flushDocState = async (doc, reason) => {
-  const persistenceState = docPersistenceStates.get(doc);
-  if (!persistenceState) {
-    return;
-  }
-
-  if (!persistenceState.dirty) {
-    return persistenceState.writeQueue;
-  }
-
-  persistenceState.dirty = false;
-  const snapshot = Y.encodeStateAsUpdate(doc);
-  persistenceState.writeQueue = persistenceState.writeQueue
-    .catch(() => {
-      // Keep write queue alive after prior failure.
-    })
-    .then(async () => {
-      await persistenceAdapter.save(doc.name, snapshot);
-      log('debug', 'document persisted', {
-        room: doc.name,
-        bytes: snapshot.byteLength,
-        reason,
-      });
-    })
-    .catch((error) => {
-      persistenceState.dirty = true;
-      log('error', 'document persist failed', {
-        room: doc.name,
-        reason,
-        error: error instanceof Error ? error.message : 'unknown',
-      });
+const sendWsMessage = (ws, message) => {
+  if (ws.readyState === wsReadyStateConnecting) {
+    ws.once('open', () => {
+      sendWsMessage(ws, message);
     });
-
-  return persistenceState.writeQueue;
-};
-
-const queueDocSave = (doc, reason) => {
-  const persistenceState = docPersistenceStates.get(doc);
-  if (!persistenceState || persistenceState.closing) {
     return;
   }
 
-  persistenceState.dirty = true;
-  if (persistenceState.timer) {
+  if (ws.readyState !== wsReadyStateOpen) {
     return;
-  }
-
-  persistenceState.timer = setTimeout(() => {
-    persistenceState.timer = null;
-    void flushDocState(doc, reason);
-  }, DOC_SAVE_DEBOUNCE_MS);
-  persistenceState.timer.unref?.();
-};
-
-const finalizeDoc = (doc) => {
-  const persistenceState = docPersistenceStates.get(doc);
-  if (persistenceState?.closing) {
-    return;
-  }
-
-  if (persistenceState?.timer) {
-    clearTimeout(persistenceState.timer);
-    persistenceState.timer = null;
-  }
-  if (persistenceState) {
-    persistenceState.closing = true;
-  }
-
-  docs.delete(doc.name);
-  void flushDocState(doc, 'last_connection_closed')
-    .catch(() => {
-      // Errors are already logged in flushDocState.
-    })
-    .finally(() => {
-      doc.destroy();
-      log('debug', 'document released', {
-        room: doc.name,
-        activeDocuments: docs.size,
-      });
-    });
-};
-
-const closeConn = (doc, conn) => {
-  if (doc.conns.has(conn)) {
-    const controlledIds = doc.conns.get(conn);
-    doc.conns.delete(conn);
-    awarenessProtocol.removeAwarenessStates(doc.awareness, Array.from(controlledIds || []), null);
-
-    if (doc.conns.size === 0) {
-      finalizeDoc(doc);
-    }
   }
 
   try {
-    conn.close();
+    ws.send(message, () => {});
   } catch {
-    // Ignore close errors.
+    ws.close();
   }
 };
 
-const send = (doc, conn, payload) => {
-  if (conn.readyState !== wsReadyStateConnecting && conn.readyState !== wsReadyStateOpen) {
-    closeConn(doc, conn);
-    return;
-  }
+const createDocState = (docId) => {
+  const ydoc = new Y.Doc();
+  ydoc.gc = true;
+  ydoc.name = docId;
 
-  try {
-    conn.send(payload, {}, (error) => {
-      if (error) {
-        closeConn(doc, conn);
-      }
-    });
-  } catch {
-    closeConn(doc, conn);
-  }
-};
+  const awareness = new awarenessProtocol.Awareness(ydoc);
+  const clients = new Map();
 
-const messageListener = (conn, doc, message, context = {}) => {
-  try {
-    const decoder = decoding.createDecoder(message);
-    const encoder = encoding.createEncoder();
-    const messageType = decoding.readVarUint(decoder);
+  const state = {
+    docId,
+    ydoc,
+    awareness,
+    clients,
+    loaded: false,
+    loadPromise: null,
+    saveTimer: null,
+    snapshotVersion: 0,
+    lastKnownToken: '',
+    projectId: '',
+    paneId: '',
+  };
 
-    if (messageType === messageSync) {
-      debugLog('sync message received', {
-        connId: context.connId || 'unknown',
-        room: context.room || doc.name,
-      });
-      encoding.writeVarUint(encoder, messageSync);
-      syncProtocol.readSyncMessage(decoder, encoder, doc, conn);
-
-      if (encoding.length(encoder) > 1) {
-        debugLog('sync reply sending', {
-          connId: context.connId || 'unknown',
-          room: context.room || doc.name,
-          payloadBytes: encoding.length(encoder),
-        });
-        send(doc, conn, encoding.toUint8Array(encoder));
-      }
+  ydoc.on('update', (update, origin) => {
+    if (origin?.origin === 'initial-load') {
       return;
     }
 
-    if (messageType === messageAwareness) {
-      awarenessProtocol.applyAwarenessUpdate(doc.awareness, decoding.readVarUint8Array(decoder), conn);
-    }
-  } catch (error) {
-    log('warn', 'message processing failed', {
-      reason: error instanceof Error ? error.message : 'unknown',
-    });
-  }
-};
-
-const createDoc = async (room) => {
-  const doc = new Y.Doc({ gc: true });
-  doc.name = room;
-  doc.conns = new Map();
-  doc.awareness = new awarenessProtocol.Awareness(doc);
-  doc.awareness.setLocalState(null);
-  initDocPersistenceState(doc);
-
-  try {
-    const restoreStart = Date.now();
-    debugLog('doc restore start', {
-      room,
-    });
-    const persistedState = await persistenceAdapter.load(room);
-    const restoreLoadMs = Date.now() - restoreStart;
-    if (persistedState && persistedState.byteLength > 0) {
-      const applyStart = Date.now();
-      Y.applyUpdate(doc, persistedState, 'persistence_load');
-      const applyMs = Date.now() - applyStart;
-      log('info', 'document restored', {
-        room,
-        bytes: persistedState.byteLength,
-        restoreLoadMs,
-        applyMs,
-      });
-      debugLog('doc restore end', {
-        room,
-        bytes: persistedState.byteLength,
-        restoreLoadMs,
-        applyMs,
-      });
-    } else {
-      debugLog('doc restore end', {
-        room,
-        bytes: 0,
-        restoreLoadMs,
-      });
-    }
-  } catch (error) {
-    doc.destroy();
-    log('error', 'document restore failed', {
-      room,
-      error: error instanceof Error ? error.message : 'unknown',
-    });
-    throw new Error('document_restore_failed');
-  }
-
-  doc.on('update', (update) => {
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageSync);
     syncProtocol.writeUpdate(encoder, update);
-    const payload = encoding.toUint8Array(encoder);
-    doc.conns.forEach((_meta, conn) => send(doc, conn, payload));
-    queueDocSave(doc, 'document_update');
+    const message = encoding.toUint8Array(encoder);
+
+    for (const [clientWs] of state.clients) {
+      sendWsMessage(clientWs, message);
+    }
+
+    schedulePersist(state);
   });
 
-  doc.awareness.on('update', ({ added, updated, removed }, conn) => {
+  awareness.on('update', ({ added, updated, removed }, origin) => {
     const changedClients = added.concat(updated, removed);
-
-    if (conn !== null) {
-      const controlledIds = doc.conns.get(conn);
-      if (controlledIds) {
-        added.forEach((clientId) => controlledIds.add(clientId));
-        removed.forEach((clientId) => controlledIds.delete(clientId));
-      }
+    if (changedClients.length === 0) {
+      return;
     }
 
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageAwareness);
-    encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(doc.awareness, changedClients));
-    const payload = encoding.toUint8Array(encoder);
-    doc.conns.forEach((_meta, peer) => send(doc, peer, payload));
-  });
+    encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(awareness, changedClients));
+    const message = encoding.toUint8Array(encoder);
 
-  return doc;
-};
-
-const getDoc = async (room) => {
-  const existing = docs.get(room);
-  if (existing) {
-    return existing;
-  }
-
-  const existingLoad = docLoads.get(room);
-  if (existingLoad) {
-    return existingLoad;
-  }
-
-  if (docs.size + docLoads.size >= HUB_COLLAB_MAX_DOCUMENTS) {
-    throw new Error('document_limit_reached');
-  }
-
-  const loadPromise = createDoc(room)
-    .then((doc) => {
-      docs.set(room, doc);
-      return doc;
-    })
-    .finally(() => {
-      docLoads.delete(room);
-    });
-
-  docLoads.set(room, loadPromise);
-  return loadPromise;
-};
-
-const setupConnection = async (conn, room, identity) => {
-  const connId = `conn_${String(nextConnectionId++)}`;
-  let doc;
-  let docReady = false;
-  let pendingMsgs = [];
-  let connectionClosed = false;
-  const hashedUser = hashIdentifier(identity.email || identity.userId);
-  let firstMessageLogged = false;
-
-  const processInboundMessage = (message) => {
-    if (!doc) {
-      return;
-    }
-
-    const asUint8 = message instanceof Uint8Array ? message : new Uint8Array(message);
-    messageListener(conn, doc, asUint8, {
-      connId,
-      room,
-    });
-  };
-
-  conn.binaryType = 'arraybuffer';
-  debugLog('handler attached', {
-    connId,
-    room,
-    projectId: identity.projectId,
-  });
-  conn.on('message', (message) => {
-    const asUint8 = message instanceof Uint8Array ? message : new Uint8Array(message);
-    if (!firstMessageLogged) {
-      firstMessageLogged = true;
-      debugLog('first message received', {
-        connId,
-        room,
-        byteLength: asUint8.byteLength,
-      });
-    }
-    if (!docReady) {
-      pendingMsgs.push(asUint8);
-      debugLog('msg buffered', {
-        connId,
-        room,
-        user: hashedUser,
-        bufferedCount: pendingMsgs.length,
-        byteLength: asUint8.byteLength,
-      });
-      return;
-    }
-
-    processInboundMessage(asUint8);
-  });
-
-  conn.on('close', (code, reasonBuffer) => {
-    connectionClosed = true;
-    const reason = Buffer.isBuffer(reasonBuffer) ? reasonBuffer.toString('utf8') : '';
-    if (doc) {
-      closeConn(doc, conn);
-      log('info', 'connection closed', {
-        room,
-        user: hashedUser,
-        activeConnections: wsServer.clients.size,
-        connId,
-        code,
-        reason,
-      });
-    } else {
-      debugLog('connection closed before doc ready', {
-        connId,
-        room,
-        code,
-        reason,
-      });
-    }
-  });
-
-  conn.on('error', (error) => {
-    log('warn', 'connection error', {
-      room,
-      user: hashedUser,
-      reason: error instanceof Error ? error.message : 'unknown',
-    });
-  });
-
-  try {
-    const docLoadStart = Date.now();
-    debugLog('doc load start', {
-      connId,
-      room,
-    });
-    doc = await getDoc(room);
-    debugLog('doc load end', {
-      connId,
-      room,
-      elapsedMs: Date.now() - docLoadStart,
-    });
-  } catch (error) {
-    log('warn', 'document unavailable', {
-      room,
-      reason: error instanceof Error ? error.message : 'unknown',
-    });
-    try {
-      conn.close(1013, 'document_unavailable');
-    } catch {
-      // Ignore close errors.
-    }
-    return;
-  }
-
-  if (connectionClosed || (conn.readyState !== wsReadyStateConnecting && conn.readyState !== wsReadyStateOpen)) {
-    if (doc.conns.size === 0) {
-      finalizeDoc(doc);
-    }
-    return;
-  }
-
-  doc.conns.set(conn, new Set());
-  docReady = true;
-
-  if (pendingMsgs.length > 0) {
-    debugLog('doc ready, draining buffered msgs', {
-      connId,
-      room,
-      user: hashedUser,
-      count: pendingMsgs.length,
-    });
-    for (const bufferedMessage of pendingMsgs) {
-      processInboundMessage(bufferedMessage);
-    }
-    pendingMsgs = [];
-  } else {
-    debugLog('doc ready, no buffered msgs', {
-      connId,
-      room,
-      user: hashedUser,
-    });
-  }
-
-  let pongReceived = true;
-  const pingInterval = setInterval(() => {
-    if (!pongReceived) {
-      closeConn(doc, conn);
-      clearInterval(pingInterval);
-      return;
-    }
-
-    if (doc.conns.has(conn)) {
-      pongReceived = false;
-      try {
-        conn.ping();
-      } catch {
-        closeConn(doc, conn);
-        clearInterval(pingInterval);
+    for (const [clientWs] of state.clients) {
+      if (clientWs !== origin) {
+        sendWsMessage(clientWs, message);
       }
     }
-  }, HUB_COLLAB_PING_TIMEOUT_MS);
 
-  conn.on('pong', () => {
-    pongReceived = true;
+    schedulePersist(state);
   });
 
-  conn.on('close', () => {
-    clearInterval(pingInterval);
+  return state;
+};
+
+const getDocState = (docId) => {
+  if (!docs.has(docId)) {
+    if (docs.size >= HUB_COLLAB_MAX_DOCUMENTS) {
+      throw new Error('max_documents_reached');
+    }
+    docs.set(docId, createDocState(docId));
+  }
+  return docs.get(docId);
+};
+
+const maybeCleanupDoc = async (state) => {
+  if (state.clients.size > 0) {
+    return;
+  }
+
+  if (state.saveTimer) {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = null;
+  }
+
+  await persistDocSnapshot(state).catch(() => {
+    // best effort
   });
 
-  const syncEncoder = encoding.createEncoder();
-  encoding.writeVarUint(syncEncoder, messageSync);
-  syncProtocol.writeSyncStep1(syncEncoder, doc);
-  debugLog('sync step1 sending', {
-    connId,
-    room,
-    payloadBytes: encoding.length(syncEncoder),
-  });
-  send(doc, conn, encoding.toUint8Array(syncEncoder));
+  state.awareness.destroy();
+  state.ydoc.destroy();
+  docs.delete(state.docId);
+};
 
-  const awarenessStates = doc.awareness.getStates();
-  if (awarenessStates.size > 0) {
+const authorizeConnection = async (token, docId) => {
+  const verification = await jwtVerifier.verifyToken(token);
+  const claims = verification.claims;
+  const kcSub = asText(claims.sub);
+  if (!kcSub) {
+    throw new Error('token_sub_missing');
+  }
+
+  const user = userByKcSubStmt.get(kcSub);
+  if (!user) {
+    throw new Error('user_not_registered');
+  }
+
+  const doc = docAccessByIdStmt.get(docId);
+  if (!doc) {
+    throw new Error('doc_not_found');
+  }
+
+  const projectMembership = projectMembershipStmt.get(doc.project_id, user.user_id);
+  if (!projectMembership?.ok) {
+    throw new Error('project_membership_required');
+  }
+
+  const paneMembership = paneMembershipStmt.get(doc.pane_id, user.user_id);
+  if (!paneMembership?.ok) {
+    throw new Error('pane_membership_required');
+  }
+
+  const displayName = asText(claims.name) || asText(claims.preferred_username) || user.display_name || 'Collaborator';
+
+  return {
+    doc_id: doc.doc_id,
+    pane_id: doc.pane_id,
+    project_id: doc.project_id,
+    user_id: user.user_id,
+    display_name: displayName,
+  };
+};
+
+const loadDocSnapshot = async (state, token) => {
+  if (state.loaded) {
+    return;
+  }
+
+  if (!state.loadPromise) {
+    state.loadPromise = (async () => {
+      const response = await fetch(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.ok !== true || !payload?.data?.doc) {
+        throw new Error(payload?.error?.message || 'doc_snapshot_load_failed');
+      }
+
+      const docSnapshot = payload.data.doc;
+      state.snapshotVersion = Number.isInteger(docSnapshot.snapshot_version) ? docSnapshot.snapshot_version : 0;
+      const snapshotPayload = parseJson(docSnapshot.snapshot_payload, null);
+      if (snapshotPayload?.yjs_update_base64) {
+        const update = Buffer.from(String(snapshotPayload.yjs_update_base64), 'base64');
+        Y.applyUpdate(state.ydoc, new Uint8Array(update), { origin: 'initial-load' });
+      }
+
+      state.loaded = true;
+      state.lastKnownToken = token;
+    })();
+  }
+
+  await state.loadPromise;
+};
+
+const persistDocSnapshot = async (state) => {
+  if (!state.lastKnownToken) {
+    return;
+  }
+
+  const yjsUpdate = Buffer.from(Y.encodeStateAsUpdate(state.ydoc)).toString('base64');
+  const nextVersion = state.snapshotVersion + 1;
+
+  const response = await fetch(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${state.lastKnownToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      snapshot_version: nextVersion,
+      snapshot_payload: {
+        yjs_update_base64: yjsUpdate,
+      },
+    }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload?.ok !== true) {
+    throw new Error(payload?.error?.message || 'doc_snapshot_save_failed');
+  }
+
+  state.snapshotVersion = nextVersion;
+};
+
+const schedulePersist = (state) => {
+  if (state.saveTimer) {
+    clearTimeout(state.saveTimer);
+  }
+
+  state.saveTimer = setTimeout(() => {
+    state.saveTimer = null;
+    persistDocSnapshot(state).catch((error) => {
+      log('error', 'snapshot.persist.failed', {
+        docId: state.docId,
+        error: error instanceof Error ? error.message : 'unknown',
+      });
+    });
+  }, DOC_SAVE_DEBOUNCE_MS);
+};
+
+const sendInitialSync = (state, ws) => {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageSync);
+  syncProtocol.writeSyncStep1(encoder, state.ydoc);
+  sendWsMessage(ws, encoding.toUint8Array(encoder));
+
+  const awarenessStates = Array.from(state.awareness.getStates().keys());
+  if (awarenessStates.length > 0) {
     const awarenessEncoder = encoding.createEncoder();
     encoding.writeVarUint(awarenessEncoder, messageAwareness);
     encoding.writeVarUint8Array(
       awarenessEncoder,
-      awarenessProtocol.encodeAwarenessUpdate(doc.awareness, Array.from(awarenessStates.keys())),
+      awarenessProtocol.encodeAwarenessUpdate(state.awareness, awarenessStates),
     );
-    send(doc, conn, encoding.toUint8Array(awarenessEncoder));
+    sendWsMessage(ws, encoding.toUint8Array(awarenessEncoder));
   }
-
-  log('info', 'connection accepted', {
-    room,
-    projectId: identity.projectId,
-    user: hashedUser,
-    activeConnections: wsServer.clients.size,
-    activeDocuments: docs.size,
-    connId,
-  });
 };
 
-const denyUpgrade = (socket, statusCode, reason, details = undefined) => {
-  try {
-    const statusText = statusCode === 401 ? 'Unauthorized' : statusCode === 403 ? 'Forbidden' : 'Service Unavailable';
-    socket.write(`HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\n\r\n`);
-  } catch {
-    // Ignore write failures.
+const handleSyncMessage = (state, ws, decoder, messageType) => {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageSync);
+
+  const syncType = syncProtocol.readSyncMessage(decoder, encoder, state.ydoc, ws);
+  if (syncType === syncProtocol.messageYjsUpdate) {
+    schedulePersist(state);
   }
 
-  try {
-    socket.destroy();
-  } catch {
-    // Ignore destroy failures.
+  if (encoding.length(encoder) > 1) {
+    sendWsMessage(ws, encoding.toUint8Array(encoder));
   }
-
-  log('warn', 'connection denied', {
-    reason,
-    statusCode,
-    ...(details && typeof details === 'object' ? details : {}),
-  });
 };
 
-const wsServer = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+const handleAwarenessMessage = (state, ws, decoder) => {
+  const update = decoding.readVarUint8Array(decoder);
+  awarenessProtocol.applyAwarenessUpdate(state.awareness, update, ws);
+};
 
 const server = createServer((request, response) => {
-  const requestUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-
-  if (request.method !== 'GET') {
-    response.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
-    response.end(JSON.stringify({ error: 'Method not allowed.' }));
-    return;
-  }
-
-  if (requestUrl.pathname === '/healthz' || requestUrl.pathname === '/readyz') {
-    const ready = Boolean(HUB_COLLAB_TOKEN_SECRET);
-    const status = requestUrl.pathname === '/readyz' && !ready ? 503 : 200;
-
-    response.writeHead(status, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    });
-    response.end(
-      JSON.stringify({
-        ok: status === 200,
-        ready,
-        host: HOST,
-        port: PORT,
-        activeConnections: wsServer.clients.size,
-        activeDocuments: docs.size,
-        maxConnections: HUB_COLLAB_MAX_CONNECTIONS,
-        maxDocuments: HUB_COLLAB_MAX_DOCUMENTS,
-      }),
-    );
-    return;
-  }
-
-  response.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify({ error: 'Not found.' }));
+  response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify({ ok: true, scope: 'hub-collab', timestamp: nowIso() }));
 });
 
-server.on('upgrade', (request, socket, head) => {
-  const requestUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-  const room = decodeURIComponent(requestUrl.pathname.replace(/^\//, '').split('/')[0] || '');
+const wss = new WebSocketServer({ noServer: true, maxPayload: 50 * 1024 * 1024 });
 
-  if (wsServer.clients.size >= HUB_COLLAB_MAX_CONNECTIONS) {
-    denyUpgrade(socket, 503, 'connection_limit_reached', { room: room || 'unknown' });
+wss.on('connection', async (ws, request, context) => {
+  const { docId, token, projectId, paneId, userId, displayName } = context;
+
+  ws.docId = docId;
+  ws.userId = userId;
+
+  let state;
+  try {
+    state = getDocState(docId);
+  } catch (error) {
+    ws.close(1013, error instanceof Error ? error.message : 'capacity_reached');
     return;
   }
 
-  const token = (requestUrl.searchParams.get('access_token') || '').trim();
+  state.projectId = projectId;
+  state.paneId = paneId;
+  state.lastKnownToken = token;
 
   try {
-    assertNoteRoom(room);
-    ensureOriginAllowed((request.headers.origin || '').trim());
-    const connectionContext = parseConnectionContext(requestUrl);
-    if (connectionContext.noteId !== room || connectionContext.roomId !== room) {
-      throw new Error('query_room_mismatch');
+    await loadDocSnapshot(state, token);
+  } catch (error) {
+    ws.close(1011, error instanceof Error ? error.message : 'snapshot_load_failed');
+    return;
+  }
+
+  state.clients.set(ws, { userId, displayName, connectedAt: nowIso() });
+
+  state.awareness.setLocalStateField('user', {
+    id: userId,
+    name: displayName,
+  });
+
+  sendInitialSync(state, ws);
+
+  ws.on('message', (data) => {
+    let message;
+    if (data instanceof Uint8Array) {
+      message = data;
+    } else if (Buffer.isBuffer(data)) {
+      message = new Uint8Array(data);
+    } else {
+      message = new Uint8Array(Buffer.from(data));
+    }
+
+    const decoder = decoding.createDecoder(message);
+    const messageType = decoding.readVarUint(decoder);
+
+    if (messageType === messageSync) {
+      handleSyncMessage(state, ws, decoder, messageType);
+      return;
+    }
+
+    if (messageType === messageAwareness) {
+      handleAwarenessMessage(state, ws, decoder);
+    }
+  });
+
+  ws.on('close', () => {
+    const localState = state.awareness.getLocalState();
+    if (localState) {
+      state.awareness.setLocalState(null);
+    }
+
+    state.clients.delete(ws);
+    awarenessProtocol.removeAwarenessStates(state.awareness, [ws], ws);
+
+    maybeCleanupDoc(state).catch(() => {
+      // no-op
+    });
+  });
+
+  ws.on('error', () => {
+    ws.close();
+  });
+});
+
+server.on('upgrade', async (request, socket, head) => {
+  if (wss.clients.size >= HUB_COLLAB_MAX_CONNECTIONS) {
+    socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  try {
+    const requestUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    const origin = asText(request.headers.origin || '');
+    ensureOriginAllowed(origin);
+
+    const docId = asText(requestUrl.searchParams.get('doc_id') || requestUrl.searchParams.get('docId'));
+    const token = asText(requestUrl.searchParams.get('access_token') || requestUrl.searchParams.get('accessToken'));
+
+    if (!docId || !/^doc_[a-z0-9-]+$/i.test(docId)) {
+      throw new Error('invalid_doc_id');
     }
 
     if (!token) {
-      throw new Error('token_missing');
+      throw new Error('missing_access_token');
     }
 
-    const identity = verifyToken(token, connectionContext);
-    log('info', 'token verified', {
-      room,
-      projectId: identity.projectId,
-      user: hashIdentifier(identity.email || identity.userId),
-      expiresAt: identity.expiresAt,
-    });
+    const authorization = await authorizeConnection(token, docId);
+    const context = {
+      docId: authorization.doc_id,
+      projectId: authorization.project_id,
+      paneId: authorization.pane_id,
+      userId: authorization.user_id,
+      displayName: authorization.display_name || 'Collaborator',
+      token,
+    };
 
-    wsServer.handleUpgrade(request, socket, head, (ws) => {
-      void setupConnection(ws, room, identity);
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request, context);
     });
   } catch (error) {
-    const reason = error instanceof Error ? error.message : 'unauthorized';
-    const statusCode = reason.includes('origin') ? 403 : reason === 'connection_limit_reached' ? 503 : 401;
-    denyUpgrade(socket, statusCode, reason, {
-      room: room || 'unknown',
-      projectId: readQueryParam(requestUrl, 'projectId', 'project_id').trim().toLowerCase() || 'unknown',
+    const message = error instanceof Error ? error.message : 'authorization_failed';
+    const forbiddenErrors = new Set(['project_membership_required', 'pane_membership_required']);
+    const statusLine = forbiddenErrors.has(message) ? 'HTTP/1.1 403 Forbidden\r\n\r\n' : 'HTTP/1.1 401 Unauthorized\r\n\r\n';
+    socket.write(statusLine);
+    socket.destroy();
+    log('warn', 'upgrade.denied', {
+      error: message,
     });
   }
 });
 
 server.listen(PORT, HOST, () => {
-  log('info', 'collab service started', {
-    host: HOST,
+  log('info', 'collab.server.started', {
     port: PORT,
-    maxConnections: HUB_COLLAB_MAX_CONNECTIONS,
-    maxDocuments: HUB_COLLAB_MAX_DOCUMENTS,
-    originPolicy: HUB_COLLAB_ALLOWED_ORIGINS,
-    persistenceDir: DOC_PERSISTENCE_DIR,
-    ready: Boolean(HUB_COLLAB_TOKEN_SECRET),
+    host: HOST,
+    hubApiUrl: HUB_API_URL,
   });
-
-  if (!HUB_COLLAB_TOKEN_SECRET) {
-    log('error', 'missing required HUB_COLLAB_TOKEN_SECRET', {
-      action: 'all_connections_denied',
-    });
-  }
 });

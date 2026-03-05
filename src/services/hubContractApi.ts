@@ -1,0 +1,1037 @@
+export interface HubErrorPayload {
+  code: string;
+  message: string;
+}
+
+export interface HubEnvelope<T> {
+  ok: boolean;
+  data: T | null;
+  error: HubErrorPayload | null;
+}
+
+export interface HubProject {
+  project_id: string;
+  name: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  membership_role: string | null;
+}
+
+export interface HubUserSummary {
+  user_id: string;
+  kc_sub: string;
+  display_name: string;
+  email: string | null;
+}
+
+export interface HubProjectMember {
+  user_id: string;
+  role: string;
+  joined_at: string;
+  display_name: string;
+  email: string | null;
+}
+
+export interface HubPaneSummary {
+  pane_id: string;
+  project_id: string;
+  name: string;
+  sort_order: number;
+  pinned: boolean;
+  layout_config: Record<string, unknown>;
+  doc_id: string | null;
+  members: Array<{ user_id: string; display_name: string }>;
+}
+
+export interface HubCollection {
+  collection_id: string;
+  project_id: string;
+  name: string;
+  icon: string | null;
+  color: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HubCollectionField {
+  field_id: string;
+  collection_id: string;
+  name: string;
+  type: string;
+  config: Record<string, unknown>;
+  sort_order: number;
+}
+
+export interface HubView {
+  view_id: string;
+  project_id: string;
+  collection_id: string;
+  type: string;
+  name: string;
+  config: Record<string, unknown>;
+}
+
+export interface HubRecordSummary {
+  record_id: string;
+  collection_id: string;
+  title: string;
+  fields: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface HubRecordDetail {
+  record_id: string;
+  project_id: string;
+  collection_id: string;
+  title: string;
+  schema: {
+    collection_id: string;
+    name: string;
+    fields: Array<{ field_id: string; name: string; type: string; config: Record<string, unknown>; sort_order: number }>;
+  } | null;
+  values: Record<string, unknown>;
+  capabilities: {
+    capability_types: string[];
+    task_state: { status: string; priority: string | null; completed_at: string | null; updated_at: string } | null;
+    event_state:
+      | { start_dt: string; end_dt: string; timezone: string; location: string | null; updated_at: string }
+      | null;
+    recurrence_rule: Record<string, unknown> | null;
+    reminders: Array<{ reminder_id: string; remind_at: string; channels: string[]; created_at: string; fired_at: string | null }>;
+    participants: Array<{ user_id: string; role: string | null; added_at: string }>;
+    assignments: Array<{ user_id: string; assigned_at: string }>;
+  };
+  relations: {
+    outgoing: Array<{ relation_id: string; to_record_id: string; via_field_id: string }>;
+    incoming: Array<{ relation_id: string; from_record_id: string; via_field_id: string }>;
+  };
+  attachments: Array<{
+    attachment_id: string;
+    provider: string;
+    asset_root_id: string;
+    asset_path: string;
+    name: string;
+    mime_type: string;
+    size_bytes: number;
+    metadata: Record<string, unknown>;
+    proxy_url: string;
+    created_at: string;
+  }>;
+  comments: Array<{
+    comment_id: string;
+    author_user_id: string;
+    body_json: Record<string, unknown>;
+    status: 'open' | 'resolved';
+    created_at: string;
+    updated_at: string;
+  }>;
+  activity: Array<{
+    timeline_event_id: string;
+    event_type: string;
+    created_at: string;
+    actor_user_id: string;
+    summary_json: Record<string, unknown>;
+  }>;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+const authHeaders = (accessToken: string, hasBody = false): HeadersInit => {
+  const headers: HeadersInit = {
+    Authorization: `Bearer ${accessToken}`,
+  };
+
+  if (hasBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  return headers;
+};
+
+const ensureData = <T>(envelope: HubEnvelope<T>, fallbackMessage: string): T => {
+  if (!envelope.ok || envelope.data === null) {
+    throw new Error(envelope.error?.message || fallbackMessage);
+  }
+  return envelope.data;
+};
+
+export const hubRequest = async <T>(
+  accessToken: string,
+  path: string,
+  init?: RequestInit,
+): Promise<T> => {
+  const hasBody = init?.body !== undefined;
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      ...authHeaders(accessToken, hasBody),
+      ...(init?.headers || {}),
+    },
+  });
+
+  const envelope = (await response.json().catch(() => null)) as HubEnvelope<T> | null;
+  if (!envelope || typeof envelope.ok !== 'boolean') {
+    throw new Error(`Unexpected API response (${response.status}).`);
+  }
+
+  if (!response.ok || !envelope.ok || envelope.data === null) {
+    throw new Error(envelope.error?.message || `Request failed (${response.status}).`);
+  }
+
+  return envelope.data;
+};
+
+export const listProjects = async (accessToken: string): Promise<HubProject[]> => {
+  const data = await hubRequest<{ projects: HubProject[] }>(accessToken, '/api/hub/projects', {
+    method: 'GET',
+  });
+  return data.projects;
+};
+
+export const createProject = async (
+  accessToken: string,
+  payload: { name: string; project_id?: string },
+): Promise<HubProject> => {
+  const data = await hubRequest<{ project: HubProject }>(accessToken, '/api/hub/projects', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.project;
+};
+
+export const getProject = async (accessToken: string, projectId: string): Promise<HubProject> => {
+  const data = await hubRequest<{ project: HubProject }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}`, {
+    method: 'GET',
+  });
+  return data.project;
+};
+
+export const listProjectMembers = async (accessToken: string, projectId: string): Promise<HubProjectMember[]> => {
+  const data = await hubRequest<{ members: HubProjectMember[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/members`,
+    { method: 'GET' },
+  );
+  return data.members;
+};
+
+export const addProjectMember = async (
+  accessToken: string,
+  projectId: string,
+  payload: { user_id?: string; email?: string; display_name?: string; role?: string },
+): Promise<{ project_id: string; user_id: string; role: string }> => {
+  return hubRequest<{ project_id: string; user_id: string; role: string }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/members`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+};
+
+export const removeProjectMember = async (accessToken: string, projectId: string, userId: string): Promise<void> => {
+  await hubRequest<{ removed: boolean }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+};
+
+export const listPanes = async (accessToken: string, projectId: string): Promise<HubPaneSummary[]> => {
+  const data = await hubRequest<{ panes: HubPaneSummary[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/panes`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.panes;
+};
+
+export const createPane = async (
+  accessToken: string,
+  projectId: string,
+  payload: {
+    name: string;
+    sort_order?: number;
+    pinned?: boolean;
+    layout_config?: Record<string, unknown>;
+    member_user_ids?: string[];
+  },
+): Promise<HubPaneSummary> => {
+  const data = await hubRequest<{ pane: HubPaneSummary }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/panes`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+  return data.pane;
+};
+
+export const updatePane = async (
+  accessToken: string,
+  paneId: string,
+  payload: { name?: string; sort_order?: number; pinned?: boolean; layout_config?: Record<string, unknown> },
+): Promise<HubPaneSummary> => {
+  const data = await hubRequest<{ pane: HubPaneSummary }>(accessToken, `/api/hub/panes/${encodeURIComponent(paneId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return data.pane;
+};
+
+export const deletePane = async (accessToken: string, paneId: string): Promise<void> => {
+  await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/panes/${encodeURIComponent(paneId)}`, {
+    method: 'DELETE',
+  });
+};
+
+export const addPaneMember = async (accessToken: string, paneId: string, userId: string): Promise<HubPaneSummary> => {
+  const data = await hubRequest<{ pane: HubPaneSummary }>(accessToken, `/api/hub/panes/${encodeURIComponent(paneId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify({ user_id: userId }),
+  });
+  return data.pane;
+};
+
+export const removePaneMember = async (accessToken: string, paneId: string, userId: string): Promise<void> => {
+  await hubRequest<{ removed: boolean }>(
+    accessToken,
+    `/api/hub/panes/${encodeURIComponent(paneId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+};
+
+export const getDocSnapshot = async (
+  accessToken: string,
+  docId: string,
+): Promise<{ doc_id: string; pane_id: string; snapshot_version: number; snapshot_payload: Record<string, unknown>; updated_at: string }> => {
+  const data = await hubRequest<{
+    doc: { doc_id: string; pane_id: string; snapshot_version: number; snapshot_payload: Record<string, unknown>; updated_at: string };
+  }>(accessToken, `/api/hub/docs/${encodeURIComponent(docId)}`, {
+    method: 'GET',
+  });
+  return data.doc;
+};
+
+export const saveDocSnapshot = async (
+  accessToken: string,
+  docId: string,
+  payload: { snapshot_version?: number; snapshot_payload: Record<string, unknown> },
+): Promise<{ doc_id: string; snapshot_version: number }> => {
+  return hubRequest<{ doc_id: string; snapshot_version: number }>(accessToken, `/api/hub/docs/${encodeURIComponent(docId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const postDocPresence = async (
+  accessToken: string,
+  docId: string,
+  cursorPayload: Record<string, unknown>,
+): Promise<void> => {
+  await hubRequest<{ updated: boolean }>(accessToken, `/api/hub/docs/${encodeURIComponent(docId)}/presence`, {
+    method: 'POST',
+    body: JSON.stringify({ cursor_payload: cursorPayload }),
+  });
+};
+
+export const listCollections = async (accessToken: string, projectId: string): Promise<HubCollection[]> => {
+  const data = await hubRequest<{ collections: HubCollection[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/collections`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.collections;
+};
+
+export const createCollection = async (
+  accessToken: string,
+  projectId: string,
+  payload: { name: string; icon?: string; color?: string },
+): Promise<{ collection_id: string }> => {
+  return hubRequest<{ collection_id: string }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/collections`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const listCollectionFields = async (accessToken: string, collectionId: string): Promise<HubCollectionField[]> => {
+  const data = await hubRequest<{ fields: HubCollectionField[] }>(
+    accessToken,
+    `/api/hub/collections/${encodeURIComponent(collectionId)}/fields`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.fields;
+};
+
+export const createCollectionField = async (
+  accessToken: string,
+  collectionId: string,
+  payload: { name: string; type: string; config?: Record<string, unknown>; sort_order?: number },
+): Promise<{ field_id: string }> => {
+  return hubRequest<{ field_id: string }>(accessToken, `/api/hub/collections/${encodeURIComponent(collectionId)}/fields`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const createRecord = async (
+  accessToken: string,
+  projectId: string,
+  payload: {
+    collection_id: string;
+    title: string;
+    values?: Record<string, unknown>;
+    capability_types?: string[];
+    task_state?: Record<string, unknown>;
+    event_state?: Record<string, unknown>;
+    recurrence_rule?: Record<string, unknown>;
+    reminders?: Array<{ remind_at: string; channels: string[] }>;
+    assignment_user_ids?: string[];
+  },
+): Promise<{ record_id: string }> => {
+  return hubRequest<{ record_id: string }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/records`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const updateRecord = async (
+  accessToken: string,
+  recordId: string,
+  payload: { title?: string; archived?: boolean },
+): Promise<HubRecordDetail> => {
+  const data = await hubRequest<{ record: HubRecordDetail }>(accessToken, `/api/hub/records/${encodeURIComponent(recordId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  return data.record;
+};
+
+export const getRecordDetail = async (accessToken: string, recordId: string): Promise<HubRecordDetail> => {
+  const data = await hubRequest<{ record: HubRecordDetail }>(accessToken, `/api/hub/records/${encodeURIComponent(recordId)}`, {
+    method: 'GET',
+  });
+  return data.record;
+};
+
+export const setRecordValues = async (
+  accessToken: string,
+  recordId: string,
+  values: Record<string, unknown>,
+): Promise<Record<string, unknown>> => {
+  const data = await hubRequest<{ values: Record<string, unknown> }>(
+    accessToken,
+    `/api/hub/records/${encodeURIComponent(recordId)}/values`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ values }),
+    },
+  );
+  return data.values;
+};
+
+export const addRelation = async (
+  accessToken: string,
+  recordId: string,
+  payload: { to_record_id: string; via_field_id: string },
+): Promise<{ relation_id: string }> => {
+  return hubRequest<{ relation_id: string }>(accessToken, `/api/hub/records/${encodeURIComponent(recordId)}/relations`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const removeRelation = async (accessToken: string, relationId: string): Promise<void> => {
+  await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/relations/${encodeURIComponent(relationId)}`, {
+    method: 'DELETE',
+  });
+};
+
+export const listViews = async (accessToken: string, projectId: string): Promise<HubView[]> => {
+  const data = await hubRequest<{ views: HubView[] }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/views`, {
+    method: 'GET',
+  });
+  return data.views;
+};
+
+export const createView = async (
+  accessToken: string,
+  projectId: string,
+  payload: { collection_id: string; type: string; name: string; config?: Record<string, unknown> },
+): Promise<{ view_id: string }> => {
+  return hubRequest<{ view_id: string }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/views`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const queryView = async (
+  accessToken: string,
+  payload: { view_id: string; mode?: string; pagination?: { cursor?: string | null; limit?: number } },
+): Promise<{
+  schema: { collection_id: string; name: string; fields: HubCollectionField[] } | null;
+  records: HubRecordSummary[];
+  next_cursor: string | null;
+  view: HubView;
+}> => {
+  return hubRequest<{
+    schema: { collection_id: string; name: string; fields: HubCollectionField[] } | null;
+    records: HubRecordSummary[];
+    next_cursor: string | null;
+    view: HubView;
+  }>(accessToken, '/api/hub/views/query', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const createEventFromNlp = async (
+  accessToken: string,
+  projectId: string,
+  payload: {
+    pane_id?: string;
+    nlp_fields_json?: Record<string, unknown>;
+    title?: string;
+    start_dt?: string;
+    end_dt?: string;
+    timezone?: string;
+    location?: string;
+    participants_user_ids?: string[];
+    reminders?: Array<{ remind_at: string; channels: string[] }>;
+    recurrence_rule?: Record<string, unknown>;
+  },
+): Promise<{ record: HubRecordDetail }> => {
+  return hubRequest<{ record: HubRecordDetail }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/events/from-nlp`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+};
+
+export const queryCalendar = async (
+  accessToken: string,
+  projectId: string,
+  mode: 'relevant' | 'all',
+): Promise<{
+  mode: string;
+  events: Array<{
+    record_id: string;
+    title: string;
+    event_state: {
+      start_dt: string;
+      end_dt: string;
+      timezone: string;
+      location: string | null;
+      updated_at: string;
+    };
+    participants: Array<{ user_id: string; role: string | null }>;
+  }>;
+}> => {
+  return hubRequest<{
+    mode: string;
+    events: Array<{
+      record_id: string;
+      title: string;
+      event_state: {
+        start_dt: string;
+        end_dt: string;
+        timezone: string;
+        location: string | null;
+        updated_at: string;
+      };
+      participants: Array<{ user_id: string; role: string | null }>;
+    }>;
+  }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/calendar?mode=${encodeURIComponent(mode)}`, {
+    method: 'GET',
+  });
+};
+
+export const createComment = async (
+  accessToken: string,
+  payload: {
+    project_id: string;
+    target_entity_type: string;
+    target_entity_id: string;
+    body_json: Record<string, unknown>;
+    mention_user_ids?: string[];
+  },
+): Promise<{ comment_id: string }> => {
+  return hubRequest<{ comment_id: string }>(accessToken, '/api/hub/comments', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const createDocAnchorComment = async (
+  accessToken: string,
+  payload: {
+    project_id: string;
+    doc_id: string;
+    anchor_payload: {
+      kind: 'node';
+      nodeKey: string;
+      context?: Record<string, unknown> | null;
+    };
+    body_json: Record<string, unknown>;
+  },
+): Promise<{ comment_id: string }> => {
+  return hubRequest<{ comment_id: string }>(accessToken, '/api/hub/comments/doc-anchor', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const listComments = async (
+  accessToken: string,
+  query: { project_id: string; target_entity_type?: string; target_entity_id?: string; doc_id?: string },
+): Promise<{
+  comments: Array<{
+    comment_id: string;
+    project_id?: string;
+    author_user_id: string;
+    target_entity_type?: string;
+    target_entity_id?: string;
+    body_json: Record<string, unknown>;
+    status: 'open' | 'resolved';
+    created_at: string;
+    updated_at?: string;
+    doc_id?: string;
+    anchor_payload?: {
+      kind: 'node';
+      nodeKey: string;
+      context?: Record<string, unknown> | null;
+    };
+    is_orphaned?: boolean;
+  }>;
+  orphaned_comments: Array<{
+    comment_id: string;
+    project_id?: string;
+    author_user_id: string;
+    target_entity_type?: string;
+    target_entity_id?: string;
+    body_json: Record<string, unknown>;
+    status: 'open' | 'resolved';
+    created_at: string;
+    updated_at?: string;
+    doc_id?: string;
+    anchor_payload?: {
+      kind: 'node';
+      nodeKey: string;
+      context?: Record<string, unknown> | null;
+    };
+    is_orphaned?: boolean;
+  }>;
+}> => {
+  const params = new URLSearchParams();
+  params.set('project_id', query.project_id);
+  if (query.target_entity_type) {
+    params.set('target_entity_type', query.target_entity_type);
+  }
+  if (query.target_entity_id) {
+    params.set('target_entity_id', query.target_entity_id);
+  }
+  if (query.doc_id) {
+    params.set('doc_id', query.doc_id);
+  }
+
+  const data = await hubRequest<{
+    comments: Array<{
+      comment_id: string;
+      project_id?: string;
+      author_user_id: string;
+      target_entity_type?: string;
+      target_entity_id?: string;
+      body_json: Record<string, unknown>;
+      status: 'open' | 'resolved';
+      created_at: string;
+      updated_at?: string;
+      doc_id?: string;
+      anchor_payload?: {
+        kind: 'node';
+        nodeKey: string;
+        context?: Record<string, unknown> | null;
+      };
+      is_orphaned?: boolean;
+    }>;
+    orphaned_comments?: Array<{
+      comment_id: string;
+      project_id?: string;
+      author_user_id: string;
+      target_entity_type?: string;
+      target_entity_id?: string;
+      body_json: Record<string, unknown>;
+      status: 'open' | 'resolved';
+      created_at: string;
+      updated_at?: string;
+      doc_id?: string;
+      anchor_payload?: {
+        kind: 'node';
+        nodeKey: string;
+        context?: Record<string, unknown> | null;
+      };
+      is_orphaned?: boolean;
+    }>;
+  }>(accessToken, `/api/hub/comments?${params.toString()}`, {
+    method: 'GET',
+  });
+
+  return {
+    comments: data.comments,
+    orphaned_comments: data.orphaned_comments || [],
+  };
+};
+
+export const setCommentStatus = async (
+  accessToken: string,
+  commentId: string,
+  status: 'open' | 'resolved',
+): Promise<void> => {
+  await hubRequest<{ comment_id: string; status: 'open' | 'resolved' }>(
+    accessToken,
+    `/api/hub/comments/${encodeURIComponent(commentId)}/status`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    },
+  );
+};
+
+export const materializeMentions = async (
+  accessToken: string,
+  payload: {
+    project_id: string;
+    source_entity_type: string;
+    source_entity_id: string;
+    mentions: Array<{ target_entity_type: string; target_entity_id: string; context?: Record<string, unknown> }>;
+  },
+): Promise<
+  Array<{
+    mention_id: string;
+    project_id: string;
+    source_entity_type: string;
+    source_entity_id: string;
+    target_entity_type: string;
+    target_entity_id: string;
+    context: Record<string, unknown> | null;
+  }>
+> => {
+  const data = await hubRequest<{
+    mentions: Array<{
+      mention_id: string;
+      project_id: string;
+      source_entity_type: string;
+      source_entity_id: string;
+      target_entity_type: string;
+      target_entity_id: string;
+      context: Record<string, unknown> | null;
+    }>;
+  }>(accessToken, '/api/hub/mentions/materialize', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.mentions;
+};
+
+export const listTimeline = async (
+  accessToken: string,
+  projectId: string,
+): Promise<
+  Array<{
+    timeline_event_id: string;
+    project_id: string;
+    actor_user_id: string;
+    event_type: string;
+    primary_entity_type: string;
+    primary_entity_id: string;
+    secondary_entities_json: Array<{ entity_type: string; entity_id: string }>;
+    summary_json: Record<string, unknown>;
+    created_at: string;
+  }>
+> => {
+  const data = await hubRequest<{
+    timeline: Array<{
+      timeline_event_id: string;
+      project_id: string;
+      actor_user_id: string;
+      event_type: string;
+      primary_entity_type: string;
+      primary_entity_id: string;
+      secondary_entities_json: Array<{ entity_type: string; entity_id: string }>;
+      summary_json: Record<string, unknown>;
+      created_at: string;
+    }>;
+  }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/timeline`, {
+    method: 'GET',
+  });
+  return data.timeline;
+};
+
+export const listNotifications = async (
+  accessToken: string,
+  unreadOnly = false,
+): Promise<
+  Array<{
+    notification_id: string;
+    project_id: string;
+    user_id: string;
+    reason: string;
+    entity_type: string;
+    entity_id: string;
+    payload_json: Record<string, unknown>;
+    read_at: string | null;
+    created_at: string;
+  }>
+> => {
+  const data = await hubRequest<{
+    notifications: Array<{
+      notification_id: string;
+      project_id: string;
+      user_id: string;
+      reason: string;
+      entity_type: string;
+      entity_id: string;
+      payload_json: Record<string, unknown>;
+      read_at: string | null;
+      created_at: string;
+    }>;
+  }>(accessToken, `/api/hub/notifications?unread=${unreadOnly ? '1' : '0'}`, {
+    method: 'GET',
+  });
+  return data.notifications;
+};
+
+export const markNotificationRead = async (accessToken: string, notificationId: string): Promise<void> => {
+  await hubRequest<{ notification: { notification_id: string } }>(
+    accessToken,
+    `/api/hub/notifications/${encodeURIComponent(notificationId)}/read`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
+};
+
+export const uploadFile = async (
+  accessToken: string,
+  payload: {
+    project_id: string;
+    name: string;
+    mime_type?: string;
+    content_base64: string;
+    asset_root_id?: string;
+    path?: string;
+  },
+): Promise<{
+  file: {
+    file_id: string;
+    project_id: string;
+    asset_root_id: string;
+    provider: string;
+    asset_path: string;
+    name: string;
+    mime_type: string;
+    size_bytes: number;
+    proxy_url: string;
+  };
+}> => {
+  return hubRequest<{
+    file: {
+      file_id: string;
+      project_id: string;
+      asset_root_id: string;
+      provider: string;
+      asset_path: string;
+      name: string;
+      mime_type: string;
+      size_bytes: number;
+      proxy_url: string;
+    };
+  }>(accessToken, '/api/hub/files/upload', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const attachFile = async (
+  accessToken: string,
+  payload: {
+    project_id: string;
+    entity_type: string;
+    entity_id: string;
+    provider: string;
+    asset_root_id: string;
+    asset_path: string;
+    name: string;
+    mime_type: string;
+    size_bytes: number;
+    metadata?: Record<string, unknown>;
+  },
+): Promise<{ attachment_id: string }> => {
+  const data = await hubRequest<{
+    attachment_id: string;
+  }>(accessToken, '/api/hub/attachments', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return { attachment_id: data.attachment_id };
+};
+
+export const detachFile = async (accessToken: string, attachmentId: string): Promise<void> => {
+  await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/attachments/${encodeURIComponent(attachmentId)}`, {
+    method: 'DELETE',
+  });
+};
+
+export const listAssetRoots = async (
+  accessToken: string,
+  projectId: string,
+): Promise<
+  Array<{
+    asset_root_id: string;
+    project_id: string;
+    provider: string;
+    root_path: string;
+    connection_ref: Record<string, unknown> | null;
+    created_at: string;
+    updated_at: string;
+  }>
+> => {
+  const data = await hubRequest<{
+    asset_roots: Array<{
+      asset_root_id: string;
+      project_id: string;
+      provider: string;
+      root_path: string;
+      connection_ref: Record<string, unknown> | null;
+      created_at: string;
+      updated_at: string;
+    }>;
+  }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/asset-roots`, {
+    method: 'GET',
+  });
+  return data.asset_roots;
+};
+
+export const createAssetRoot = async (
+  accessToken: string,
+  projectId: string,
+  payload: { provider?: string; root_path: string; connection_ref?: Record<string, unknown> },
+): Promise<{ asset_root_id: string }> => {
+  return hubRequest<{ asset_root_id: string }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/asset-roots`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const listAssets = async (
+  accessToken: string,
+  projectId: string,
+  assetRootId: string,
+  path: string,
+): Promise<{ provider: string; path: string; entries: Array<{ name: string; path: string; proxy_url?: string }>; warning?: string }> => {
+  const params = new URLSearchParams();
+  params.set('asset_root_id', assetRootId);
+  params.set('path', path);
+  return hubRequest<{ provider: string; path: string; entries: Array<{ name: string; path: string; proxy_url?: string }>; warning?: string }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/assets/list?${params.toString()}`,
+    {
+      method: 'GET',
+    },
+  );
+};
+
+export const listAutomationRules = async (
+  accessToken: string,
+  projectId: string,
+): Promise<
+  Array<{
+    automation_rule_id: string;
+    name: string;
+    enabled: boolean;
+    trigger_json: Record<string, unknown>;
+    actions_json: unknown[];
+  }>
+> => {
+  const data = await hubRequest<{
+    automation_rules: Array<{
+      automation_rule_id: string;
+      name: string;
+      enabled: boolean;
+      trigger_json: Record<string, unknown>;
+      actions_json: unknown[];
+    }>;
+  }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/automation-rules`, {
+    method: 'GET',
+  });
+
+  return data.automation_rules;
+};
+
+export const createAutomationRule = async (
+  accessToken: string,
+  projectId: string,
+  payload: { name: string; enabled: boolean; trigger_json: Record<string, unknown>; actions_json: unknown[] },
+): Promise<{ automation_rule_id: string }> => {
+  return hubRequest<{ automation_rule_id: string }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/automation-rules`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+};
+
+export const listAutomationRuns = async (
+  accessToken: string,
+  projectId: string,
+): Promise<
+  Array<{
+    automation_run_id: string;
+    automation_rule_id: string;
+    status: string;
+    started_at: string;
+    finished_at: string | null;
+  }>
+> => {
+  const data = await hubRequest<{
+    automation_runs: Array<{
+      automation_run_id: string;
+      automation_rule_id: string;
+      status: string;
+      started_at: string;
+      finished_at: string | null;
+    }>;
+  }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/automation-runs`, {
+    method: 'GET',
+  });
+
+  return data.automation_runs;
+};
+
+export const readEnvelope = async <T>(response: Response): Promise<T> => {
+  const envelope = (await response.json().catch(() => null)) as HubEnvelope<T> | null;
+  if (!envelope || typeof envelope.ok !== 'boolean') {
+    throw new Error(`Unexpected API response (${response.status}).`);
+  }
+  return ensureData(envelope, `Request failed (${response.status}).`);
+};

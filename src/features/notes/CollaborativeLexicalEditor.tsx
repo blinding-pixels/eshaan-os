@@ -14,6 +14,7 @@ import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { HeadingNode, QuoteNode } from '@lexical/rich-text';
 import type { Provider } from '@lexical/yjs';
+import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection } from 'lexical';
 import { Doc } from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { editorStateToLexicalSnapshot, normalizeLexicalState } from './lexicalState';
@@ -36,6 +37,9 @@ interface CollaborativeLexicalEditorProps {
   userName: string;
   editable: boolean;
   onDocumentChange: (payload: { lexicalState: Record<string, unknown>; plainText: string }) => void;
+  pendingAssetEmbed?: { embed_id: string; label: string; reference: string } | null;
+  onAssetEmbedApplied?: (embedId: string) => void;
+  onSelectedNodeChange?: (nodeKey: string | null) => void;
   onConnectionStatusChange?: (status: CollabConnectionStatus) => void;
   onPresenceChange?: (activeEditors: number, names: string[]) => void;
 }
@@ -77,6 +81,31 @@ const noteAwareNames = (provider: WebsocketProvider): string[] => {
   return [...new Set(names)];
 };
 
+const AssetEmbedInsertPlugin = ({
+  pendingAssetEmbed,
+  onAssetEmbedApplied,
+}: {
+  pendingAssetEmbed?: { embed_id: string; label: string; reference: string } | null;
+  onAssetEmbedApplied?: (embedId: string) => void;
+}) => {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    if (!pendingAssetEmbed) {
+      return;
+    }
+
+    editor.update(() => {
+      const paragraph = $createParagraphNode();
+      paragraph.append($createTextNode(`Asset: ${pendingAssetEmbed.label} (${pendingAssetEmbed.reference})`));
+      $getRoot().append(paragraph);
+    });
+    onAssetEmbedApplied?.(pendingAssetEmbed.embed_id);
+  }, [editor, onAssetEmbedApplied, pendingAssetEmbed]);
+
+  return null;
+};
+
 export const CollaborativeLexicalEditor = ({
   projectId,
   noteId,
@@ -85,6 +114,9 @@ export const CollaborativeLexicalEditor = ({
   userName,
   editable,
   onDocumentChange,
+  pendingAssetEmbed,
+  onAssetEmbedApplied,
+  onSelectedNodeChange,
   onConnectionStatusChange,
   onPresenceChange,
 }: CollaborativeLexicalEditorProps) => {
@@ -198,11 +230,23 @@ export const CollaborativeLexicalEditor = ({
       />
       <OnChangePlugin
         ignoreHistoryMergeTagChange
-        ignoreSelectionChange
+        ignoreSelectionChange={false}
         onChange={(editorState) => {
+          if (onSelectedNodeChange) {
+            editorState.read(() => {
+              const selection = $getSelection();
+              if ($isRangeSelection(selection)) {
+                const key = selection.anchor.getNode().getKey();
+                onSelectedNodeChange(key || null);
+                return;
+              }
+              onSelectedNodeChange(null);
+            });
+          }
           onDocumentChange(editorStateToLexicalSnapshot(editorState));
         }}
       />
+      <AssetEmbedInsertPlugin pendingAssetEmbed={pendingAssetEmbed} onAssetEmbedApplied={onAssetEmbedApplied} />
       <ListPlugin />
       <LinkPlugin />
       <MarkdownShortcutPlugin transformers={TRANSFORMERS} />
