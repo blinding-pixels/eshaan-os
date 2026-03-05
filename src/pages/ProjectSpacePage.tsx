@@ -58,11 +58,9 @@ import {
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
-import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexicalEditor';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
-import { InlineNotice } from '../components/primitives';
+import { InlineNotice } from '../components/primitives/InlineNotice';
 import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
-import { CalendarModuleSkin } from '../components/project-space/CalendarModuleSkin';
 import { CommentComposer } from '../components/project-space/CommentComposer';
 import { CommentRail } from '../components/project-space/CommentRail';
 import { MentionPicker } from '../components/project-space/MentionPicker';
@@ -80,6 +78,16 @@ const TableModuleSkin = lazy(async () => {
 const KanbanModuleSkin = lazy(async () => {
   const module = await import('../components/project-space/KanbanModuleSkin');
   return { default: module.KanbanModuleSkin };
+});
+
+const CalendarModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/CalendarModuleSkin');
+  return { default: module.CalendarModuleSkin };
+});
+
+const CollaborativeLexicalEditor = lazy(async () => {
+  const module = await import('../features/notes/CollaborativeLexicalEditor');
+  return { default: module.CollaborativeLexicalEditor };
 });
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
@@ -1807,15 +1815,17 @@ const ProjectSpaceWorkspace = ({
             <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Calendar</h2>
               <div className="mt-3">
-                <CalendarModuleSkin
-                  events={calendarEvents}
-                  loading={calendarLoading}
-                  scope={calendarMode}
-                  onScopeChange={setCalendarMode}
-                  onOpenRecord={(recordId) => {
-                    void openInspector(recordId);
-                  }}
-                />
+                <Suspense fallback={<ModuleLoadingState label="Loading calendar module" rows={5} />}>
+                  <CalendarModuleSkin
+                    events={calendarEvents}
+                    loading={calendarLoading}
+                    scope={calendarMode}
+                    onScopeChange={setCalendarMode}
+                    onOpenRecord={(recordId) => {
+                      void openInspector(recordId);
+                    }}
+                  />
+                </Suspense>
               </div>
             </section>
           ) : null}
@@ -2004,53 +2014,55 @@ const ProjectSpaceWorkspace = ({
                 <h3 className="heading-3 text-primary">Workspace Doc</h3>
                 {collabSession ? (
                   <>
-                    <CollaborativeLexicalEditor
-                      noteId={collabSession.roomId}
-                      initialLexicalState={defaultLexicalState}
-                      collaborationSession={collabSession}
-                      userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
-                      editable
-                      onDocumentChange={onDocEditorChange}
-                      onSelectedNodeChange={setSelectedDocNodeKey}
-                      focusNodeKey={pendingDocFocusNodeKey}
-                      onNodeFocused={() => setPendingDocFocusNodeKey(null)}
-                      pendingMentionInsert={pendingDocMentionInsert}
-                      onMentionInserted={(insertId) => {
-                        if (pendingDocMentionInsert?.insert_id === insertId) {
-                          setPendingDocMentionInsert(null);
-                        }
-                      }}
-                      pendingViewEmbedInsert={pendingViewEmbedInsert}
-                      onViewEmbedInserted={(insertId) => {
-                        if (pendingViewEmbedInsert?.insert_id === insertId) {
-                          setPendingViewEmbedInsert(null);
-                        }
-                      }}
-                      pendingAssetEmbed={pendingDocAssetEmbed}
-                      onAssetEmbedApplied={(embedId) => {
-                        if (pendingDocAssetEmbed?.embed_id === embedId) {
-                          setPendingDocAssetEmbed(null);
-                        }
-                      }}
-                      viewEmbedRuntime={{
-                        accessToken,
-                        onOpenRecord: (recordId) => {
-                          void openInspector(recordId);
-                        },
-                        onOpenView: (viewId) => {
-                          const view = views.find((entry) => entry.view_id === viewId);
-                          if (!view) {
-                            return;
+                    <Suspense fallback={<ModuleLoadingState label="Loading collaborative editor" rows={8} />}>
+                      <CollaborativeLexicalEditor
+                        noteId={collabSession.roomId}
+                        initialLexicalState={defaultLexicalState}
+                        collaborationSession={collabSession}
+                        userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
+                        editable
+                        onDocumentChange={onDocEditorChange}
+                        onSelectedNodeChange={setSelectedDocNodeKey}
+                        focusNodeKey={pendingDocFocusNodeKey}
+                        onNodeFocused={() => setPendingDocFocusNodeKey(null)}
+                        pendingMentionInsert={pendingDocMentionInsert}
+                        onMentionInserted={(insertId) => {
+                          if (pendingDocMentionInsert?.insert_id === insertId) {
+                            setPendingDocMentionInsert(null);
                           }
-                          if (view.type === 'table') {
-                            setTableViewId(viewId);
+                        }}
+                        pendingViewEmbedInsert={pendingViewEmbedInsert}
+                        onViewEmbedInserted={(insertId) => {
+                          if (pendingViewEmbedInsert?.insert_id === insertId) {
+                            setPendingViewEmbedInsert(null);
                           }
-                          if (view.type === 'kanban') {
-                            setKanbanViewId(viewId);
+                        }}
+                        pendingAssetEmbed={pendingDocAssetEmbed}
+                        onAssetEmbedApplied={(embedId) => {
+                          if (pendingDocAssetEmbed?.embed_id === embedId) {
+                            setPendingDocAssetEmbed(null);
                           }
-                        },
-                      }}
-                    />
+                        }}
+                        viewEmbedRuntime={{
+                          accessToken,
+                          onOpenRecord: (recordId) => {
+                            void openInspector(recordId);
+                          },
+                          onOpenView: (viewId) => {
+                            const view = views.find((entry) => entry.view_id === viewId);
+                            if (!view) {
+                              return;
+                            }
+                            if (view.type === 'table') {
+                              setTableViewId(viewId);
+                            }
+                            if (view.type === 'kanban') {
+                              setKanbanViewId(viewId);
+                            }
+                          },
+                        }}
+                      />
+                    </Suspense>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <MentionPicker
                         accessToken={accessToken}
@@ -2304,15 +2316,17 @@ const ProjectSpaceWorkspace = ({
                 </form>
 
                 <div className="mt-3">
-                  <CalendarModuleSkin
-                    events={calendarEvents}
-                    loading={calendarLoading}
-                    scope={calendarMode}
-                    onScopeChange={setCalendarMode}
-                    onOpenRecord={(recordId) => {
-                      void openInspector(recordId);
-                    }}
-                  />
+                  <Suspense fallback={<ModuleLoadingState label="Loading calendar module" rows={5} />}>
+                    <CalendarModuleSkin
+                      events={calendarEvents}
+                      loading={calendarLoading}
+                      scope={calendarMode}
+                      onScopeChange={setCalendarMode}
+                      onOpenRecord={(recordId) => {
+                        void openInspector(recordId);
+                      }}
+                    />
+                  </Suspense>
                 </div>
               </section>
             </>
