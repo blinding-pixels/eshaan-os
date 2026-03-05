@@ -44,7 +44,9 @@ export const PaneSwitcher = ({ id, panes, activePaneId, onPaneChange, onMovePane
 
   return (
     <div id={id} role="toolbar" aria-label="Open panes" className="flex items-center gap-0.5 px-2 py-1">
-      <span className="sr-only">Use Left and Right arrows to move focus. Use Ctrl plus arrows to reorder panes.</span>
+      <span className="sr-only">
+        Use Left and Right arrows to move focus. Use Home and End to jump to first and last panes. Use Ctrl plus arrows to reorder panes.
+      </span>
       {panes.map((pane, index) => {
         const isActive = pane.id === activePaneId;
         const isHovered = hoveredPaneId === pane.id;
@@ -61,7 +63,7 @@ export const PaneSwitcher = ({ id, panes, activePaneId, onPaneChange, onMovePane
             aria-label={`${pane.label}${pane.shortcutNumber ? `, pane ${pane.shortcutNumber}` : ''}`}
             disabled={pane.disabled}
             onClick={() => onPaneChange(pane.id)}
-            aria-keyshortcuts="Control+ArrowLeft Control+ArrowRight"
+            aria-keyshortcuts={onMovePane ? 'Control+ArrowLeft Control+ArrowRight' : undefined}
             onMouseEnter={() => setHoveredPaneId(pane.id)}
             onMouseLeave={() => setHoveredPaneId((current) => (current === pane.id ? null : current))}
             onFocus={() => setHoveredPaneId(pane.id)}

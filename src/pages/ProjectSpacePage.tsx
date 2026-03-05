@@ -1662,7 +1662,11 @@ const ProjectSpaceWorkspace = ({
         return;
       }
       if (tabId === 'work') {
-        navigate(`/projects/${project.project_id}/work/${activePane?.pane_id || ''}`);
+        if (!activePane?.pane_id) {
+          navigate(`/projects/${project.project_id}/overview`);
+          return;
+        }
+        navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
         return;
       }
       if (tabId === 'tools') {
@@ -1771,7 +1775,7 @@ const ProjectSpaceWorkspace = ({
           Work
         </button>
 
-        {pinnedPanes.map((pane) => {
+        {pinnedPanes.map((pane, index) => {
           const tabId = `pinned:${pane.pane_id}`;
           const selected = selectedProjectTabId === tabId;
           return (
@@ -1779,8 +1783,7 @@ const ProjectSpaceWorkspace = ({
               key={pane.pane_id}
               id={`project-tab-pinned-${pane.pane_id}`}
               ref={(node) => {
-                const tabIndex = pinnedPanes.findIndex((entry) => entry.pane_id === pane.pane_id);
-                projectTabRefs.current[tabIndex + 2] = node;
+                projectTabRefs.current[index + 2] = node;
               }}
               type="button"
               onClick={() => navigateProjectTab(tabId)}

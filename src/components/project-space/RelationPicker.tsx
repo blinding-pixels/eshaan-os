@@ -166,6 +166,7 @@ export const RelationPicker = ({
               onChange={(event) => {
                 setSelectedFieldId(event.target.value);
                 setSelectedRecordId(null);
+                setActiveOptionIndex(-1);
               }}
               className="w-full rounded-panel border border-border-muted bg-surface px-2 py-1.5 text-sm text-text"
               aria-label="Relation field"
