@@ -26,8 +26,9 @@ export const openProjectById = async (
   projectId: string,
   route: 'overview' | 'work' | 'tools' = 'overview',
 ): Promise<void> => {
-  void baseUrl;
-  await navigateWithinSpa(page, `/projects/${encodeURIComponent(projectId)}/${route}`);
+  await page.goto(new URL(`/projects/${encodeURIComponent(projectId)}/${route}`, baseUrl).toString(), {
+    waitUntil: 'domcontentloaded',
+  });
 };
 
 export const openProjectOverviewFromList = async (page: Page, projectId: string): Promise<void> => {

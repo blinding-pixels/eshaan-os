@@ -264,6 +264,12 @@ test.describe.serial('workflow reality checks', () => {
       test.skip(true, 'Invite UI not present/stable; enable WORKFLOW_INVITES only when implemented');
     }
 
+    await page.context().clearCookies();
+    await page.goto('/projects', { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => {
+      window.localStorage.clear();
+      window.sessionStorage.clear();
+    });
     await loginWithMintedToken(page, workflowConfig.accountB);
     await openOverviewTab(page, projectId);
     await expect(page.getByRole('tablist', { name: 'Project space tabs' })).toBeVisible();

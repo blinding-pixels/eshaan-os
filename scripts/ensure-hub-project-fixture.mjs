@@ -2,13 +2,23 @@
 
 const baseUrl = (process.env.HUB_BASE_URL || 'https://eshaansood.org').replace(/\/$/, '');
 const fixtureToken = (process.env.HUB_OWNER_ACCESS_TOKEN || process.env.HUB_ACCESS_TOKEN || '').trim();
-const projectId = (process.env.HUB_PROJECT_ID || 'backend-pilot').trim();
-const projectName = (process.env.HUB_PROJECT_NAME || 'Backend Pilot').trim();
+const projectId = (process.env.HUB_PROJECT_ID || '').trim();
+const projectName = (process.env.HUB_PROJECT_NAME || '').trim();
 const requestTimeoutMsRaw = Number(process.env.HUB_REQUEST_TIMEOUT_MS || '15000');
 const requestTimeoutMs = Number.isFinite(requestTimeoutMsRaw) && requestTimeoutMsRaw > 0 ? Math.floor(requestTimeoutMsRaw) : 15000;
 
 if (!fixtureToken) {
   console.error('BLOCKING INPUTS REQUIRED: HUB_OWNER_ACCESS_TOKEN or HUB_ACCESS_TOKEN is required.');
+  process.exit(1);
+}
+
+if (!projectId) {
+  console.error('BLOCKING INPUTS REQUIRED: HUB_PROJECT_ID is required.');
+  process.exit(1);
+}
+
+if (!projectName) {
+  console.error('BLOCKING INPUTS REQUIRED: HUB_PROJECT_NAME is required.');
   process.exit(1);
 }
 

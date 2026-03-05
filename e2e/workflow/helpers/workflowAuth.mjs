@@ -48,12 +48,22 @@ const mintWorkflowTokens = () => {
 
   let raw;
   try {
-    execFileSync('node', ['scripts/mint-contract-smoke-tokens.mjs'], {
-      cwd: repoRoot,
-      env: environment,
-      stdio: 'pipe',
-      encoding: 'utf8',
-    });
+    try {
+      execFileSync('node', ['scripts/mint-contract-smoke-tokens.mjs'], {
+        cwd: repoRoot,
+        env: environment,
+        stdio: 'pipe',
+        encoding: 'utf8',
+        timeout: 90_000,
+        killSignal: 'SIGKILL',
+        maxBuffer: 2 * 1024 * 1024,
+      });
+    } catch (error) {
+      const stdout = error && typeof error === 'object' && 'stdout' in error ? String(error.stdout || '').trim() : '';
+      const stderr = error && typeof error === 'object' && 'stderr' in error ? String(error.stderr || '').trim() : '';
+      const details = [stdout ? `stdout=${stdout}` : '', stderr ? `stderr=${stderr}` : ''].filter(Boolean).join(' ');
+      throw new Error(`Token mint script execution failed.${details ? ` ${details}` : ''}`);
+    }
 
     raw = readFileSync(outputFile, 'utf8');
   } finally {

@@ -62,10 +62,10 @@ const readOptionalEnvFile = async (filePath: string): Promise<Record<string, str
 
 const parseEnvValue = (raw: string, key: string): string => {
   for (const line of raw.split(/\r?\n/)) {
-    if (!line.startsWith(`${key}=`)) {
-      continue;
+    const parsed = parseEnvLine(line);
+    if (parsed?.key === key) {
+      return parsed.value;
     }
-    return line.slice(`${key}=`.length).trim();
   }
   return '';
 };

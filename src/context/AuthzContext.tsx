@@ -184,12 +184,19 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   useEffect(() => {
+    if (readE2eAccessToken()) {
+      return;
+    }
+
     const keycloak = getKeycloak();
-    if (!keycloak || !signedIn) {
+    if (!keycloak || !signedIn || typeof keycloak.updateToken !== 'function' || (!keycloak.authenticated && !keycloak.token)) {
       return;
     }
 
     const refreshTokenAndSession = async () => {
+      if (!keycloak.authenticated && !keycloak.token) {
+        return;
+      }
       try {
         const refreshed = await keycloak.updateToken(60);
         if (!refreshed || !keycloak.token) {

@@ -14,6 +14,7 @@ A common identifier used everywhere (timeline, comments, mentions, attachments, 
 
 - `entity_type`: `"project" | "pane" | "doc" | "collection" | "record" | "file" | "comment" | "automation_rule" | "timeline_event" | ...`
 - `entity_id`: `string` (UUID recommended)
+> **Extensibility:** `entity_type` is extensible. Consumers must handle unknown values gracefully.
 
 ### 0.2 Project vs Pane
 - **Project**: container for records, views, membership, modules.
@@ -132,6 +133,7 @@ Stores CRDT/Yjs state and snapshots (storage backend abstracted).
   - `text | number | date | checkbox | select | multi_select | person | relation | file`
   - reserved for v2: `formula | rollup`
 - `config` (json) — e.g. select options; relation target collection; file constraints
+  - For `relation` type: `{ "target_collection_id": uuid, "cardinality": "one_to_one" | "one_to_many" | "many_to_many", "inverse_field_id"?: uuid }`
 - `sort_order` (int)
 - `created_at`, `updated_at`
 
@@ -209,7 +211,7 @@ Explicit edges (supports rollups later).
 - `timezone` (IANA string, default project timezone)
 - `location` (nullable)
 - `updated_at`
-- **Temporal invariants:** `start_dt < end_dt`; `timezone` must be a valid IANA TZ identifier.
+- **Temporal invariants:** `start_dt <= end_dt`; `timezone` must be a valid IANA TZ identifier.
 
 #### `event_participants`
 Used for **Relevant** calendar filtering + notification targeting.  
@@ -222,7 +224,8 @@ Used for **Relevant** calendar filtering + notification targeting.
 
 #### `recurrence_rules`
 - `record_id` (PK, FK records)
-- `rule_json` (json) — compatible with NLP output (frequency/days/end_date/etc.)
+- `rule_json` (json) — recurrence rule using iCal RRULE semantics or equivalent JSON shape:
+  `{ "frequency": "daily|weekly|monthly", "interval": int, "byday": string[], "count": int|null, "until": datetime|null }`
 - `updated_at`
 
 #### `reminders`
@@ -267,7 +270,7 @@ Used for **Relevant** calendar filtering + notification targeting.
 - `connection_ref` (string/json) — reference to stored credentials/integration config
 - `created_at`, `updated_at`
 
-> V1: **No local cache**. Browser reads via Nextcloud API through backend proxy.
+> V1 guarantee: asset listings reflect current Nextcloud state (no client-side caching).
 
 ### 2.8 Comments, Mentions, Backlinks
 #### `comments`
