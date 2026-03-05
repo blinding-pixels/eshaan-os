@@ -6,6 +6,11 @@ export const extractProjectIdFromHref = (href) => {
   return match ? decodeURIComponent(match[1]) : '';
 };
 
+export const extractProjectIdFromPathname = (pathname) => {
+  const match = String(pathname || '').match(/\/projects\/([^/]+)/);
+  return match ? decodeURIComponent(match[1]) : '';
+};
+
 export const extractPaneIdFromPathname = (pathname) => {
   const match = String(pathname || '').match(/\/projects\/[^/]+\/work\/([^/?]+)/);
   return match ? decodeURIComponent(match[1]) : '';
@@ -22,7 +27,7 @@ export const openProject = async (page, preferredProjectId = '') => {
   if (preferredProjectId) {
     await page.goto(`/projects/${encodeURIComponent(preferredProjectId)}/overview`, { waitUntil: 'domcontentloaded' });
     await waitForProjectRoute(page);
-    return preferredProjectId;
+    return extractProjectIdFromPathname(new URL(page.url()).pathname) || preferredProjectId;
   }
 
   const projectList = page.getByRole('list', { name: 'Project list' });
@@ -40,7 +45,7 @@ export const openProject = async (page, preferredProjectId = '') => {
   await firstOverviewLink.click();
 
   await waitForProjectRoute(page);
-  return projectId;
+  return extractProjectIdFromPathname(new URL(page.url()).pathname) || projectId;
 };
 
 export const openOverviewTab = async (page, projectId) => {

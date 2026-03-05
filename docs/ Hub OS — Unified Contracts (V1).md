@@ -77,6 +77,7 @@ A behavior overlay on a record (e.g., task behaviors, event behaviors, recurrenc
 - `role` (optional: `"owner" | "admin" | "member" | "guest"`, but no read-only semantics)
 - `joined_at`
 - **PK:** (`project_id`, `user_id`)
+- **V1 role semantics:** `guest` is treated as a `member` alias (no reduced capability set in V1).
 
 ### 2.3 Panes + Doc (one doc per pane)
 #### `panes`
@@ -160,6 +161,7 @@ Explicit edges (supports rollups later).
 - `via_field_id` (FK collection_fields) — relation field that defines/owns this link
 - `created_by` (FK users)
 - `created_at`
+- **Uniqueness invariant:** (`project_id`, `from_record_id`, `to_record_id`, `via_field_id`) must be unique to prevent duplicate logical edges.
 
 > **Rollup-ready hook:** `via_field_id` allows rollups to traverse relations deterministically.
 
@@ -207,6 +209,7 @@ Explicit edges (supports rollups later).
 - `timezone` (IANA string, default project timezone)
 - `location` (nullable)
 - `updated_at`
+- **Temporal invariants:** `start_dt < end_dt`; `timezone` must be a valid IANA TZ identifier.
 
 #### `event_participants`
 Used for **Relevant** calendar filtering + notification targeting.  

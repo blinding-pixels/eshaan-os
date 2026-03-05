@@ -953,10 +953,22 @@ const ProjectSpaceWorkspace = ({
     paneIdToUpdate: string,
     payload: { name?: string; pinned?: boolean; sort_order?: number; layout_config?: Record<string, unknown> },
   ) => {
-    const updated = await updatePane(accessToken, paneIdToUpdate, payload);
-    updatePaneInState(updated);
-    const nextTimeline = await listTimeline(accessToken, project.project_id);
-    setTimeline(nextTimeline);
+    setPaneMutationError(null);
+    try {
+      const updated = await updatePane(accessToken, paneIdToUpdate, payload);
+      updatePaneInState(updated);
+      try {
+        const nextTimeline = await listTimeline(accessToken, project.project_id);
+        setTimeline(nextTimeline);
+      } catch (error) {
+        setPaneMutationError(
+          `Pane updated, but timeline refresh failed: ${error instanceof Error ? error.message : 'unknown error'}.`,
+        );
+      }
+    } catch (error) {
+      setPaneMutationError(error instanceof Error ? error.message : 'Failed to update pane.');
+      throw error;
+    }
   };
 
   const onSaveRecordField = async (fieldId: string, rawValue: string) => {

@@ -12,11 +12,6 @@ if (!fixtureToken) {
   process.exit(1);
 }
 
-if (!projectId) {
-  console.error('BLOCKING INPUTS REQUIRED: HUB_PROJECT_ID is required.');
-  process.exit(1);
-}
-
 const requestJson = async (path, { method = 'GET', body } = {}) => {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), requestTimeoutMs);

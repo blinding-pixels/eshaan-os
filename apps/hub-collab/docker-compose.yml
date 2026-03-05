@@ -8,7 +8,7 @@ services:
     env_file:
       - ./.env
     volumes:
-      - /home/eshaan/deployments/eshaan-os-hub-api/data:/data:ro
+      - ${HUB_COLLAB_DATA_DIR:-/home/eshaan/deployments/eshaan-os-hub-api/data}:/data:ro
     networks:
       - coolify
     mem_limit: 512m

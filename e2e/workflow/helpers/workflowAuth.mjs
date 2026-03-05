@@ -46,14 +46,19 @@ const mintWorkflowTokens = () => {
     HUB_SMOKE_TOKENS_FILE: outputFile,
   };
 
-  execFileSync('node', ['scripts/mint-contract-smoke-tokens.mjs'], {
-    cwd: repoRoot,
-    env: environment,
-    stdio: 'pipe',
-    encoding: 'utf8',
-  });
+  let raw;
+  try {
+    execFileSync('node', ['scripts/mint-contract-smoke-tokens.mjs'], {
+      cwd: repoRoot,
+      env: environment,
+      stdio: 'pipe',
+      encoding: 'utf8',
+    });
 
-  const raw = readFileSync(outputFile, 'utf8');
+    raw = readFileSync(outputFile, 'utf8');
+  } finally {
+    rmSync(tempDirectory, { recursive: true, force: true });
+  }
   const entries = new Map();
 
   for (const line of raw.split(/\r?\n/)) {
@@ -65,8 +70,6 @@ const mintWorkflowTokens = () => {
 
   const tokenA = String(entries.get('TOKEN_A') || '').trim();
   const tokenB = String(entries.get('TOKEN_B') || '').trim();
-
-  rmSync(tempDirectory, { recursive: true, force: true });
 
   if (!tokenA || !tokenB) {
     throw new Error('Token mint script did not output TOKEN_A/TOKEN_B as expected.');

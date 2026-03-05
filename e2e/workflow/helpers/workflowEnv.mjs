@@ -17,7 +17,7 @@ const calendarModeRaw = String(process.env.WORKFLOW_CALENDAR_MODE || 'project').
 const calendarMode = ['project', 'hub', 'both'].includes(calendarModeRaw) ? calendarModeRaw : 'project';
 
 export const workflowConfig = Object.freeze({
-  baseUrl: String(process.env.BASE_URL || 'http://127.0.0.1:5173').trim(),
+  baseUrl: String(process.env.BASE_URL || process.env.HUB_BASE_URL || 'http://127.0.0.1:5173').trim(),
   projectId: String(process.env.PROJECT_ID || '').trim(),
   paneId: String(process.env.PANE_ID || '').trim(),
   privatePaneId: String(process.env.PRIVATE_PANE_ID || '').trim(),

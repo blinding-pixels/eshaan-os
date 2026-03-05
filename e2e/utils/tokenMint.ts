@@ -14,7 +14,16 @@ const repoRoot = resolve(__dirname, '..', '..');
 const mintScriptPath = resolve(repoRoot, 'scripts/mint-contract-smoke-tokens.mjs');
 const smokeUsersEnvFile = resolve(repoRoot, '.env.contract-smoke.users.local');
 
-const redactSecrets = (value: string): string => value.replace(JWT_PATTERN, '[REDACTED_JWT]');
+const redactSecrets = (value: string, secrets: string[] = []): string => {
+  let output = value.replace(JWT_PATTERN, '[REDACTED_JWT]');
+  for (const secretRaw of secrets) {
+    const secret = String(secretRaw || '').trim();
+    if (secret) {
+      output = output.split(secret).join('[REDACTED_SECRET]');
+    }
+  }
+  return output;
+};
 const firstNonEmpty = (...values: Array<string | undefined>): string =>
   values.find((value) => Boolean(String(value || '').trim()))?.trim() || '';
 
@@ -129,6 +138,9 @@ const mintTokensWithScript = async (
   try {
     await execFileAsync('node', [mintScriptPath], {
       cwd: repoRoot,
+      timeout: 90_000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 2 * 1024 * 1024,
       env: {
         ...process.env,
         HUB_SMOKE_USER_A_USERNAME: accountA.email,
@@ -148,8 +160,9 @@ const mintTokensWithScript = async (
     return { tokenA, tokenB };
   } catch (error) {
     if (error && typeof error === 'object' && 'stderr' in error) {
-      const stderr = redactSecrets(String((error as { stderr?: string }).stderr || ''));
-      const stdout = redactSecrets(String((error as { stdout?: string }).stdout || ''));
+      const secrets = [accountA.email, accountA.password, accountB.email, accountB.password];
+      const stderr = redactSecrets(String((error as { stderr?: string }).stderr || ''), secrets);
+      const stdout = redactSecrets(String((error as { stdout?: string }).stdout || ''), secrets);
       throw new Error(`Token mint failed. stdout=${stdout} stderr=${stderr}`.trim());
     }
     throw error;
