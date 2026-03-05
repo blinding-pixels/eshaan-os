@@ -84,6 +84,38 @@ export interface HubView {
   config: Record<string, unknown>;
 }
 
+export interface HubEntityRef {
+  entity_type: string;
+  entity_id: string;
+}
+
+export interface HubMentionTarget {
+  entity_ref: HubEntityRef;
+  label: string;
+  secondary_label: string | null;
+  entity_type: 'user' | 'record';
+  metadata: Record<string, unknown>;
+}
+
+export interface HubBacklink {
+  mention_id: string;
+  created_at: string;
+  source_entity_type: string;
+  source_entity_id: string;
+  target_entity_type: string;
+  target_entity_id: string;
+  context: Record<string, unknown> | null;
+  source: {
+    doc_id: string | null;
+    pane_id: string | null;
+    pane_name: string | null;
+    node_key: string | null;
+    comment_target_entity_type: string | null;
+    comment_target_entity_id: string | null;
+    comment_author_user_id: string | null;
+  };
+}
+
 export interface HubRecordSummary {
   record_id: string;
   collection_id: string;
@@ -496,6 +528,44 @@ export const listViews = async (accessToken: string, projectId: string): Promise
   return data.views;
 };
 
+export const searchMentionTargets = async (
+  accessToken: string,
+  projectId: string,
+  query: string,
+  limit = 20,
+): Promise<HubMentionTarget[]> => {
+  const params = new URLSearchParams();
+  params.set('q', query);
+  params.set('limit', String(limit));
+  const data = await hubRequest<{ query: string; items: HubMentionTarget[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/mentions/search?${params.toString()}`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.items;
+};
+
+export const listBacklinks = async (
+  accessToken: string,
+  projectId: string,
+  targetEntityType: string,
+  targetEntityId: string,
+): Promise<HubBacklink[]> => {
+  const params = new URLSearchParams();
+  params.set('target_entity_type', targetEntityType);
+  params.set('target_entity_id', targetEntityId);
+  const data = await hubRequest<{ backlinks: HubBacklink[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/backlinks?${params.toString()}`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.backlinks;
+};
+
 export const createView = async (
   accessToken: string,
   projectId: string,
@@ -599,9 +669,32 @@ export const createComment = async (
     target_entity_id: string;
     body_json: Record<string, unknown>;
     mention_user_ids?: string[];
+    mentions?: Array<{ target_entity_type: string; target_entity_id: string; context?: Record<string, unknown> }>;
   },
-): Promise<{ comment_id: string }> => {
-  return hubRequest<{ comment_id: string }>(accessToken, '/api/hub/comments', {
+): Promise<{
+  comment_id: string;
+  mentions?: Array<{
+    mention_id: string;
+    project_id: string;
+    source_entity_type: string;
+    source_entity_id: string;
+    target_entity_type: string;
+    target_entity_id: string;
+    context: Record<string, unknown> | null;
+  }>;
+}> => {
+  return hubRequest<{
+    comment_id: string;
+    mentions?: Array<{
+      mention_id: string;
+      project_id: string;
+      source_entity_type: string;
+      source_entity_id: string;
+      target_entity_type: string;
+      target_entity_id: string;
+      context: Record<string, unknown> | null;
+    }>;
+  }>(accessToken, '/api/hub/comments', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -618,9 +711,32 @@ export const createDocAnchorComment = async (
       context?: Record<string, unknown> | null;
     };
     body_json: Record<string, unknown>;
+    mentions?: Array<{ target_entity_type: string; target_entity_id: string; context?: Record<string, unknown> }>;
   },
-): Promise<{ comment_id: string }> => {
-  return hubRequest<{ comment_id: string }>(accessToken, '/api/hub/comments/doc-anchor', {
+): Promise<{
+  comment_id: string;
+  mentions?: Array<{
+    mention_id: string;
+    project_id: string;
+    source_entity_type: string;
+    source_entity_id: string;
+    target_entity_type: string;
+    target_entity_id: string;
+    context: Record<string, unknown> | null;
+  }>;
+}> => {
+  return hubRequest<{
+    comment_id: string;
+    mentions?: Array<{
+      mention_id: string;
+      project_id: string;
+      source_entity_type: string;
+      source_entity_id: string;
+      target_entity_type: string;
+      target_entity_id: string;
+      context: Record<string, unknown> | null;
+    }>;
+  }>(accessToken, '/api/hub/comments/doc-anchor', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
@@ -646,6 +762,7 @@ export const listComments = async (
       nodeKey: string;
       context?: Record<string, unknown> | null;
     };
+    orphaned?: boolean;
     is_orphaned?: boolean;
   }>;
   orphaned_comments: Array<{
@@ -664,6 +781,7 @@ export const listComments = async (
       nodeKey: string;
       context?: Record<string, unknown> | null;
     };
+    orphaned?: boolean;
     is_orphaned?: boolean;
   }>;
 }> => {
@@ -696,6 +814,7 @@ export const listComments = async (
         nodeKey: string;
         context?: Record<string, unknown> | null;
       };
+      orphaned?: boolean;
       is_orphaned?: boolean;
     }>;
     orphaned_comments?: Array<{
@@ -714,6 +833,7 @@ export const listComments = async (
         nodeKey: string;
         context?: Record<string, unknown> | null;
       };
+      orphaned?: boolean;
       is_orphaned?: boolean;
     }>;
   }>(accessToken, `/api/hub/comments?${params.toString()}`, {
@@ -748,6 +868,7 @@ export const materializeMentions = async (
     source_entity_type: string;
     source_entity_id: string;
     mentions: Array<{ target_entity_type: string; target_entity_id: string; context?: Record<string, unknown> }>;
+    replace_source?: boolean;
   },
 ): Promise<
   Array<{

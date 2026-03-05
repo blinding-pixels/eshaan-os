@@ -1,147 +1,93 @@
 # UI Design Implementation Report (Contract V1)
 
 ## Scope
-This report reflects implemented UI wiring after contract-first rewrites in:
-- `src/App.tsx`
-- `src/pages/ProjectsPage.tsx`
-- `src/pages/ProjectSpacePage.tsx`
-- `src/features/notes/CollaborativeLexicalEditor.tsx` (reused)
+This report documents the UI implementation for the three contract-critical features:
+1. Node-anchored doc comments.
+2. Mentions + backlinks.
+3. View embeds in Lexical docs.
 
-## Shadcn/Radix Primitive Inventory (used)
+## New Bespoke Components
+
+### `CommentRail`
+- File: `src/components/project-space/CommentRail.tsx`
+- Responsibility:
+  - Renders doc comment threads by status.
+  - Surfaces orphaned comments separately.
+  - Exposes keyboard-accessible thread actions (jump/resolve/reopen).
+
+### `CommentComposer`
+- File: `src/components/project-space/CommentComposer.tsx`
+- Responsibility:
+  - Reusable comment body composer.
+  - Mention insertion via `MentionPicker`.
+  - Used for node-anchored doc comment dialog workflow.
+
+### `MentionPicker`
+- File: `src/components/project-space/MentionPicker.tsx`
+- Responsibility:
+  - Lightweight mention target picker (users + records).
+  - Calls mention search endpoint and inserts typed mention tokens.
+  - Used in doc surface and comment surfaces.
+
+### `BacklinksPanel`
+- File: `src/components/project-space/BacklinksPanel.tsx`
+- Responsibility:
+  - Record-inspector backlinks view powered by materialized mentions.
+  - Keyboard-reachable backlink list with descriptive labels.
+  - Opens source docs/panes and supports node-focus routing when available.
+
+### `ViewEmbedBlock`
+- File: `src/components/project-space/ViewEmbedBlock.tsx`
+- Responsibility:
+  - Renders live table/kanban previews inside Lexical docs.
+  - Uses contract ViewQuery API.
+  - Supports "Open" action and row/card -> record inspector action.
+
+## Lexical Customization Additions
+
+### `ViewRefNode`
+- File: `src/features/notes/nodes/ViewRefNode.tsx`
+- Behavior:
+  - Custom Lexical node type: `view-ref`.
+  - Stable versioned serialization (`version: 1`).
+  - Stores `view_id` and `sizing`.
+  - Decorates with `ViewEmbedBlock`.
+
+### View embed runtime context
+- File: `src/features/notes/viewEmbedContext.tsx`
+- Behavior:
+  - Provides access token and open handlers to embedded block decorators.
+
+### Editor wiring updates
+- File: `src/features/notes/CollaborativeLexicalEditor.tsx`
+- Added plugins/wiring:
+  - Mention insertion into current selection.
+  - ViewRef insertion.
+  - Programmatic node focus/scroll.
+  - View embed runtime provider.
+
+## Project Space Surface Updates
+- File: `src/pages/ProjectSpacePage.tsx`
+- Added behavior:
+  - "Comment on block" action with dialog-based composer.
+  - Doc comment jump-to-node and orphaned section.
+  - Mention insertion in doc content.
+  - View picker + "Insert view block" action.
+  - Record inspector backlinks panel and backlink navigation.
+
+## Primitives Used
 - `Dialog` (`src/components/ui/dialog.tsx`)
-  - Used for Record Inspector quick-dismissible surface.
-  - Behavior: Esc close, overlay close, focus restore handled by Radix dialog semantics.
-- Existing Radix-backed primitives retained in repo but not central to this vertical-slice pass.
+  - Doc comment composer and record inspector.
+- `Popover` (`src/components/ui/popover.tsx`)
+  - Mention target picker surface.
+- Native list/input/select/button semantics for minimal, fully-wired a11y baseline.
 
-## Bespoke Hub OS Components (implemented)
-### Project Space Shell
-- Location: `src/pages/ProjectSpacePage.tsx`
-- Responsibility:
-  - project-level nav with exactly Overview/Work/Tools
-  - pinned pane tabs routing to same Work pane route
-  - pane-switcher hide behavior when opened from pinned route
+## A11y Baseline Implemented
+- Esc closes dialog-based doc comment composer.
+- Focus returns to invoking control after composer close.
+- Comment/backlink controls are keyboard reachable with descriptive labels.
+- Timestamp display uses localized readable strings.
+- Insert-view picker uses labeled select/listbox semantics.
 
-### Overview Header
-- Location: `src/pages/ProjectSpacePage.tsx` (Overview section)
-- Responsibility:
-  - project identity
-  - collaborator chips from `project_members`
-  - collaborator add action
-
-### Pane Manager
-- Location: `src/pages/ProjectSpacePage.tsx` (Work section)
-- Responsibility:
-  - create/rename/reorder/delete panes
-  - toggle pin state
-  - pane membership controls (subset of project collaborators)
-
-### Workspace Doc Surface
-- Location: `src/pages/ProjectSpacePage.tsx` + `src/features/notes/CollaborativeLexicalEditor.tsx`
-- Responsibility:
-  - one doc per pane
-  - collab room keyed by `doc_id`
-  - presence heartbeat posting to docs presence endpoint
-
-### Doc Node-Anchored Comment Panel
-- Location: `src/pages/ProjectSpacePage.tsx`
-- Responsibility:
-  - create/list/resolve/reopen comments anchored to Lexical node keys
-  - surface orphaned comments when the anchored node no longer exists
-
-### Table Module Wrapper
-- Location: `src/pages/ProjectSpacePage.tsx`
-- Responsibility:
-  - query `views/query` for table view
-  - create task records
-  - open inspector from row
-
-### Kanban Module Wrapper
-- Location: `src/pages/ProjectSpacePage.tsx`
-- Responsibility:
-  - group by select field from view config
-  - move card by updating record value
-  - open inspector from card
-
-### Calendar Module
-- Location: `src/pages/ProjectSpacePage.tsx`
-- Responsibility:
-  - Relevant vs All toggle
-  - create event with participants prefilled from active pane members
-  - open inspector from event row
-
-### Timeline Feed
-- Location: `src/pages/ProjectSpacePage.tsx`
-- Responsibility:
-  - project timeline render
-  - record-link open behavior from timeline items
-
-### Notifications Center
-- Location: `src/pages/ProjectSpacePage.tsx` (Tools)
-- Responsibility:
-  - list notifications
-  - mark-read
-  - open related record from notification
-
-### Files Attachments UI
-- Location: Record Inspector in `src/pages/ProjectSpacePage.tsx`
-- Responsibility:
-  - upload file
-  - attach to record
-  - show attachments in inspector
-
-### Asset Library Root Wrapper
-- Location: `src/pages/ProjectSpacePage.tsx` (Tools)
-- Responsibility:
-  - create/list project asset roots
-  - list rooted assets through backend proxy endpoint
-
-### Automation Builder Scaffold
-- Location: `src/pages/ProjectSpacePage.tsx` (Tools)
-- Responsibility:
-  - create placeholder automation rule
-  - list rules/runs
-
-## Table/Grid Library Decision
-- Decision status: no external grid library selected in this pass.
-- Implemented approach: native semantic table for contract-correct data wiring.
-- Reason: minimal vertical-slice correctness prioritized over advanced grid ergonomics.
-
-## Lexical Customization Surfaces (current)
-- Implemented:
-  - collaborative Lexical doc per pane with Yjs/WebSocket provider.
-- Deferred/customization gaps:
-  - typed embed node suite (TaskRef/EventRef/FileRef)
-  - inline mention nodes in Lexical doc
-  - inline comment anchor visualization in editor
-  - backlink visualizations
-
-## Record Inspector UX Decision
-- Decision: left slide-in dialog (Radix dialog with full-height left-anchored content panel).
-- Trigger sources wired:
-  - table row
-  - kanban card
-  - calendar event row
-  - timeline item
-  - notification item
-- Dismiss behavior:
-  - Esc closes
-  - explicit close control
-  - overlay interaction close
-  - focus restoration via Radix dialog behavior
-- States rendered:
-  - loading
-  - error
-  - save-in-progress (field value updates)
-  - upload-in-progress (attachments)
-
-## Accessibility Baseline (implemented)
-- Keyboard reachable controls for nav, pane controls, module actions, inspector actions.
-- Dialog semantics via Radix (`role=dialog`, focus trapping, escape-close support).
-- Form inputs have visible labels or `aria-label`.
-- Tablist semantics applied to Overview and Project-space nav button groups.
-
-## Remaining UI Gaps vs Full Contract
-- Focus Mode toolbar/dialog system (section 5 of UI contract) is not yet implemented.
-- 12-column layout engine with strict S/M/L placement constraints is simplified in current implementation.
-- Mentions autocomplete exists for record comments only; rich doc mention surfaces remain pending.
-- Designer handoff v2 was already produced previously and is not regenerated in this execution pass.
+## Remaining UI Gaps (within current scope)
+- `src/components/project-space/ViewEmbedBlock.tsx`: embed is preview-only (no inline cell editing in embedded mode by design for v1).

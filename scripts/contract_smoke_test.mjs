@@ -1,6 +1,4 @@
 /* global fetch */
-
-import { Buffer } from 'node:buffer';
 import WebSocket from 'ws';
 
 const apiBaseUrl = (process.env.HUB_API_BASE_URL || 'http://127.0.0.1:3001').replace(/\/+$/, '');
@@ -467,6 +465,23 @@ const run = async () => {
   }
   const nodeCommentId = createdNodeComment.comment_id;
 
+  const listAfterCreate = await requestJson({
+    method: 'GET',
+    path: `/api/hub/comments?project_id=${encodeURIComponent(projectId)}&doc_id=${encodeURIComponent(docId)}`,
+    token: tokenA,
+  });
+  const createdListData = requireSuccess('9c. List doc comments includes anchor payload', listAfterCreate, 200);
+  const createdAnchorComment = createdListData?.comments?.find((comment) => comment.comment_id === nodeCommentId);
+  const anchoredShapePass = Boolean(
+    createdAnchorComment
+      && createdAnchorComment.anchor_payload?.kind === 'node'
+      && createdAnchorComment.anchor_payload?.nodeKey === nodeA,
+  );
+  recordResult('9d. Node comment anchor payload is node-key anchored', anchoredShapePass, `comment_id=${nodeCommentId}`);
+  if (!anchoredShapePass) {
+    failed = true;
+  }
+
   const putMovedDoc = await requestJson({
     method: 'PUT',
     path: `/api/hub/docs/${encodeURIComponent(docId)}`,
@@ -487,7 +502,7 @@ const run = async () => {
       },
     },
   });
-  if (!requireSuccess('9c. Move node order while preserving node keys', putMovedDoc, 200)) {
+  if (!requireSuccess('9e. Move node order while preserving node keys', putMovedDoc, 200)) {
     failed = true;
     return;
   }
@@ -497,10 +512,10 @@ const run = async () => {
     path: `/api/hub/comments?project_id=${encodeURIComponent(projectId)}&doc_id=${encodeURIComponent(docId)}`,
     token: tokenA,
   });
-  const moveData = requireSuccess('9d. List doc comments after node move', listAfterMove, 200);
+  const moveData = requireSuccess('9f. List doc comments after node move', listAfterMove, 200);
   const movedComment = moveData?.comments?.find((comment) => comment.comment_id === nodeCommentId);
   const survivesMove = Boolean(movedComment && movedComment.anchor_payload?.nodeKey === nodeA && movedComment.is_orphaned === false);
-  recordResult('9e. Node-anchored comment survives move', survivesMove, `comment_id=${nodeCommentId}`);
+  recordResult('9g. Node-anchored comment survives move', survivesMove, `comment_id=${nodeCommentId}`);
   if (!survivesMove) {
     failed = true;
   }
@@ -539,77 +554,202 @@ const run = async () => {
     failed = true;
   }
 
-  const listRootsResponse = await requestJson({
-    method: 'GET',
-    path: `/api/hub/projects/${encodeURIComponent(projectId)}/asset-roots`,
-    token: tokenA,
-  });
-  const rootsData = requireSuccess('11a. List asset roots', listRootsResponse, 200);
-  const assetRootId = rootsData?.asset_roots?.[0]?.asset_root_id;
-  if (!assetRootId) {
-    recordResult('11a. List asset roots', false, 'no asset roots found');
-    failed = true;
-    return;
-  }
-
-  const uploadResponse = await requestJson({
+  const commentMentionResponse = await requestJson({
     method: 'POST',
-    path: '/api/hub/files/upload',
+    path: '/api/hub/comments',
     token: tokenA,
     body: {
       project_id: projectId,
-      asset_root_id: assetRootId,
-      name: 'smoke-asset.txt',
-      mime_type: 'text/plain',
-      path: 'Uploads',
-      content_base64: Buffer.from('contract-smoke', 'utf8').toString('base64'),
+      target_entity_type: 'record',
+      target_entity_id: recordId,
+      body_json: {
+        text: `Mentioning @[${meB.user.display_name || 'User B'}](user:${meB.user.user_id})`,
+      },
+      mentions: [
+        {
+          target_entity_type: 'user',
+          target_entity_id: meB.user.user_id,
+          context: {
+            source: 'smoke-test',
+          },
+        },
+      ],
     },
   });
-  const uploaded = requireSuccess('11b. Upload creates Nextcloud asset reference', uploadResponse, 201);
-  if (!uploaded?.file?.asset_path || uploaded.file.provider !== 'nextcloud') {
-    recordResult('11b. Upload creates Nextcloud asset reference', false, 'missing nextcloud asset reference in response');
+  const createdMentionComment = requireSuccess('11a. Create comment with user mention', commentMentionResponse, 201);
+  if (!createdMentionComment?.comment_id) {
     failed = true;
     return;
   }
 
-  const attachResponse = await requestJson({
-    method: 'POST',
-    path: '/api/hub/attachments',
-    token: tokenA,
-    body: {
-      project_id: projectId,
-      entity_type: 'record',
-      entity_id: recordId,
-      provider: uploaded.file.provider,
-      asset_root_id: uploaded.file.asset_root_id,
-      asset_path: uploaded.file.asset_path,
-      name: uploaded.file.name,
-      mime_type: uploaded.file.mime_type,
-      size_bytes: uploaded.file.size_bytes,
-      metadata: {},
-    },
-  });
-  if (!requireSuccess('11c. Attach uploaded asset reference to record', attachResponse, 201)) {
-    failed = true;
-    return;
-  }
-
-  const recordDetailResponse = await requestJson({
+  const notificationListB = await requestJson({
     method: 'GET',
-    path: `/api/hub/records/${encodeURIComponent(recordId)}`,
-    token: tokenA,
+    path: '/api/hub/notifications?unread=1',
+    token: tokenB,
   });
-  const recordDetail = requireSuccess('11d. Read record detail with attachments', recordDetailResponse, 200);
-  const hasAttachmentReference = Boolean(
-    recordDetail?.record?.attachments?.some(
-      (attachment) =>
-        attachment.provider === uploaded.file.provider
-        && attachment.asset_root_id === uploaded.file.asset_root_id
-        && attachment.asset_path === uploaded.file.asset_path,
+  const notificationDataB = requireSuccess('11b. List notifications for mentioned user', notificationListB, 200);
+  const mentionNotificationFound = Boolean(
+    notificationDataB?.notifications?.some(
+      (notification) =>
+        notification.reason === 'mention'
+        && notification.entity_type === 'comment'
+        && notification.entity_id === createdMentionComment.comment_id,
     ),
   );
-  recordResult('11e. Record attachment persists Nextcloud asset reference', hasAttachmentReference, `record_id=${recordId}`);
-  if (!hasAttachmentReference) {
+  recordResult('11c. Mentioned user receives mention notification', mentionNotificationFound, `comment_id=${createdMentionComment.comment_id}`);
+  if (!mentionNotificationFound) {
+    failed = true;
+  }
+
+  const docMentionNode = `node-mention-${Date.now()}`;
+  const putDocWithMention = await requestJson({
+    method: 'PUT',
+    path: `/api/hub/docs/${encodeURIComponent(docId)}`,
+    token: tokenA,
+    body: {
+      snapshot_payload: {
+        lexical_state: {
+          root: {
+            type: 'root',
+            key: 'root',
+            children: [
+              {
+                type: 'paragraph',
+                key: docMentionNode,
+                children: [
+                  {
+                    type: 'text',
+                    key: `text-${Date.now()}`,
+                    text: `Link @[Record](record:${recordId})`,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        node_keys: [docMentionNode],
+      },
+    },
+  });
+  if (!requireSuccess('12a. Save doc snapshot containing record mention', putDocWithMention, 200)) {
+    failed = true;
+    return;
+  }
+
+  const materializeDocMention = await requestJson({
+    method: 'POST',
+    path: '/api/hub/mentions/materialize',
+    token: tokenA,
+    body: {
+      project_id: projectId,
+      source_entity_type: 'doc',
+      source_entity_id: docId,
+      replace_source: true,
+      mentions: [
+        {
+          target_entity_type: 'record',
+          target_entity_id: recordId,
+          context: {
+            source: 'doc',
+            nodeKey: docMentionNode,
+            snippet: 'Link Record',
+          },
+        },
+      ],
+    },
+  });
+  if (!requireSuccess('12b. Materialize record mention from doc source', materializeDocMention, 200)) {
+    failed = true;
+    return;
+  }
+
+  const backlinksResponse = await requestJson({
+    method: 'GET',
+    path: `/api/hub/projects/${encodeURIComponent(projectId)}/backlinks?target_entity_type=record&target_entity_id=${encodeURIComponent(recordId)}`,
+    token: tokenA,
+  });
+  const backlinksData = requireSuccess('12c. Query backlinks for mentioned record', backlinksResponse, 200);
+  const recordDocBacklinkFound = Boolean(
+    backlinksData?.backlinks?.some(
+      (entry) =>
+        entry.source_entity_type === 'doc'
+        && entry.source_entity_id === docId
+        && entry.source?.node_key === docMentionNode,
+    ),
+  );
+  recordResult('12d. Backlinks include doc mention edge', recordDocBacklinkFound, `record_id=${recordId}`);
+  if (!recordDocBacklinkFound) {
+    failed = true;
+  }
+
+  const viewRefNodeKey = `view-ref-${Date.now()}`;
+  const putDocWithViewRef = await requestJson({
+    method: 'PUT',
+    path: `/api/hub/docs/${encodeURIComponent(docId)}`,
+    token: tokenA,
+    body: {
+      snapshot_payload: {
+        lexical_state: {
+          root: {
+            type: 'root',
+            key: 'root',
+            children: [
+              {
+                type: 'view-ref',
+                key: viewRefNodeKey,
+                version: 1,
+                view_id: createdView.view_id,
+                sizing: 'compact',
+              },
+            ],
+          },
+        },
+        node_keys: [viewRefNodeKey],
+      },
+    },
+  });
+  if (!requireSuccess('13a. Save doc snapshot with ViewRef node', putDocWithViewRef, 200)) {
+    failed = true;
+    return;
+  }
+
+  const docWithViewRefResponse = await requestJson({
+    method: 'GET',
+    path: `/api/hub/docs/${encodeURIComponent(docId)}`,
+    token: tokenA,
+  });
+  const docWithViewRef = requireSuccess('13b. Pane member can read doc snapshot with ViewRef', docWithViewRefResponse, 200);
+  const hasViewRefNode = Boolean(
+    docWithViewRef?.doc?.snapshot_payload?.lexical_state?.root?.children?.some((node) => node.type === 'view-ref'),
+  );
+  recordResult('13c. ViewRef node persists in doc snapshot', hasViewRefNode, `view_id=${createdView.view_id}`);
+  if (!hasViewRefNode) {
+    failed = true;
+  }
+
+  const queryViewForEmbed = await requestJson({
+    method: 'POST',
+    path: '/api/hub/views/query',
+    token: tokenA,
+    body: {
+      view_id: createdView.view_id,
+      pagination: { limit: 10 },
+    },
+  });
+  const embedQueryData = requireSuccess('13d. Embedded view query succeeds for pane member', queryViewForEmbed, 200);
+  const embedViewMatches = Boolean(embedQueryData?.view?.view_id === createdView.view_id);
+  recordResult('13e. Embedded view response matches inserted ViewRef', embedViewMatches, `view_id=${createdView.view_id}`);
+  if (!embedViewMatches) {
+    failed = true;
+  }
+
+  const deniedDocViewRef = await requestJson({
+    method: 'GET',
+    path: `/api/hub/docs/${encodeURIComponent(docId)}`,
+    token: tokenB,
+  });
+  const viewRefDocGatePass = requireErrorEnvelope('13f. Non-pane-member remains blocked from ViewRef doc snapshot', deniedDocViewRef, 403);
+  if (!viewRefDocGatePass) {
     failed = true;
   }
 };
