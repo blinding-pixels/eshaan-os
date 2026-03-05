@@ -26,7 +26,7 @@ Core app/config files remain at root:
 - `vite.config.ts`
 - `tailwind.config.js`
 - `tsconfig*.json`
-- `reset.css`, `globals.css`, `tokens.css`
+- `globals.css`, `tokens.css`
 - `index.html`
 
 Generated files (`dist`, `node_modules`, `tsconfig.app.tsbuildinfo`) are build/runtime artifacts.

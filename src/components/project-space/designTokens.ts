@@ -1,18 +1,20 @@
 export type PriorityLevel = 'high' | 'medium' | 'low';
 
 export const PRIORITY_COLORS: Record<PriorityLevel, string> = {
-  high: 'text-rose-300 border-rose-300 bg-rose-300/15',
-  medium: 'text-pink-300 border-pink-300 bg-pink-300/15',
-  low: 'text-pink-200 border-pink-200 bg-pink-200/15',
+  high: 'rgb(220 80 100)',
+  medium: 'rgb(245 168 80)',
+  low: 'rgb(130 190 160)',
 };
 
-export const PRIORITY_DOT_COLORS: Record<PriorityLevel, string> = {
-  high: 'bg-rose-300',
-  medium: 'bg-pink-300',
-  low: 'bg-pink-200',
+export const PRIORITY_TINT_COLORS: Record<PriorityLevel, string> = {
+  high: 'rgb(220 80 100 / 0.15)',
+  medium: 'rgb(245 168 80 / 0.15)',
+  low: 'rgb(130 190 160 / 0.15)',
 };
 
-// Priority pink range is reserved for priority semantics only.
+export const PRIORITY_DOT_COLORS: Record<PriorityLevel, string> = PRIORITY_COLORS;
+
+// Priority colors are reserved for priority semantics only.
 export const COLLABORATOR_TONES = [
   'bg-sky-400',
   'bg-emerald-300',

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { queryView, type HubRecordSummary, type HubView } from '../../services/hubContractApi';
 import { useViewEmbedRuntime } from '../../features/notes/viewEmbedContext';
+import { ModuleEmptyState, ModuleLoadingState } from './ModuleFeedback';
 
 interface ViewEmbedBlockProps {
   viewId: string;
@@ -103,15 +104,19 @@ export const ViewEmbedBlock = ({ viewId, sizing }: ViewEmbedBlockProps) => {
   }, [data]);
 
   return (
-    <div className="rounded-panel border border-border-muted bg-surface p-3" aria-label={`Embedded view ${viewId}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div
+      className="rounded-panel border border-border-muted bg-surface-elevated p-3 shadow-soft"
+      aria-label={`Embedded view ${viewId}`}
+      aria-busy={loading}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-muted pb-2">
         <div>
-          <p className="text-xs font-semibold text-primary">{data?.view?.name || 'View embed'}</p>
-          <p className="text-[11px] text-muted">{data?.view?.type || 'loading'} preview</p>
+          <p className="text-xs font-bold text-text">{data?.view?.name || 'View embed'}</p>
+          <p className="text-[11px] text-text-secondary">{data?.view?.type || 'loading'} preview</p>
         </div>
         <button
           type="button"
-          className="rounded-panel border border-border-muted px-2 py-1 text-[11px] font-semibold text-primary"
+          className="rounded-control border border-border-muted px-2 py-1 text-[11px] font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           onClick={() => runtime?.onOpenView?.(viewId)}
           aria-label="Open full view"
         >
@@ -119,20 +124,20 @@ export const ViewEmbedBlock = ({ viewId, sizing }: ViewEmbedBlockProps) => {
         </button>
       </div>
 
-      {loading ? <p className="mt-2 text-xs text-muted">Loading embedded view...</p> : null}
-      {error ? <p className="mt-2 text-xs text-danger">{error}</p> : null}
+      {loading ? <ModuleLoadingState label="Loading embedded view" className="mt-3" rows={3} /> : null}
+      {error ? <p className="mt-3 text-xs text-danger">{error}</p> : null}
 
       {!loading && !error && data?.view.type === 'kanban' ? (
         <div className="mt-3 grid gap-2 md:grid-cols-2">
           {kanbanGroups.slice(0, sizing === 'expanded' ? 6 : 3).map((group) => (
-            <section key={group.name} className="rounded-panel border border-border-muted p-2">
-              <h5 className="text-[11px] font-semibold text-primary">{group.name}</h5>
+            <section key={group.name} className="rounded-panel border border-border-muted bg-surface p-2">
+              <h5 className="text-[11px] font-bold text-text">{group.name}</h5>
               <ul className="mt-1 space-y-1">
                 {group.records.slice(0, 3).map((record) => (
                   <li key={record.record_id}>
                     <button
                       type="button"
-                      className="w-full text-left text-[11px] text-text underline"
+                      className="w-full rounded-control px-1 py-0.5 text-left text-[11px] text-text hover:bg-primary/10 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                       onClick={() => runtime?.onOpenRecord?.(record.record_id)}
                       aria-label={`Open record ${record.title}`}
                     >
@@ -147,13 +152,13 @@ export const ViewEmbedBlock = ({ viewId, sizing }: ViewEmbedBlockProps) => {
       ) : null}
 
       {!loading && !error && data && data.view.type !== 'kanban' ? (
-        <div className="mt-2 overflow-auto">
-          <table className="w-full min-w-[360px] border-collapse text-[11px]">
+        <div className="mt-3 overflow-auto rounded-control border border-border-muted">
+          <table className="w-full min-w-[360px] border-collapse bg-surface text-[11px]">
             <thead>
               <tr className="border-b border-border-muted text-left text-muted">
-                <th className="py-1 pr-2">Title</th>
+                <th className="px-2 py-1">Title</th>
                 {data.schema?.fields.slice(0, 2).map((field) => (
-                  <th key={field.field_id} className="py-1 pr-2">
+                  <th key={field.field_id} className="px-2 py-1">
                     {field.name}
                   </th>
                 ))}
@@ -161,11 +166,11 @@ export const ViewEmbedBlock = ({ viewId, sizing }: ViewEmbedBlockProps) => {
             </thead>
             <tbody>
               {data.records.slice(0, sizing === 'expanded' ? 8 : 4).map((record) => (
-                <tr key={record.record_id} className="border-b border-border-muted">
-                  <td className="py-1 pr-2">
+                <tr key={record.record_id} className="border-b border-border-muted last:border-b-0">
+                  <td className="px-2 py-1">
                     <button
                       type="button"
-                      className="text-left text-primary underline"
+                      className="text-left text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                       onClick={() => runtime?.onOpenRecord?.(record.record_id)}
                       aria-label={`Open record ${record.title}`}
                     >
@@ -173,7 +178,7 @@ export const ViewEmbedBlock = ({ viewId, sizing }: ViewEmbedBlockProps) => {
                     </button>
                   </td>
                   {data.schema?.fields.slice(0, 2).map((field) => (
-                    <td key={field.field_id} className="py-1 pr-2 text-muted">
+                    <td key={field.field_id} className="px-2 py-1 text-text-secondary">
                       {String(record.fields[field.field_id] || '')}
                     </td>
                   ))}
@@ -182,6 +187,10 @@ export const ViewEmbedBlock = ({ viewId, sizing }: ViewEmbedBlockProps) => {
             </tbody>
           </table>
         </div>
+      ) : null}
+
+      {!loading && !error && data && data.records.length === 0 ? (
+        <ModuleEmptyState title="No records in this view." className="mt-3" />
       ) : null}
     </div>
   );

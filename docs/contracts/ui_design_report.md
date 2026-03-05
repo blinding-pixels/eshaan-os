@@ -120,3 +120,106 @@ This report documents the UI implementation for the contract-critical features:
 
 ## Remaining UI Gaps (within current scope)
 - `src/components/project-space/ViewEmbedBlock.tsx`: embed is preview-only (no inline cell editing in embedded mode by design for v1).
+
+---
+
+## Bespoke Integration Pass (Designer Handoff 2026-03-04)
+
+### Source Spec
+- `/Users/eshaansood/eshaan-os/docs/designer-ui design elements.md`
+
+### Bespoke elements integrated
+- Project Space chrome:
+  - Top rail tab shell now includes `aria-current="page"` on active items and pinned-pane tabs rendered between Work and Tools with a pin indicator dot.
+  - Work-pane switcher now uses `PaneSwitcher` with toolbar semantics, arrow-key focus, Ctrl+Arrow reordering, and explicit reveal affordance when opened from pinned context.
+- Views:
+  - Table view shell migrated to `TableModuleSkin` (`@tanstack/react-table` + `@tanstack/react-virtual`) with tokenized header/row/cell states, keyboard row open, and empty/loading shells.
+  - Kanban view shell migrated to `KanbanModuleSkin` (`@dnd-kit/core` + `@dnd-kit/sortable`) with drag/drop across columns, per-card move control, and tokenized metadata.
+  - Calendar view shell migrated to shared `CalendarModuleSkin` in both Overview and Work surfaces (scope toggle, month/year shells, overflow popover, focus-visible handling, empty/loading states).
+- Feedback UI:
+  - Bannerized warning/error surfaces in `ProjectSpacePage` with `InlineNotice`.
+  - Loading skeletons and empty states introduced via shared `ModuleFeedback` helpers.
+  - Toast styling updated in `src/components/ui/sonner.tsx` (error/warning/success/info class tones + text hierarchy).
+- Embed polish:
+  - `ViewEmbedBlock` refreshed with framed header chrome, loading skeleton, empty state, secondary metadata token use, and focus-visible action links.
+
+### Files changed (UI shells and tokens)
+- `src/pages/ProjectSpacePage.tsx`
+- `src/components/project-space/PaneSwitcher.tsx`
+- `src/components/project-space/ViewEmbedBlock.tsx`
+- `src/components/project-space/designTokens.ts`
+- `src/components/project-space/TasksTab.tsx`
+- `src/components/project-space/TimelineTab.tsx`
+- `src/components/project-space/CalendarTab.tsx`
+- `src/components/project-space/FilterBarOverlay.tsx`
+- `src/components/project-space/ModuleFeedback.tsx` (new)
+- `src/components/project-space/TableModuleSkin.tsx` (new)
+- `src/components/project-space/KanbanModuleSkin.tsx` (new)
+- `src/components/project-space/CalendarModuleSkin.tsx` (new)
+- `src/components/ui/sonner.tsx`
+- `tokens.css`
+
+### Token additions/updates
+- Added:
+  - `--color-text-secondary` (dark + light mode values)
+  - `--color-capture-rail`
+  - `--color-capture-rail-actioned`
+- Updated:
+  - Priority palette constants in `src/components/project-space/designTokens.ts` to:
+    - high: `rgb(220 80 100)`
+    - medium: `rgb(245 168 80)`
+    - low: `rgb(130 190 160)`
+- Added token reference comments for typography weight hierarchy (700/500/400) in `tokens.css`.
+
+### Intentional deviations from spec
+- Kanban card metadata now reads only explicit field IDs when present in view config (`priority_field_id`, `assignee_field_id`, `due_date_field_id`); if missing, metadata is omitted instead of inferred from field names.
+- Pane-management controls (rename/pin/delete/membership) were preserved in a disclosure block under the switcher to avoid changing existing workflows while still applying the bespoke switcher behavior.
+- Calendar week/day remain explicit stubs, matching the spec’s “coming soon” direction without changing event data contracts.
+
+### Post-pass: Dependency + Robustness Audit
+
+#### Dependency audit
+- `@tanstack/react-table`
+  - Status: used
+  - Imported in: `src/components/project-space/TableModuleSkin.tsx`
+  - Reachability: mounted from `ProjectSpacePage` on routed work surfaces (`/projects/:projectId/work/:paneId` and `/projects/:projectId/work`)
+  - Action: kept
+  - Why: required by live table module shell (`useReactTable`, sorting/header rendering)
+- `@tanstack/react-virtual`
+  - Status: used
+  - Imported in: `src/components/project-space/TableModuleSkin.tsx`
+  - Reachability: same routed work surfaces via `TableModuleSkin`
+  - Action: kept
+  - Why: required for virtualized row rendering (`useVirtualizer`)
+- `@dnd-kit/core`
+  - Status: used
+  - Imported in: `src/components/project-space/KanbanModuleSkin.tsx`
+  - Reachability: mounted from routed work surfaces via `KanbanModuleSkin`
+  - Action: kept
+  - Why: required for DnD context/sensors/droppable behavior
+- `@dnd-kit/sortable`
+  - Status: used
+  - Imported in: `src/components/project-space/KanbanModuleSkin.tsx`
+  - Reachability: same routed work surfaces via `KanbanModuleSkin`
+  - Action: kept
+  - Why: required for sortable card behavior and keyboard coordinates
+
+#### Kanban robustness changes
+- Removed field-name guessing for metadata; card metadata now reads only explicit configured field IDs.
+- Added deterministic fallback when grouping field is missing:
+  - renders a single `Ungrouped` column with current records
+  - shows guidance message that grouping is not configured
+  - disables move/drop behavior (no silent reassignment assumptions)
+- No backend/schema/auth/API contract changes were introduced.
+
+#### Build warning findings
+- Before post-pass split: single main chunk around `dist/assets/index-*.js` at ~1,068 kB (minified), triggering Vite’s 500 kB warning.
+- Post-pass action: lazy-loaded `TableModuleSkin` and `KanbanModuleSkin` at `ProjectSpacePage` seam.
+- After split (`npm run build -- --sourcemap`):
+  - `dist/assets/TableModuleSkin-*.js` ~68.9 kB
+  - `dist/assets/KanbanModuleSkin-*.js` ~50.5 kB
+  - main `dist/assets/index-*.js` reduced to ~951.5 kB but still above warning threshold
+- Sourcemap attribution:
+  - TanStack and dnd-kit packages moved out of the main chunk (present in dedicated lazy chunks only).
+  - Remaining large main chunk is primarily existing app/runtime dependencies (notably `react-dom`, `react-router`, `yjs/lib0`, `lexical` families).
+- Further chunk reduction is deferred to a separate optimization pass to avoid broad refactors.

@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const root = process.cwd();
-const scanTargets = [path.join(root, 'src'), path.join(root, 'reset.css'), path.join(root, 'globals.css'), path.join(root, 'tokens.css')];
+const scanTargets = [path.join(root, 'src'), path.join(root, 'globals.css'), path.join(root, 'tokens.css')];
 const tailwindDefaultColorRegex = /\b(?:bg|text|border)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)(?:-\d{2,3})?\b/g;
 const hexRegex = /#[0-9a-fA-F]{3,8}\b/
 
