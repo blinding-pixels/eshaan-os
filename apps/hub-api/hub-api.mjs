@@ -948,6 +948,7 @@ const paneMembersStmt = db.prepare(`
 `);
 const paneMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
 const projectMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
+const projectMembershipRoleStmt = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
 const paneListForUserByProjectStmt = db.prepare(`
   SELECT p.*
   FROM panes p
@@ -1049,6 +1050,31 @@ const viewByIdStmt = db.prepare('SELECT * FROM views WHERE view_id = ?');
 const insertViewStmt = db.prepare(`
   INSERT INTO views (view_id, project_id, collection_id, type, name, config, created_by, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+`);
+const mentionSearchUsersStmt = db.prepare(`
+  SELECT u.user_id, u.display_name, u.email
+  FROM project_members pm
+  JOIN users u ON u.user_id = pm.user_id
+  WHERE pm.project_id = ?
+    AND (
+      ? = ''
+      OR LOWER(u.display_name) LIKE ?
+      OR LOWER(COALESCE(u.email, '')) LIKE ?
+    )
+  ORDER BY u.display_name COLLATE NOCASE ASC
+  LIMIT ?
+`);
+const mentionSearchRecordsStmt = db.prepare(`
+  SELECT r.record_id, r.title, r.collection_id, c.name AS collection_name
+  FROM records r
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE r.project_id = ? AND r.archived_at IS NULL
+    AND (
+      ? = ''
+      OR LOWER(r.title) LIKE ?
+    )
+  ORDER BY r.updated_at DESC
+  LIMIT ?
 `);
 
 const insertRecordCapabilityStmt = db.prepare('INSERT OR IGNORE INTO record_capabilities (record_id, capability_type, created_at) VALUES (?, ?, ?)');
@@ -1169,6 +1195,37 @@ const mentionsBySourceStmt = db.prepare(`
   SELECT * FROM mentions
   WHERE project_id = ? AND source_entity_type = ? AND source_entity_id = ?
   ORDER BY created_at ASC
+`);
+const deleteMentionByIdStmt = db.prepare('DELETE FROM mentions WHERE mention_id = ?');
+const updateMentionContextStmt = db.prepare('UPDATE mentions SET context = ? WHERE mention_id = ?');
+const mentionsByTargetStmt = db.prepare(`
+  SELECT
+    m.*,
+    d.pane_id AS source_doc_pane_id,
+    p.name AS source_doc_pane_name,
+    c.target_entity_type AS source_comment_target_entity_type,
+    c.target_entity_id AS source_comment_target_entity_id,
+    c.author_user_id AS source_comment_author_user_id,
+    cdoc.doc_id AS source_comment_doc_id,
+    cp.pane_id AS source_comment_pane_id,
+    cp.name AS source_comment_pane_name,
+    ca.anchor_payload AS source_comment_anchor_payload
+  FROM mentions m
+  LEFT JOIN docs d ON m.source_entity_type = 'doc' AND d.doc_id = m.source_entity_id
+  LEFT JOIN panes p ON p.pane_id = d.pane_id
+  LEFT JOIN comments c ON m.source_entity_type = 'comment' AND c.comment_id = m.source_entity_id
+  LEFT JOIN docs cdoc ON c.target_entity_type = 'doc' AND cdoc.doc_id = c.target_entity_id
+  LEFT JOIN panes cp ON cp.pane_id = cdoc.pane_id
+  LEFT JOIN pane_members spm ON spm.pane_id = d.pane_id AND spm.user_id = ?
+  LEFT JOIN pane_members cpm ON cpm.pane_id = cdoc.pane_id AND cpm.user_id = ?
+  LEFT JOIN comment_anchors ca ON ca.comment_id = c.comment_id
+  WHERE m.project_id = ? AND m.target_entity_type = ? AND m.target_entity_id = ?
+    AND (
+      (m.source_entity_type = 'doc' AND spm.user_id IS NOT NULL)
+      OR (m.source_entity_type = 'comment' AND (c.target_entity_type IS NULL OR c.target_entity_type != 'doc' OR cpm.user_id IS NOT NULL))
+      OR (m.source_entity_type != 'doc' AND m.source_entity_type != 'comment')
+    )
+  ORDER BY m.created_at DESC
 `);
 
 const insertTimelineStmt = db.prepare(`
@@ -1672,18 +1729,117 @@ const normalizeParticipants = (projectId, participantUserIds) => {
   return valid;
 };
 
-const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, mentions, actorUserId }) => {
-  const created = [];
-  const mentionList = Array.isArray(mentions) ? mentions : [];
-  for (const mention of mentionList) {
-    const targetEntityType = asText(mention.target_entity_type || mention.targetEntityType);
-    const targetEntityId = asText(mention.target_entity_id || mention.targetEntityId);
+const normalizeMentionRefs = (projectId, mentionRefs) => {
+  const input = Array.isArray(mentionRefs) ? mentionRefs : [];
+  const seen = new Set();
+  const normalized = [];
+
+  for (const mention of input) {
+    const targetEntityType = asText(mention?.target_entity_type || mention?.targetEntityType);
+    const targetEntityId = asText(mention?.target_entity_id || mention?.targetEntityId);
     if (!targetEntityType || !targetEntityId) {
       continue;
     }
+    if (targetEntityType !== 'user' && targetEntityType !== 'record') {
+      continue;
+    }
 
-    const mentionId = newId('mtn');
+    if (targetEntityType === 'user') {
+      const membership = projectMembershipExistsStmt.get(projectId, targetEntityId);
+      if (!membership?.ok) {
+        continue;
+      }
+    }
+
+    if (targetEntityType === 'record') {
+      const record = recordByIdStmt.get(targetEntityId);
+      if (!record || record.project_id !== projectId || record.archived_at) {
+        continue;
+      }
+    }
+
+    const key = `${targetEntityType}:${targetEntityId}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+
     const context = parseJson(mention.context, mention.context || null);
+    normalized.push({
+      target_entity_type: targetEntityType,
+      target_entity_id: targetEntityId,
+      context,
+    });
+  }
+
+  return normalized;
+};
+
+const mentionKey = (row) => `${asText(row.target_entity_type)}:${asText(row.target_entity_id)}`;
+
+const mapMentionRowToBacklink = (row) => {
+  const context = parseJson(row.context, null);
+  const commentAnchor = parseJson(row.source_comment_anchor_payload, null);
+  const commentNodeKey = asText(commentAnchor?.nodeKey);
+  const commentDocId = asText(row.source_comment_doc_id);
+  const docSourcePaneId = asText(row.source_doc_pane_id);
+  const docSourcePaneName = asText(row.source_doc_pane_name);
+  const commentSourcePaneId = asText(row.source_comment_pane_id);
+  const commentSourcePaneName = asText(row.source_comment_pane_name);
+  const sourcePaneId = row.source_entity_type === 'doc' ? docSourcePaneId : commentSourcePaneId;
+  const sourcePaneName = row.source_entity_type === 'doc' ? docSourcePaneName : commentSourcePaneName;
+  const sourceDocId = row.source_entity_type === 'doc' ? asText(row.source_entity_id) : commentDocId;
+  const nodeKeyFromContext = asText(context?.nodeKey);
+  const sourceNodeKey = nodeKeyFromContext || commentNodeKey || null;
+
+  return {
+    mention_id: row.mention_id,
+    created_at: row.created_at,
+    source_entity_type: row.source_entity_type,
+    source_entity_id: row.source_entity_id,
+    target_entity_type: row.target_entity_type,
+    target_entity_id: row.target_entity_id,
+    context,
+    source: {
+      doc_id: sourceDocId || null,
+      pane_id: sourcePaneId || null,
+      pane_name: sourcePaneName || null,
+      node_key: sourceNodeKey,
+      comment_target_entity_type: asText(row.source_comment_target_entity_type) || null,
+      comment_target_entity_id: asText(row.source_comment_target_entity_id) || null,
+      comment_author_user_id: asText(row.source_comment_author_user_id) || null,
+    },
+  };
+};
+
+const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, mentions, actorUserId, replaceSource = false }) => {
+  const created = [];
+  const mentionList = normalizeMentionRefs(projectId, mentions);
+  const existingRows = mentionsBySourceStmt.all(projectId, sourceEntityType, sourceEntityId);
+  const existingByKey = new Map(existingRows.map((row) => [mentionKey(row), row]));
+
+  if (replaceSource) {
+    const nextKeys = new Set(mentionList.map(mentionKey));
+    for (const row of existingRows) {
+      if (!nextKeys.has(mentionKey(row))) {
+        deleteMentionByIdStmt.run(row.mention_id);
+      }
+    }
+  }
+
+  for (const mention of mentionList) {
+    const targetEntityType = mention.target_entity_type;
+    const targetEntityId = mention.target_entity_id;
+    const existing = existingByKey.get(mentionKey(mention));
+    const context = mention.context;
+    const contextJson = toJson(context);
+    if (existing) {
+      if ((existing.context || null) !== contextJson) {
+        updateMentionContextStmt.run(contextJson, existing.mention_id);
+      }
+      continue;
+    }
+    const mentionId = newId('mtn');
     insertMentionStmt.run(
       mentionId,
       projectId,
@@ -1691,7 +1847,7 @@ const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, ment
       sourceEntityId,
       targetEntityType,
       targetEntityId,
-      toJson(context),
+      contextJson,
       nowIso(),
     );
 
@@ -3106,6 +3262,115 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    const projectMentionSearchMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/mentions\/search$/);
+    if (projectMentionSearchMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const projectId = decodeURIComponent(projectMentionSearchMatch[1]);
+      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      if (accessError) {
+        send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const query = asText(requestUrl.searchParams.get('q')).toLowerCase();
+      const limit = asInteger(requestUrl.searchParams.get('limit'), 20, 1, 50);
+      const likeQuery = `%${query.replace(/[%_]/g, '')}%`;
+
+      const users = mentionSearchUsersStmt.all(projectId, query, likeQuery, likeQuery, limit).map((row) => ({
+        entity_ref: {
+          entity_type: 'user',
+          entity_id: row.user_id,
+        },
+        label: row.display_name,
+        secondary_label: row.email || null,
+        entity_type: 'user',
+        metadata: {
+          display_name: row.display_name,
+          email: row.email || null,
+        },
+      }));
+
+      const records = mentionSearchRecordsStmt.all(projectId, query, likeQuery, limit).map((row) => ({
+        entity_ref: {
+          entity_type: 'record',
+          entity_id: row.record_id,
+        },
+        label: row.title || 'Untitled record',
+        secondary_label: row.collection_name || null,
+        entity_type: 'record',
+        metadata: {
+          record_id: row.record_id,
+          collection_id: row.collection_id,
+          collection_name: row.collection_name || null,
+        },
+      }));
+
+      const items = [];
+      let userIndex = 0;
+      let recordIndex = 0;
+      while (items.length < limit && (userIndex < users.length || recordIndex < records.length)) {
+        if (userIndex < users.length) {
+          items.push(users[userIndex]);
+          userIndex += 1;
+        }
+        if (items.length >= limit) {
+          break;
+        }
+        if (recordIndex < records.length) {
+          items.push(records[recordIndex]);
+          recordIndex += 1;
+        }
+      }
+      send(response, jsonResponse(200, okEnvelope({ query, items })));
+      return;
+    }
+
+    const projectBacklinksMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/backlinks$/);
+    if (projectBacklinksMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const projectId = decodeURIComponent(projectBacklinksMatch[1]);
+      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      if (accessError) {
+        send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const targetEntityType = asText(requestUrl.searchParams.get('target_entity_type'));
+      const targetEntityId = asText(requestUrl.searchParams.get('target_entity_id'));
+      if (!targetEntityType || !targetEntityId) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'target_entity_type and target_entity_id are required.')));
+        return;
+      }
+      if (targetEntityType === 'doc') {
+        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        if (docGate.error) {
+          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
+          return;
+        }
+        if (docGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
+          return;
+        }
+      }
+
+      const backlinks = mentionsByTargetStmt
+        .all(auth.user.user_id, auth.user.user_id, projectId, targetEntityType, targetEntityId)
+        .map(mapMentionRowToBacklink);
+
+      send(response, jsonResponse(200, okEnvelope({ backlinks })));
+      return;
+    }
+
     const projectViewsMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/views$/);
     if (projectViewsMatch && request.method === 'GET') {
       const auth = await withAuth(request);
@@ -3449,17 +3714,32 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
         return;
       }
+      if (targetEntityType === 'doc') {
+        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        if (docGate.error) {
+          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
+          return;
+        }
+        if (docGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
+          return;
+        }
+      }
 
       const timestamp = nowIso();
       const commentId = newId('cmt');
       insertCommentStmt.run(commentId, projectId, auth.user.user_id, targetEntityType, targetEntityId, toJson(bodyJson), 'open', timestamp, timestamp);
 
       const mentionUserIds = normalizeParticipants(projectId, body.mention_user_ids || []);
-      const mentions = mentionUserIds.map((userId) => ({
-        target_entity_type: 'user',
-        target_entity_id: userId,
-        context: { source: 'comment' },
-      }));
+      const explicitMentions = Array.isArray(body.mentions) ? body.mentions : [];
+      const mentions = [
+        ...explicitMentions,
+        ...mentionUserIds.map((userId) => ({
+          target_entity_type: 'user',
+          target_entity_id: userId,
+          context: { source: 'comment' },
+        })),
+      ];
       const mentionRows = materializeMentions({
         projectId,
         sourceEntityType: 'comment',
@@ -3550,6 +3830,13 @@ const server = createServer(async (request, response) => {
         timestamp,
         timestamp,
       );
+      const mentionRows = materializeMentions({
+        projectId,
+        sourceEntityType: 'comment',
+        sourceEntityId: commentId,
+        mentions: Array.isArray(body.mentions) ? body.mentions : [],
+        actorUserId: auth.user.user_id,
+      });
 
       emitTimelineEvent({
         projectId,
@@ -3561,7 +3848,7 @@ const server = createServer(async (request, response) => {
         summary: { message: 'Doc node comment created', node_key: nodeKey },
       });
 
-      send(response, jsonResponse(201, okEnvelope({ comment_id: commentId })));
+      send(response, jsonResponse(201, okEnvelope({ comment_id: commentId, mentions: mentionRows })));
       return;
     }
 
@@ -3680,6 +3967,7 @@ const server = createServer(async (request, response) => {
             status: row.status,
             author_user_id: row.author_user_id,
             created_at: row.comment_created_at,
+            orphaned: isOrphaned,
             is_orphaned: isOrphaned,
           };
         });
@@ -3776,6 +4064,28 @@ const server = createServer(async (request, response) => {
           return;
         }
       }
+      if (sourceEntityType === 'comment') {
+        const comment = commentByIdStmt.get(sourceEntityId);
+        if (!comment || comment.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Comment source not found in project.')));
+          return;
+        }
+        const membership = projectMembershipRoleStmt.get(projectId, auth.user.user_id);
+        const membershipRole = asText(membership?.role || 'member');
+        const canMutateCommentMentions =
+          comment.author_user_id === auth.user.user_id || membershipRole === 'owner' || membershipRole === 'admin';
+        if (!canMutateCommentMentions) {
+          send(response, jsonResponse(403, errorEnvelope('forbidden', 'Comment mention mutation not permitted.')));
+          return;
+        }
+        if (comment.target_entity_type === 'doc') {
+          const docGate = requireDocAccess(comment.target_entity_id, auth.user.user_id);
+          if (docGate.error) {
+            send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
+            return;
+          }
+        }
+      }
 
       const mentions = materializeMentions({
         projectId,
@@ -3783,6 +4093,7 @@ const server = createServer(async (request, response) => {
         sourceEntityId,
         mentions: Array.isArray(body.mentions) ? body.mentions : [],
         actorUserId: auth.user.user_id,
+        replaceSource: asBoolean(body.replace_source, false),
       });
 
       send(response, jsonResponse(200, okEnvelope({ mentions })));

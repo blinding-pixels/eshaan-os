@@ -14,11 +14,13 @@ import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { HeadingNode, QuoteNode } from '@lexical/rich-text';
 import type { Provider } from '@lexical/yjs';
-import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection } from 'lexical';
+import { $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, $insertNodes } from 'lexical';
 import { Doc } from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { editorStateToLexicalSnapshot, normalizeLexicalState } from './lexicalState';
 import { notesLexicalTheme } from './lexicalTheme';
+import { $createViewRefNode, ViewRefNode } from './nodes/ViewRefNode';
+import { ViewEmbedProvider, type ViewEmbedRuntime } from './viewEmbedContext';
 
 export type CollabConnectionStatus = 'connected' | 'connecting' | 'disconnected';
 
@@ -38,6 +40,13 @@ interface CollaborativeLexicalEditorProps {
   onDocumentChange: (payload: { lexicalState: Record<string, unknown>; plainText: string }) => void;
   pendingAssetEmbed?: { embed_id: string; label: string; reference: string } | null;
   onAssetEmbedApplied?: (embedId: string) => void;
+  pendingMentionInsert?: { insert_id: string; token: string } | null;
+  onMentionInserted?: (insertId: string) => void;
+  pendingViewEmbedInsert?: { insert_id: string; view_id: string; sizing?: 'compact' | 'expanded' } | null;
+  onViewEmbedInserted?: (insertId: string) => void;
+  focusNodeKey?: string | null;
+  onNodeFocused?: (nodeKey: string) => void;
+  viewEmbedRuntime?: ViewEmbedRuntime | null;
   onSelectedNodeChange?: (nodeKey: string | null) => void;
   onConnectionStatusChange?: (status: CollabConnectionStatus) => void;
   onPresenceChange?: (activeEditors: number, names: string[]) => void;
@@ -107,6 +116,110 @@ const AssetEmbedInsertPlugin = ({
   return null;
 };
 
+const MentionInsertPlugin = ({
+  pendingMentionInsert,
+  onMentionInserted,
+}: {
+  pendingMentionInsert?: { insert_id: string; token: string } | null;
+  onMentionInserted?: (insertId: string) => void;
+}) => {
+  const [editor] = useLexicalComposerContext();
+  const processedMentionIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!editor.isEditable() || !pendingMentionInsert || processedMentionIdsRef.current.has(pendingMentionInsert.insert_id)) {
+      return;
+    }
+
+    processedMentionIdsRef.current.add(pendingMentionInsert.insert_id);
+    editor.update(() => {
+      const selection = $getSelection();
+      const tokenValue = `${pendingMentionInsert.token} `;
+      if ($isRangeSelection(selection)) {
+        selection.insertText(tokenValue);
+        return;
+      }
+      const paragraph = $createParagraphNode();
+      paragraph.append($createTextNode(tokenValue));
+      $getRoot().append(paragraph);
+    });
+
+    onMentionInserted?.(pendingMentionInsert.insert_id);
+  }, [editor, onMentionInserted, pendingMentionInsert]);
+
+  return null;
+};
+
+const ViewEmbedInsertPlugin = ({
+  pendingViewEmbedInsert,
+  onViewEmbedInserted,
+}: {
+  pendingViewEmbedInsert?: { insert_id: string; view_id: string; sizing?: 'compact' | 'expanded' } | null;
+  onViewEmbedInserted?: (insertId: string) => void;
+}) => {
+  const [editor] = useLexicalComposerContext();
+  const processedViewEmbedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!editor.isEditable() || !pendingViewEmbedInsert || processedViewEmbedIdsRef.current.has(pendingViewEmbedInsert.insert_id)) {
+      return;
+    }
+
+    processedViewEmbedIdsRef.current.add(pendingViewEmbedInsert.insert_id);
+    editor.update(() => {
+      const embedNode = $createViewRefNode(pendingViewEmbedInsert.view_id, pendingViewEmbedInsert.sizing || 'compact');
+      const spacer = $createParagraphNode();
+      const selection = $getSelection();
+      if ($isRangeSelection(selection)) {
+        $insertNodes([embedNode, spacer]);
+        return;
+      }
+      $getRoot().append(embedNode);
+      $getRoot().append(spacer);
+    });
+    onViewEmbedInserted?.(pendingViewEmbedInsert.insert_id);
+  }, [editor, onViewEmbedInserted, pendingViewEmbedInsert]);
+
+  return null;
+};
+
+const FocusNodePlugin = ({
+  focusNodeKey,
+  onNodeFocused,
+}: {
+  focusNodeKey?: string | null;
+  onNodeFocused?: (nodeKey: string) => void;
+}) => {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    if (!focusNodeKey) {
+      return;
+    }
+
+    let found = false;
+    editor.update(() => {
+      const node = $getNodeByKey(focusNodeKey);
+      if (!node) {
+        return;
+      }
+      found = true;
+      if (typeof (node as unknown as { select?: () => void }).select === 'function') {
+        (node as unknown as { select: () => void }).select();
+      }
+    });
+
+    if (found) {
+      editor.focus();
+      const nodeElement = editor.getElementByKey(focusNodeKey);
+      nodeElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      onNodeFocused?.(focusNodeKey);
+    }
+  }, [editor, focusNodeKey, onNodeFocused]);
+
+  return null;
+};
+
 const SelectionTrackingPlugin = ({ onSelectedNodeChange }: { onSelectedNodeChange?: (nodeKey: string | null) => void }) => {
   const [editor] = useLexicalComposerContext();
 
@@ -139,6 +252,13 @@ export const CollaborativeLexicalEditor = ({
   onDocumentChange,
   pendingAssetEmbed,
   onAssetEmbedApplied,
+  pendingMentionInsert,
+  onMentionInserted,
+  pendingViewEmbedInsert,
+  onViewEmbedInserted,
+  focusNodeKey,
+  onNodeFocused,
+  viewEmbedRuntime,
   onSelectedNodeChange,
   onConnectionStatusChange,
   onPresenceChange,
@@ -151,7 +271,7 @@ export const CollaborativeLexicalEditor = ({
       theme: notesLexicalTheme,
       editorState: JSON.stringify(normalizeLexicalState(initialLexicalState)),
       editable,
-      nodes: [HeadingNode, QuoteNode, ListNode, ListItemNode, LinkNode, AutoLinkNode],
+      nodes: [HeadingNode, QuoteNode, ListNode, ListItemNode, LinkNode, AutoLinkNode, ViewRefNode],
       onError: (error: Error) => {
         throw error;
       },
@@ -237,39 +357,44 @@ export const CollaborativeLexicalEditor = ({
   }, [collaborationSession, onConnectionStatusChange, onPresenceChange]);
 
   return (
-    <LexicalComposer initialConfig={initialConfig}>
-      <EditablePlugin editable={editable} />
-      <RichTextPlugin
-        contentEditable={
-          <ContentEditable
-            className="hub-editor__content min-h-56 rounded-panel border border-border-muted bg-surface-elevated px-3 py-3 text-sm text-text focus-visible:outline-none"
-            aria-label="Project note editor"
-          />
-        }
-        placeholder={<div className="hub-editor__placeholder">Write project notes...</div>}
-        ErrorBoundary={LexicalErrorBoundary}
-      />
-      <OnChangePlugin
-        ignoreHistoryMergeTagChange
-        ignoreSelectionChange
-        onChange={(editorState) => {
-          onDocumentChange(editorStateToLexicalSnapshot(editorState));
-        }}
-      />
-      <SelectionTrackingPlugin onSelectedNodeChange={onSelectedNodeChange} />
-      <AssetEmbedInsertPlugin pendingAssetEmbed={pendingAssetEmbed} onAssetEmbedApplied={onAssetEmbedApplied} />
-      <ListPlugin />
-      <LinkPlugin />
-      <MarkdownShortcutPlugin transformers={TRANSFORMERS} />
-      {collaborationSession ? (
-        <CollaborationPlugin
-          id={collaborationSession.roomId}
-          providerFactory={providerFactory}
-          shouldBootstrap
-          initialEditorState={JSON.stringify(normalizeLexicalState(initialLexicalState))}
-          awarenessData={{ name: userName }}
+    <ViewEmbedProvider value={viewEmbedRuntime || null}>
+      <LexicalComposer initialConfig={initialConfig}>
+        <EditablePlugin editable={editable} />
+        <RichTextPlugin
+          contentEditable={
+            <ContentEditable
+              className="hub-editor__content min-h-56 rounded-panel border border-border-muted bg-surface-elevated px-3 py-3 text-sm text-text focus-visible:outline-none"
+              aria-label="Project note editor"
+            />
+          }
+          placeholder={<div className="hub-editor__placeholder">Write project notes...</div>}
+          ErrorBoundary={LexicalErrorBoundary}
         />
-      ) : null}
-    </LexicalComposer>
+        <OnChangePlugin
+          ignoreHistoryMergeTagChange
+          ignoreSelectionChange
+          onChange={(editorState) => {
+            onDocumentChange(editorStateToLexicalSnapshot(editorState));
+          }}
+        />
+        <SelectionTrackingPlugin onSelectedNodeChange={onSelectedNodeChange} />
+        <FocusNodePlugin focusNodeKey={focusNodeKey} onNodeFocused={onNodeFocused} />
+        <AssetEmbedInsertPlugin pendingAssetEmbed={pendingAssetEmbed} onAssetEmbedApplied={onAssetEmbedApplied} />
+        <MentionInsertPlugin pendingMentionInsert={pendingMentionInsert} onMentionInserted={onMentionInserted} />
+        <ViewEmbedInsertPlugin pendingViewEmbedInsert={pendingViewEmbedInsert} onViewEmbedInserted={onViewEmbedInserted} />
+        <ListPlugin />
+        <LinkPlugin />
+        <MarkdownShortcutPlugin transformers={TRANSFORMERS} />
+        {collaborationSession ? (
+          <CollaborationPlugin
+            id={collaborationSession.roomId}
+            providerFactory={providerFactory}
+            shouldBootstrap
+            initialEditorState={JSON.stringify(normalizeLexicalState(initialLexicalState))}
+            awarenessData={{ name: userName }}
+          />
+        ) : null}
+      </LexicalComposer>
+    </ViewEmbedProvider>
   );
 };

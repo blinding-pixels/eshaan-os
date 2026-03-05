@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   addPaneMember,
   addProjectMember,
@@ -19,6 +19,7 @@ import {
   getDocSnapshot,
   getProject,
   getRecordDetail,
+  listBacklinks,
   listAssetRoots,
   listAssets,
   listAutomationRules,
@@ -42,7 +43,9 @@ import {
   setRecordValues,
   updatePane,
   uploadFile,
+  type HubBacklink,
   type HubCollection,
+  type HubMentionTarget,
   type HubPaneSummary,
   type HubProject,
   type HubProjectMember,
@@ -55,6 +58,11 @@ import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
 import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexicalEditor';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
+import { CommentComposer } from '../components/project-space/CommentComposer';
+import { CommentRail } from '../components/project-space/CommentRail';
+import { MentionPicker } from '../components/project-space/MentionPicker';
+import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
 const defaultLexicalState = {
@@ -109,6 +117,18 @@ const readPlainComment = (bodyJson: Record<string, unknown>): string => {
   return JSON.stringify(bodyJson);
 };
 
+const readFocusNodeKeyFromLocationState = (state: unknown): string | null => {
+  if (!state || typeof state !== 'object') {
+    return null;
+  }
+  const focusNodeKey = (state as { focusNodeKey?: unknown }).focusNodeKey;
+  if (typeof focusNodeKey !== 'string') {
+    return null;
+  }
+  const trimmed = focusNodeKey.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
 const collectLexicalNodeKeys = (candidate: unknown, output: Set<string>) => {
   if (!candidate || typeof candidate !== 'object') {
     return;
@@ -139,6 +159,59 @@ const extractNodeKeysFromLexicalState = (lexicalState: Record<string, unknown>):
   return [...keys];
 };
 
+const collectDocMentions = (
+  candidate: unknown,
+  output: Map<string, { target_entity_type: 'user' | 'record'; target_entity_id: string; context: Record<string, unknown> }>,
+  inheritedNodeKey: string | null = null,
+) => {
+  if (!candidate || typeof candidate !== 'object') {
+    return;
+  }
+
+  if (Array.isArray(candidate)) {
+    for (const item of candidate) {
+      collectDocMentions(item, output, inheritedNodeKey);
+    }
+    return;
+  }
+
+  const record = candidate as Record<string, unknown>;
+  const nodeKey = typeof record.key === 'string' && record.key.trim() ? record.key.trim() : inheritedNodeKey;
+  const text = typeof record.text === 'string' ? record.text : '';
+  if (text) {
+    const mentions = extractMentionsFromText(text);
+    for (const mention of mentions) {
+      const key = `${mention.target_entity_type}:${mention.target_entity_id}`;
+      output.set(key, {
+        target_entity_type: mention.target_entity_type,
+        target_entity_id: mention.target_entity_id,
+        context: {
+          source: 'doc',
+          nodeKey,
+          snippet: text.slice(0, 160),
+        },
+      });
+    }
+  }
+
+  for (const value of Object.values(record)) {
+    if (value && typeof value === 'object') {
+      collectDocMentions(value, output, nodeKey);
+    }
+  }
+};
+
+const extractDocMentionsFromLexicalState = (
+  lexicalState: Record<string, unknown>,
+): Array<{ target_entity_type: 'user' | 'record'; target_entity_id: string; context: Record<string, unknown> }> => {
+  const output = new Map<
+    string,
+    { target_entity_type: 'user' | 'record'; target_entity_id: string; context: Record<string, unknown> }
+  >();
+  collectDocMentions(lexicalState, output);
+  return [...output.values()];
+};
+
 const toBase64 = async (file: File): Promise<string> => {
   const arrayBuffer = await file.arrayBuffer();
   const bytes = new Uint8Array(arrayBuffer);
@@ -147,19 +220,6 @@ const toBase64 = async (file: File): Promise<string> => {
     binary += String.fromCharCode(byte);
   }
   return window.btoa(binary);
-};
-
-const extractMentionTokens = (text: string): string[] => {
-  const matches = text.match(/@\[([^\]]+)\]\(([^)]+)\)/g) || [];
-  const userIds: string[] = [];
-  for (const match of matches) {
-    const inner = match.match(/@\[[^\]]+\]\(([^)]+)\)/);
-    if (!inner || !inner[1]) {
-      continue;
-    }
-    userIds.push(inner[1]);
-  }
-  return [...new Set(userIds)];
 };
 
 const nowLocalInput = (): string => {
@@ -291,6 +351,7 @@ const ProjectSpaceWorkspace = ({
 }) => {
   const { paneId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
 
   const [overviewView, setOverviewView] = useState<OverviewView>(() => {
@@ -331,7 +392,9 @@ const ProjectSpaceWorkspace = ({
   const [inspectorLoading, setInspectorLoading] = useState(false);
   const [inspectorError, setInspectorError] = useState<string | null>(null);
   const [inspectorCommentText, setInspectorCommentText] = useState('');
-  const [mentionQuery, setMentionQuery] = useState('');
+  const [inspectorBacklinks, setInspectorBacklinks] = useState<HubBacklink[]>([]);
+  const [inspectorBacklinksLoading, setInspectorBacklinksLoading] = useState(false);
+  const [inspectorBacklinksError, setInspectorBacklinksError] = useState<string | null>(null);
   const [savingValues, setSavingValues] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
 
@@ -348,6 +411,7 @@ const ProjectSpaceWorkspace = ({
         nodeKey: string;
         context?: Record<string, unknown> | null;
       };
+      orphaned?: boolean;
       is_orphaned?: boolean;
     }>
   >([]);
@@ -364,13 +428,21 @@ const ProjectSpaceWorkspace = ({
         nodeKey: string;
         context?: Record<string, unknown> | null;
       };
+      orphaned?: boolean;
       is_orphaned?: boolean;
     }>
   >([]);
+  const [showResolvedDocComments, setShowResolvedDocComments] = useState(false);
+  const [docCommentComposerOpen, setDocCommentComposerOpen] = useState(false);
   const [docCommentText, setDocCommentText] = useState('');
   const [selectedDocNodeKey, setSelectedDocNodeKey] = useState<string | null>(null);
+  const commentTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [uploadingDocAsset, setUploadingDocAsset] = useState(false);
   const [pendingDocAssetEmbed, setPendingDocAssetEmbed] = useState<{ embed_id: string; label: string; reference: string } | null>(null);
+  const [pendingDocMentionInsert, setPendingDocMentionInsert] = useState<{ insert_id: string; token: string } | null>(null);
+  const [pendingViewEmbedInsert, setPendingViewEmbedInsert] = useState<{ insert_id: string; view_id: string } | null>(null);
+  const [pendingDocFocusNodeKey, setPendingDocFocusNodeKey] = useState<string | null>(null);
+  const [selectedEmbedViewId, setSelectedEmbedViewId] = useState('');
 
   const [notifications, setNotifications] = useState<
     Array<{
@@ -422,25 +494,11 @@ const ProjectSpaceWorkspace = ({
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
 
-  const availableMentionTargets = useMemo(
-    () => projectMembers.filter((member) => member.user_id !== sessionUserId),
-    [projectMembers, sessionUserId],
-  );
-
-  const mentionSuggestions = useMemo(() => {
-    const query = mentionQuery.trim().toLowerCase();
-    if (!query) {
-      return availableMentionTargets.slice(0, 6);
-    }
-    return availableMentionTargets
-      .filter((member) => member.display_name.toLowerCase().includes(query) || member.email?.toLowerCase().includes(query))
-      .slice(0, 6);
-  }, [availableMentionTargets, mentionQuery]);
-
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
+  const inspectorRequestVersionRef = useRef(0);
 
   const refreshViewsAndRecords = useCallback(async () => {
     setRecordsLoading(true);
@@ -455,6 +513,12 @@ const ProjectSpaceWorkspace = ({
 
       const nextViews = await listViews(accessToken, project.project_id);
       setViews(nextViews);
+      setSelectedEmbedViewId((current) => {
+        if (current && nextViews.some((view) => view.view_id === current)) {
+          return current;
+        }
+        return nextViews[0]?.view_id || '';
+      });
 
       const nextTableView = nextViews.find((view) => view.type === 'table');
       const nextKanbanView = nextViews.find((view) => view.type === 'kanban');
@@ -525,6 +589,7 @@ const ProjectSpaceWorkspace = ({
         author_user_id: comment.author_user_id,
         created_at: comment.created_at,
         anchor_payload: comment.anchor_payload,
+        orphaned: comment.orphaned,
         is_orphaned: comment.is_orphaned,
       })),
     );
@@ -537,6 +602,7 @@ const ProjectSpaceWorkspace = ({
         author_user_id: comment.author_user_id,
         created_at: comment.created_at,
         anchor_payload: comment.anchor_payload,
+        orphaned: comment.orphaned,
         is_orphaned: comment.is_orphaned,
       })),
     );
@@ -585,6 +651,8 @@ const ProjectSpaceWorkspace = ({
   useEffect(() => {
     lastDocSnapshotHashRef.current = '';
     setSelectedDocNodeKey(null);
+    setPendingDocFocusNodeKey(null);
+    setDocCommentComposerOpen(false);
     setCollabSession(null);
     setCollabSessionError(null);
     if (docSnapshotSaveTimerRef.current !== null) {
@@ -592,6 +660,18 @@ const ProjectSpaceWorkspace = ({
       docSnapshotSaveTimerRef.current = null;
     }
   }, [activePaneDocId]);
+
+  useEffect(() => {
+    if (!activePaneDocId) {
+      return;
+    }
+    const focusNodeKey = readFocusNodeKeyFromLocationState(location.state);
+    if (!focusNodeKey) {
+      return;
+    }
+    setPendingDocFocusNodeKey(focusNodeKey);
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [activePaneDocId, location.pathname, location.search, location.state, navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -677,25 +757,63 @@ const ProjectSpaceWorkspace = ({
   }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
 
   const openInspector = async (recordId: string) => {
+    const reqVer = ++inspectorRequestVersionRef.current;
     setInspectorRecordId(recordId);
     setInspectorLoading(true);
     setInspectorError(null);
+    setInspectorBacklinksLoading(true);
+    setInspectorBacklinksError(null);
+
     try {
       const record = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
       setInspectorRecord(record);
     } catch (error) {
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
       setInspectorRecord(null);
       setInspectorError(error instanceof Error ? error.message : 'Failed to load record detail.');
-    } finally {
+      setInspectorBacklinks([]);
+      setInspectorBacklinksError(null);
       setInspectorLoading(false);
+      setInspectorBacklinksLoading(false);
+      return;
+    } finally {
+      if (inspectorRequestVersionRef.current === reqVer) {
+        setInspectorLoading(false);
+      }
+    }
+
+    try {
+      const backlinks = await listBacklinks(accessToken, project.project_id, 'record', recordId);
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
+      setInspectorBacklinks(backlinks);
+      setInspectorBacklinksError(null);
+    } catch (error) {
+      if (inspectorRequestVersionRef.current !== reqVer) {
+        return;
+      }
+      setInspectorBacklinks([]);
+      setInspectorBacklinksError(error instanceof Error ? error.message : 'Failed to load backlinks.');
+    } finally {
+      if (inspectorRequestVersionRef.current === reqVer) {
+        setInspectorBacklinksLoading(false);
+      }
     }
   };
 
   const closeInspector = () => {
+    inspectorRequestVersionRef.current += 1;
     setInspectorRecordId(null);
     setInspectorRecord(null);
     setInspectorCommentText('');
-    setMentionQuery('');
+    setInspectorBacklinks([]);
+    setInspectorBacklinksError(null);
   };
 
   const onDocEditorChange = useCallback(
@@ -721,19 +839,73 @@ const ProjectSpaceWorkspace = ({
       }
 
       docSnapshotSaveTimerRef.current = window.setTimeout(() => {
+        const docMentions = extractDocMentionsFromLexicalState(payload.lexicalState);
         void saveDocSnapshot(accessToken, activePaneDocId, {
           snapshot_payload: snapshotPayload,
         })
           .then((result) => {
             docSnapshotVersionRef.current = result.snapshot_version;
+            return materializeMentions(accessToken, {
+              project_id: project.project_id,
+              source_entity_type: 'doc',
+              source_entity_id: activePaneDocId,
+              mentions: docMentions,
+              replace_source: true,
+            });
           })
           .catch(() => {
-            // best-effort doc metadata persistence for comment anchoring
+            // best-effort doc metadata persistence and mention materialization
           });
       }, 600);
     },
-    [accessToken, activePaneDocId],
+    [accessToken, activePaneDocId, project.project_id],
   );
+
+  const onInsertDocMention = (target: HubMentionTarget) => {
+    const token = mentionToken({
+      entity_type: target.entity_type,
+      entity_id: target.entity_ref.entity_id,
+      label: target.label,
+    });
+    setPendingDocMentionInsert({
+      insert_id: `mnt-${Date.now()}`,
+      token,
+    });
+  };
+
+  const onInsertViewEmbed = () => {
+    if (!selectedEmbedViewId) {
+      return;
+    }
+    setPendingViewEmbedInsert({
+      insert_id: `view-${Date.now()}`,
+      view_id: selectedEmbedViewId,
+    });
+  };
+
+  const onJumpToDocComment = (comment: {
+    anchor_payload?: { kind: 'node'; nodeKey: string; context?: Record<string, unknown> | null };
+    orphaned?: boolean;
+    is_orphaned?: boolean;
+  }) => {
+    if (comment.orphaned || comment.is_orphaned) {
+      return;
+    }
+    const nodeKey = comment.anchor_payload?.nodeKey || null;
+    if (!nodeKey) {
+      return;
+    }
+    setPendingDocFocusNodeKey(nodeKey);
+  };
+
+  const onOpenBacklink = (backlink: HubBacklink) => {
+    if (!backlink.source.pane_id) {
+      return;
+    }
+    navigate(`/projects/${project.project_id}/work/${backlink.source.pane_id}`, {
+      state: backlink.source.node_key ? { focusNodeKey: backlink.source.node_key } : null,
+    });
+  };
 
   const updatePaneInState = (nextPane: HubPaneSummary) => {
     setPanes((current) => current.map((pane) => (pane.pane_id === nextPane.pane_id ? nextPane : pane)));
@@ -972,44 +1144,31 @@ const ProjectSpaceWorkspace = ({
       return;
     }
 
-    const mentionUserIds = extractMentionTokens(text);
-    const created = await createComment(accessToken, {
+    const mentions = extractMentionsFromText(text).map((mention) => ({
+      target_entity_type: mention.target_entity_type,
+      target_entity_id: mention.target_entity_id,
+      context: {
+        surface: 'record_inspector',
+      },
+    }));
+
+    await createComment(accessToken, {
       project_id: project.project_id,
       target_entity_type: 'record',
       target_entity_id: inspectorRecord.record_id,
       body_json: {
         text,
       },
-      mention_user_ids: mentionUserIds,
+      mentions,
     });
 
-    if (mentionUserIds.length > 0) {
-      await materializeMentions(accessToken, {
-        project_id: project.project_id,
-        source_entity_type: 'comment',
-        source_entity_id: created.comment_id,
-        mentions: mentionUserIds.map((userId) => ({
-          target_entity_type: 'user',
-          target_entity_id: userId,
-          context: {
-            surface: 'record_inspector',
-          },
-        })),
-      });
-    }
-
     setInspectorCommentText('');
-    setMentionQuery('');
     const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
     setInspectorRecord(refreshed);
+    const backlinks = await listBacklinks(accessToken, project.project_id, 'record', inspectorRecord.record_id);
+    setInspectorBacklinks(backlinks);
     const nextTools = await listNotifications(accessToken);
     setNotifications(nextTools);
-  };
-
-  const onInsertMention = (member: HubProjectMember) => {
-    const snippet = `@[${member.display_name}](${member.user_id})`;
-    setInspectorCommentText((current) => `${current}${current.endsWith(' ') || current.length === 0 ? '' : ' '}${snippet} `);
-    setMentionQuery('');
   };
 
   const onAttachFile = async (event: FormEvent<HTMLFormElement>) => {
@@ -1097,8 +1256,7 @@ const ProjectSpaceWorkspace = ({
     }
   };
 
-  const onAddDocComment = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const onAddDocComment = async () => {
     if (!activePaneDocId || !selectedDocNodeKey) {
       return;
     }
@@ -1107,6 +1265,15 @@ const ProjectSpaceWorkspace = ({
     if (!text) {
       return;
     }
+
+    const mentions = extractMentionsFromText(text).map((mention) => ({
+      target_entity_type: mention.target_entity_type,
+      target_entity_id: mention.target_entity_id,
+      context: {
+        surface: 'doc_comment',
+        nodeKey: selectedDocNodeKey,
+      },
+    }));
 
     await createDocAnchorComment(accessToken, {
       project_id: project.project_id,
@@ -1121,12 +1288,22 @@ const ProjectSpaceWorkspace = ({
       body_json: {
         text,
       },
+      mentions,
     });
 
     setDocCommentText('');
+    setDocCommentComposerOpen(false);
+    commentTriggerRef.current?.focus();
     await refreshDocComments();
     const nextTimeline = await listTimeline(accessToken, project.project_id);
     setTimeline(nextTimeline);
+  };
+
+  const onDocCommentDialogOpenChange = (open: boolean) => {
+    setDocCommentComposerOpen(open);
+    if (!open) {
+      commentTriggerRef.current?.focus();
+    }
   };
 
   const onResolveDocComment = async (commentId: string, nextStatus: 'open' | 'resolved') => {
@@ -1606,13 +1783,80 @@ const ProjectSpaceWorkspace = ({
                       editable
                       onDocumentChange={onDocEditorChange}
                       onSelectedNodeChange={setSelectedDocNodeKey}
+                      focusNodeKey={pendingDocFocusNodeKey}
+                      onNodeFocused={() => setPendingDocFocusNodeKey(null)}
+                      pendingMentionInsert={pendingDocMentionInsert}
+                      onMentionInserted={(insertId) => {
+                        if (pendingDocMentionInsert?.insert_id === insertId) {
+                          setPendingDocMentionInsert(null);
+                        }
+                      }}
+                      pendingViewEmbedInsert={pendingViewEmbedInsert}
+                      onViewEmbedInserted={(insertId) => {
+                        if (pendingViewEmbedInsert?.insert_id === insertId) {
+                          setPendingViewEmbedInsert(null);
+                        }
+                      }}
                       pendingAssetEmbed={pendingDocAssetEmbed}
                       onAssetEmbedApplied={(embedId) => {
                         if (pendingDocAssetEmbed?.embed_id === embedId) {
                           setPendingDocAssetEmbed(null);
                         }
                       }}
+                      viewEmbedRuntime={{
+                        accessToken,
+                        onOpenRecord: (recordId) => {
+                          void openInspector(recordId);
+                        },
+                        onOpenView: (viewId) => {
+                          const view = views.find((entry) => entry.view_id === viewId);
+                          if (!view) {
+                            return;
+                          }
+                          if (view.type === 'table') {
+                            setTableViewId(viewId);
+                          }
+                          if (view.type === 'kanban') {
+                            setKanbanViewId(viewId);
+                          }
+                        },
+                      }}
                     />
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <MentionPicker
+                        accessToken={accessToken}
+                        projectId={project.project_id}
+                        onSelect={onInsertDocMention}
+                        buttonLabel="Insert mention"
+                        ariaLabel="Insert mention into doc"
+                      />
+                      <label className="text-xs text-muted" htmlFor="embed-view-picker">
+                        View
+                      </label>
+                      <select
+                        id="embed-view-picker"
+                        value={selectedEmbedViewId}
+                        onChange={(event) => setSelectedEmbedViewId(event.target.value)}
+                        className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                        aria-label="View embed picker"
+                      >
+                        <option value="">Select a view</option>
+                        {views.map((view) => (
+                          <option key={view.view_id} value={view.view_id}>
+                            {view.name} ({view.type})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={onInsertViewEmbed}
+                        disabled={!selectedEmbedViewId}
+                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:opacity-60"
+                        aria-label="Insert selected view embed"
+                      >
+                        Insert view block
+                      </button>
+                    </div>
                     <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={onUploadDocAsset}>
                       <input name="doc-asset-file" type="file" className="text-xs text-muted" aria-label="Upload doc asset" />
                       <button
@@ -1631,69 +1875,59 @@ const ProjectSpaceWorkspace = ({
                 )}
               </section>
 
-              <section className="rounded-panel border border-subtle bg-elevated p-4">
-                <h3 className="heading-3 text-primary">Doc Node Comments</h3>
-                <p className="mt-1 text-xs text-muted">
-                  Selected node: <span className="font-semibold text-primary">{selectedDocNodeKey || 'none'}</span>
-                </p>
-                <form className="mt-2 grid gap-2 md:grid-cols-3" onSubmit={onAddDocComment}>
-                  <input
-                    value={docCommentText}
-                    onChange={(event) => setDocCommentText(event.target.value)}
-                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                    placeholder="Comment on selected node"
-                    aria-label="Doc comment text"
-                  />
+              <div className="rounded-panel border border-subtle bg-elevated p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted">
+                    Selected block: <span className="font-semibold text-primary">{selectedDocNodeKey || 'none'}</span>
+                  </p>
                   <button
-                    type="submit"
+                    ref={commentTriggerRef}
+                    type="button"
+                    className="rounded-panel border border-border-muted px-3 py-1.5 text-xs font-semibold text-primary disabled:opacity-60"
+                    onClick={() => setDocCommentComposerOpen(true)}
                     disabled={!selectedDocNodeKey}
-                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    aria-label="Comment on block"
                   >
-                    Add node comment
+                    Comment on block
                   </button>
-                </form>
+                </div>
+              </div>
 
-                <ul className="mt-3 space-y-2">
-                  {docComments.map((comment) => (
-                    <li key={comment.comment_id} className="rounded-panel border border-border-muted p-3">
-                      <p className="text-sm text-text">{readPlainComment(comment.body_json)}</p>
-                      <p className="mt-1 text-xs text-muted">
-                        Node: {comment.anchor_payload?.nodeKey || 'unknown'} · {comment.status}
-                      </p>
-                      <button
-                        type="button"
-                        className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                        onClick={() => void onResolveDocComment(comment.comment_id, comment.status === 'open' ? 'resolved' : 'open')}
-                      >
-                        {comment.status === 'open' ? 'Resolve' : 'Reopen'}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+              <CommentRail
+                comments={docComments}
+                orphanedComments={orphanedDocComments}
+                onToggleStatus={(commentId, status) => {
+                  void onResolveDocComment(commentId, status);
+                }}
+                onJumpToComment={onJumpToDocComment}
+                showResolved={showResolvedDocComments}
+                onToggleShowResolved={() => setShowResolvedDocComments((current) => !current)}
+              />
 
-                {orphanedDocComments.length > 0 ? (
-                  <div className="mt-4">
-                    <h4 className="text-sm font-semibold text-primary">Orphaned comments</h4>
-                    <ul className="mt-2 space-y-2">
-                      {orphanedDocComments.map((comment) => (
-                        <li key={comment.comment_id} className="rounded-panel border border-border-muted p-3">
-                          <p className="text-sm text-text">{readPlainComment(comment.body_json)}</p>
-                          <p className="mt-1 text-xs text-muted">
-                            Orphaned node: {comment.anchor_payload?.nodeKey || 'unknown'} · {comment.status}
-                          </p>
-                          <button
-                            type="button"
-                            className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                            onClick={() => void onResolveDocComment(comment.comment_id, comment.status === 'open' ? 'resolved' : 'open')}
-                          >
-                            {comment.status === 'open' ? 'Resolve' : 'Reopen'}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : null}
-              </section>
+              <Dialog open={docCommentComposerOpen} onOpenChange={onDocCommentDialogOpenChange}>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Comment on block</DialogTitle>
+                    <DialogDescription>
+                      Add a node-anchored comment for block {selectedDocNodeKey || 'unknown'}.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <CommentComposer
+                    accessToken={accessToken}
+                    projectId={project.project_id}
+                    value={docCommentText}
+                    onChange={setDocCommentText}
+                    onSubmit={() => {
+                      void onAddDocComment();
+                    }}
+                    onCancel={() => onDocCommentDialogOpenChange(false)}
+                    disabled={!selectedDocNodeKey || !docCommentText.trim()}
+                    submitLabel="Add node comment"
+                    placeholder="Comment on selected block"
+                    nodeKeyLabel={selectedDocNodeKey}
+                  />
+                </DialogContent>
+              </Dialog>
 
               <section className="rounded-panel border border-subtle bg-elevated p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2117,39 +2351,43 @@ const ProjectSpaceWorkspace = ({
                 <form className="mt-2 space-y-2" onSubmit={onAddRecordComment}>
                   <textarea
                     value={inspectorCommentText}
-                    onChange={(event) => {
-                      const nextValue = event.target.value;
-                      setInspectorCommentText(nextValue);
-                      const mentionMatch = nextValue.match(/@([^\s@[(]+)$/);
-                      setMentionQuery(mentionMatch ? mentionMatch[1] : '');
-                    }}
+                    onChange={(event) => setInspectorCommentText(event.target.value)}
                     className="w-full rounded-panel border border-border-muted bg-surface px-3 py-2 text-sm text-text"
                     rows={3}
-                    placeholder="Type comment. Mention format: @name then pick suggestion."
+                    placeholder="Type comment. Use mention picker for users/records."
                     aria-label="Record comment"
                   />
-                  {mentionSuggestions.length > 0 && mentionQuery ? (
-                    <div className="rounded-panel border border-border-muted bg-surface p-2" role="listbox" aria-label="Mention suggestions">
-                      {mentionSuggestions.map((member) => (
-                        <button
-                          key={member.user_id}
-                          type="button"
-                          className="block w-full rounded-panel px-2 py-1 text-left text-xs text-primary hover:bg-muted-subtle"
-                          onClick={() => onInsertMention(member)}
-                        >
-                          {member.display_name}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <button
-                    type="submit"
-                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
-                  >
-                    Add comment
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <MentionPicker
+                      accessToken={accessToken}
+                      projectId={project.project_id}
+                      onSelect={(target) => {
+                        const token = mentionToken({
+                          entity_type: target.entity_type,
+                          entity_id: target.entity_ref.entity_id,
+                          label: target.label,
+                        });
+                        setInspectorCommentText((current) => appendMentionToken(current, token));
+                      }}
+                      buttonLabel="@ Mention"
+                      ariaLabel="Add mention to record comment"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
+                    >
+                      Add comment
+                    </button>
+                  </div>
                 </form>
               </section>
+
+              <BacklinksPanel
+                backlinks={inspectorBacklinks}
+                loading={inspectorBacklinksLoading}
+                error={inspectorBacklinksError}
+                onOpenBacklink={onOpenBacklink}
+              />
 
               <section className="rounded-panel border border-border-muted p-3">
                 <h3 className="text-sm font-semibold text-primary">Activity</h3>
