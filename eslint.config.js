@@ -43,4 +43,14 @@ export default tseslint.config(
       '@typescript-eslint/no-var-requires': 'off',
     },
   },
+  {
+    files: ['e2e/workflow/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        process: 'readonly',
+        URL: 'readonly',
+        window: 'readonly',
+      },
+    },
+  },
 );
