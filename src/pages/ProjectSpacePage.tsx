@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   addRelation,
@@ -8,14 +8,9 @@ import {
   authorizeCollabDoc,
   createAssetRoot,
   createAutomationRule,
-  createCollection,
-  createCollectionField,
   createComment,
   createDocAnchorComment,
-  createEventFromNlp,
   createPane,
-  createRecord,
-  createView,
   deletePane,
   getDocSnapshot,
   getProject,
@@ -58,38 +53,20 @@ import {
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
+import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexicalEditor';
+import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
-import { InlineNotice } from '../components/primitives/InlineNotice';
+import { InlineNotice } from '../components/primitives';
 import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
+import { CalendarModuleSkin } from '../components/project-space/CalendarModuleSkin';
 import { CommentComposer } from '../components/project-space/CommentComposer';
 import { CommentRail } from '../components/project-space/CommentRail';
 import { MentionPicker } from '../components/project-space/MentionPicker';
 import { PaneSwitcher } from '../components/project-space/PaneSwitcher';
 import { RelationsSection } from '../components/project-space/RelationsSection';
-import { ModuleLoadingState } from '../components/project-space/ModuleFeedback';
+import { WorkView } from '../components/project-space/WorkView';
 import type { RelationFieldOption } from '../components/project-space/RelationPicker';
-import { handleRovingTabKeyDown } from '../components/project-space/tabKeyboard';
 import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
-
-const TableModuleSkin = lazy(async () => {
-  const module = await import('../components/project-space/TableModuleSkin');
-  return { default: module.TableModuleSkin };
-});
-
-const KanbanModuleSkin = lazy(async () => {
-  const module = await import('../components/project-space/KanbanModuleSkin');
-  return { default: module.KanbanModuleSkin };
-});
-
-const CalendarModuleSkin = lazy(async () => {
-  const module = await import('../components/project-space/CalendarModuleSkin');
-  return { default: module.CalendarModuleSkin };
-});
-
-const CollaborativeLexicalEditor = lazy(async () => {
-  const module = await import('../features/notes/CollaborativeLexicalEditor');
-  return { default: module.CollaborativeLexicalEditor };
-});
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
 const defaultLexicalState = {
@@ -114,7 +91,6 @@ const defaultLexicalState = {
 
 type TopLevelProjectTab = 'overview' | 'work' | 'tools';
 type OverviewView = 'timeline' | 'calendar' | 'tasks';
-const overviewViewOrder: OverviewView[] = ['timeline', 'calendar', 'tasks'];
 
 interface ProjectSpacePageProps {
   activeTab: TopLevelProjectTab;
@@ -132,8 +108,6 @@ interface CalendarEventSummary {
   };
   participants: Array<{ user_id: string; role: string | null }>;
 }
-
-const normalizeKanbanGroupId = (value: string): string => (value.trim() ? value : '__unassigned__');
 
 const readPlainComment = (bodyJson: Record<string, unknown>): string => {
   const text = bodyJson.text;
@@ -276,91 +250,6 @@ const toBase64 = async (file: File): Promise<string> => {
   return window.btoa(binary);
 };
 
-const nowLocalInput = (): string => {
-  const date = new Date();
-  const offset = date.getTimezoneOffset();
-  const local = new Date(date.getTime() - offset * 60_000);
-  return local.toISOString().slice(0, 16);
-};
-
-const ensureStarterSchema = async (
-  accessToken: string,
-  projectId: string,
-  collections: HubCollection[],
-  views: HubView[],
-): Promise<void> => {
-  let tasksCollection = collections.find((collection) => collection.name.toLowerCase() === 'tasks');
-  if (!tasksCollection) {
-    const createdCollection = await createCollection(accessToken, projectId, {
-      name: 'Tasks',
-      icon: 'check-square',
-      color: 'amber',
-    });
-    tasksCollection = {
-      collection_id: createdCollection.collection_id,
-      project_id: projectId,
-      name: 'Tasks',
-      icon: 'check-square',
-      color: 'amber',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    await createCollectionField(accessToken, tasksCollection.collection_id, {
-      name: 'Status',
-      type: 'select',
-      config: {
-        options: ['todo', 'in_progress', 'done'],
-      },
-      sort_order: 1,
-    });
-    await createCollectionField(accessToken, tasksCollection.collection_id, {
-      name: 'Lane',
-      type: 'select',
-      config: {
-        options: ['Backlog', 'Doing', 'Done'],
-      },
-      sort_order: 2,
-    });
-    await createCollectionField(accessToken, tasksCollection.collection_id, {
-      name: 'Due',
-      type: 'date',
-      config: {},
-      sort_order: 3,
-    });
-    await createCollectionField(accessToken, tasksCollection.collection_id, {
-      name: 'Assignee',
-      type: 'person',
-      config: {},
-      sort_order: 4,
-    });
-  }
-
-  const currentViews = views.filter((view) => view.collection_id === tasksCollection.collection_id);
-  if (!currentViews.some((view) => view.type === 'table')) {
-    await createView(accessToken, projectId, {
-      collection_id: tasksCollection.collection_id,
-      type: 'table',
-      name: 'Tasks Table',
-      config: {
-        visible_field_ids: [],
-      },
-    });
-  }
-
-  if (!currentViews.some((view) => view.type === 'kanban')) {
-    const fields = await listCollectionFields(accessToken, tasksCollection.collection_id);
-    const laneField = fields.find((field) => field.name.toLowerCase() === 'lane');
-    await createView(accessToken, projectId, {
-      collection_id: tasksCollection.collection_id,
-      type: 'kanban',
-      name: 'Tasks Board',
-      config: {
-        group_by_field_id: laneField?.field_id || '',
-      },
-    });
-  }
-};
 
 const ProjectSpaceWorkspace = ({
   activeTab,
@@ -422,24 +311,12 @@ const ProjectSpaceWorkspace = ({
 
   const [collections, setCollections] = useState<HubCollection[]>([]);
   const [views, setViews] = useState<HubView[]>([]);
-  const [tableViewId, setTableViewId] = useState('');
-  const [kanbanViewId, setKanbanViewId] = useState('');
   const [tableRecords, setTableRecords] = useState<HubRecordSummary[]>([]);
-  const [tableSchema, setTableSchema] = useState<{ collection_id: string; name: string; fields: Array<{ field_id: string; name: string; type: string; config: Record<string, unknown>; sort_order: number }> } | null>(null);
-  const [kanbanRecords, setKanbanRecords] = useState<HubRecordSummary[]>([]);
-  const [kanbanSchema, setKanbanSchema] = useState<{ collection_id: string; name: string; fields: Array<{ field_id: string; name: string; type: string; config: Record<string, unknown>; sort_order: number }> } | null>(null);
-  const [recordsLoading, setRecordsLoading] = useState(false);
   const [recordsError, setRecordsError] = useState<string | null>(null);
-  const [newCollectionName, setNewCollectionName] = useState('Tasks');
-  const [newRecordTitle, setNewRecordTitle] = useState('');
 
   const [calendarMode, setCalendarMode] = useState<'relevant' | 'all'>('relevant');
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventSummary[]>([]);
   const [calendarLoading, setCalendarLoading] = useState(false);
-  const [newEventTitle, setNewEventTitle] = useState('');
-  const [newEventStart, setNewEventStart] = useState(nowLocalInput());
-  const [newEventEnd, setNewEventEnd] = useState(nowLocalInput());
-  const [newEventParticipants, setNewEventParticipants] = useState<string[]>([]);
 
   const [inspectorRecordId, setInspectorRecordId] = useState<string | null>(null);
   const [inspectorRecord, setInspectorRecord] = useState<HubRecordDetail | null>(null);
@@ -546,6 +423,10 @@ const ProjectSpaceWorkspace = ({
     () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
     [paneId, panes],
   );
+  const hasRequestedPane = useMemo(
+    () => (paneId ? panes.some((pane) => pane.pane_id === paneId) : false),
+    [paneId, panes],
+  );
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
@@ -567,12 +448,8 @@ const ProjectSpaceWorkspace = ({
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
   const inspectorRequestVersionRef = useRef(0);
-  const projectTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const overviewTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const inspectorReturnFocusRef = useRef<HTMLElement | null>(null);
 
   const refreshViewsAndRecords = useCallback(async () => {
-    setRecordsLoading(true);
     setRecordsError(null);
     try {
       const nextCollections = await listCollections(accessToken, project.project_id);
@@ -592,40 +469,19 @@ const ProjectSpaceWorkspace = ({
       });
 
       const nextTableView = nextViews.find((view) => view.type === 'table');
-      const nextKanbanView = nextViews.find((view) => view.type === 'kanban');
       if (nextTableView) {
-        setTableViewId(nextTableView.view_id);
         const tableQuery = await queryView(accessToken, {
           view_id: nextTableView.view_id,
           pagination: {
             limit: 200,
           },
         });
-        setTableSchema(tableQuery.schema);
         setTableRecords(tableQuery.records);
       } else {
-        setTableSchema(null);
         setTableRecords([]);
-      }
-
-      if (nextKanbanView) {
-        setKanbanViewId(nextKanbanView.view_id);
-        const kanbanQuery = await queryView(accessToken, {
-          view_id: nextKanbanView.view_id,
-          pagination: {
-            limit: 200,
-          },
-        });
-        setKanbanSchema(kanbanQuery.schema);
-        setKanbanRecords(kanbanQuery.records);
-      } else {
-        setKanbanSchema(null);
-        setKanbanRecords([]);
       }
     } catch (error) {
       setRecordsError(error instanceof Error ? error.message : 'Failed to load collections, views, and records.');
-    } finally {
-      setRecordsLoading(false);
     }
   }, [accessToken, project.project_id]);
 
@@ -696,12 +552,12 @@ const ProjectSpaceWorkspace = ({
     if (activeTab !== 'work') {
       return;
     }
-    if (activePane && activePane.pane_id !== paneId) {
+    if (activePane && ((!paneId) || (activePane.pane_id !== paneId && hasRequestedPane))) {
       const nextPath = `/projects/${project.project_id}/work/${activePane.pane_id}`;
       const query = searchParams.toString();
       navigate(query ? `${nextPath}?${query}` : nextPath, { replace: true });
     }
-  }, [activePane, activeTab, navigate, paneId, project.project_id, searchParams]);
+  }, [activePane, activeTab, hasRequestedPane, navigate, paneId, project.project_id, searchParams]);
 
   useEffect(() => {
     if (activeTab === 'overview') {
@@ -712,12 +568,6 @@ const ProjectSpaceWorkspace = ({
       }, { replace: true });
     }
   }, [activeTab, overviewView, setSearchParams]);
-
-  useEffect(() => {
-    if (activePane?.members.length) {
-      setNewEventParticipants(activePane.members.map((member) => member.user_id));
-    }
-  }, [activePane?.members]);
 
   useEffect(() => {
     lastDocSnapshotHashRef.current = '';
@@ -828,10 +678,6 @@ const ProjectSpaceWorkspace = ({
   }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
 
   const openInspector = async (recordId: string) => {
-    if (!inspectorRecordId && document.activeElement instanceof HTMLElement) {
-      inspectorReturnFocusRef.current = document.activeElement;
-    }
-
     const reqVer = ++inspectorRequestVersionRef.current;
     setInspectorRecordId(recordId);
     setInspectorLoading(true);
@@ -885,7 +731,6 @@ const ProjectSpaceWorkspace = ({
   };
 
   const closeInspector = () => {
-    const focusTarget = inspectorReturnFocusRef.current;
     inspectorRequestVersionRef.current += 1;
     setInspectorRecordId(null);
     setInspectorRecord(null);
@@ -894,13 +739,6 @@ const ProjectSpaceWorkspace = ({
     setInspectorBacklinksError(null);
     setRelationMutationError(null);
     setRemovingRelationId(null);
-    inspectorReturnFocusRef.current = null;
-
-    window.setTimeout(() => {
-      if (focusTarget?.isConnected) {
-        focusTarget.focus();
-      }
-    }, 0);
   };
 
   const onDocEditorChange = useCallback(
@@ -1111,93 +949,26 @@ const ProjectSpaceWorkspace = ({
     setPanes(refreshed);
   };
 
-  const onCreateCollection = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const name = newCollectionName.trim();
-    if (!name) {
-      return;
+  const onUpdatePaneFromWorkView = async (
+    paneIdToUpdate: string,
+    payload: { name?: string; pinned?: boolean; sort_order?: number; layout_config?: Record<string, unknown> },
+  ) => {
+    setPaneMutationError(null);
+    try {
+      const updated = await updatePane(accessToken, paneIdToUpdate, payload);
+      updatePaneInState(updated);
+      try {
+        const nextTimeline = await listTimeline(accessToken, project.project_id);
+        setTimeline(nextTimeline);
+      } catch (error) {
+        setPaneMutationError(
+          `Pane updated, but timeline refresh failed: ${error instanceof Error ? error.message : 'unknown error'}.`,
+        );
+      }
+    } catch (error) {
+      setPaneMutationError(error instanceof Error ? error.message : 'Failed to update pane.');
+      throw error;
     }
-
-    await createCollection(accessToken, project.project_id, {
-      name,
-      icon: 'table',
-      color: 'slate',
-    });
-    setNewCollectionName('');
-    await refreshViewsAndRecords();
-  };
-
-  const onCreateTaskStarter = async () => {
-    await ensureStarterSchema(accessToken, project.project_id, collections, views);
-    await refreshViewsAndRecords();
-  };
-
-  const onCreateRecord = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!tableSchema) {
-      return;
-    }
-
-    const title = newRecordTitle.trim();
-    if (!title) {
-      return;
-    }
-
-    const laneField = tableSchema.fields.find((field) => field.name.toLowerCase() === 'lane');
-    const statusField = tableSchema.fields.find((field) => field.name.toLowerCase() === 'status');
-    const values: Record<string, unknown> = {};
-    if (laneField) {
-      values[laneField.field_id] = 'Backlog';
-    }
-    if (statusField) {
-      values[statusField.field_id] = 'todo';
-    }
-
-    await createRecord(accessToken, project.project_id, {
-      collection_id: tableSchema.collection_id,
-      title,
-      values,
-      capability_types: ['task'],
-      task_state: {
-        status: 'todo',
-      },
-    });
-    setNewRecordTitle('');
-    await refreshViewsAndRecords();
-    const nextTimeline = await listTimeline(accessToken, project.project_id);
-    setTimeline(nextTimeline);
-  };
-
-  const onMoveKanbanCard = async (recordId: string, fieldId: string, value: string) => {
-    await setRecordValues(accessToken, recordId, {
-      [fieldId]: value,
-    });
-    await refreshViewsAndRecords();
-  };
-
-  const onCreateCalendarEvent = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const title = newEventTitle.trim();
-    if (!title || !newEventStart || !newEventEnd) {
-      return;
-    }
-
-    const created = await createEventFromNlp(accessToken, project.project_id, {
-      pane_id: activePane?.pane_id,
-      title,
-      start_dt: new Date(newEventStart).toISOString(),
-      end_dt: new Date(newEventEnd).toISOString(),
-      participants_user_ids: newEventParticipants,
-      nlp_fields_json: {
-        source: 'manual-form',
-      },
-    });
-
-    setNewEventTitle('');
-    await refreshCalendar();
-    const nextTimeline = await listTimeline(accessToken, project.project_id);
-    setTimeline(nextTimeline);
-    await openInspector(created.record.record_id);
   };
 
   const onSaveRecordField = async (fieldId: string, rawValue: string) => {
@@ -1550,101 +1321,6 @@ const ProjectSpaceWorkspace = ({
     setAutomationRules(rules);
   };
 
-  const kanbanView = useMemo(() => {
-    if (!kanbanViewId) {
-      return null;
-    }
-    return views.find((view) => view.view_id === kanbanViewId) ?? null;
-  }, [kanbanViewId, views]);
-
-  const kanbanGroupField = useMemo(() => {
-    if (!kanbanSchema || !kanbanView) {
-      return null;
-    }
-
-    const groupFieldId = typeof kanbanView.config?.group_by_field_id === 'string' ? kanbanView.config.group_by_field_id : '';
-    const field = kanbanSchema.fields.find((entry) => entry.field_id === groupFieldId);
-    if (!field) {
-      return null;
-    }
-
-    return field;
-  }, [kanbanSchema, kanbanView]);
-
-  const kanbanMetadataFieldIds = useMemo(() => {
-    const config = kanbanView?.config;
-    if (!config || typeof config !== 'object') {
-      return {
-        priority: null,
-        assignee: null,
-        dueDate: null,
-      };
-    }
-
-    const readConfigId = (...keys: string[]): string | null => {
-      for (const key of keys) {
-        const value = config[key];
-        if (typeof value === 'string' && value.trim()) {
-          return value.trim();
-        }
-      }
-      return null;
-    };
-
-    return {
-      priority: readConfigId('priority_field_id', 'priorityFieldId'),
-      assignee: readConfigId('assignee_field_id', 'assigneeFieldId'),
-      dueDate: readConfigId('due_date_field_id', 'dueDateFieldId'),
-    };
-  }, [kanbanView?.config]);
-
-  const kanbanGroupOptions = useMemo(() => {
-    if (!kanbanGroupField) {
-      return [];
-    }
-
-    return Array.isArray(kanbanGroupField.config.options)
-      ? kanbanGroupField.config.options
-          .map((option) => (typeof option === 'string' ? option : null))
-          .filter((option): option is string => Boolean(option))
-      : [];
-  }, [kanbanGroupField]);
-
-  const kanbanMoveOptions = useMemo(
-    () =>
-      kanbanGroupOptions.map((option) => ({
-        id: normalizeKanbanGroupId(option),
-        label: option,
-      })),
-    [kanbanGroupOptions],
-  );
-
-  const kanbanGroups = useMemo(() => {
-    if (!kanbanGroupField) {
-      return [
-        {
-          id: normalizeKanbanGroupId(''),
-          label: 'Ungrouped',
-          records: kanbanRecords,
-        },
-      ];
-    }
-
-    const groups = kanbanGroupOptions.map((option) => ({
-      id: normalizeKanbanGroupId(option),
-      label: option,
-      records: kanbanRecords.filter((record) => String(record.fields[kanbanGroupField.field_id] || '') === option),
-    }));
-
-    groups.push({
-      id: normalizeKanbanGroupId(''),
-      label: 'Unassigned',
-      records: kanbanRecords.filter((record) => !String(record.fields[kanbanGroupField.field_id] || '')),
-    });
-
-    return groups;
-  }, [kanbanGroupField, kanbanGroupOptions, kanbanRecords]);
-
   const tasksOverviewRows = useMemo(() => {
     const taskCollectionIds = collections
       .filter((collection) => collection.name.toLowerCase().includes('task'))
@@ -1652,79 +1328,6 @@ const ProjectSpaceWorkspace = ({
 
     return tableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
   }, [collections, tableRecords]);
-
-  const selectedPinnedPane = useMemo(
-    () => (openedFromPinned ? pinnedPanes.find((pane) => pane.pane_id === paneId) || null : null),
-    [openedFromPinned, paneId, pinnedPanes],
-  );
-  const selectedProjectTabId = selectedPinnedPane ? `pinned:${selectedPinnedPane.pane_id}` : activeTab;
-  const projectTabOrder = useMemo(
-    () => ['overview', 'work', ...pinnedPanes.map((pane) => `pinned:${pane.pane_id}`), 'tools'],
-    [pinnedPanes],
-  );
-
-  const navigateProjectTab = useCallback(
-    (tabId: string) => {
-      if (tabId === 'overview') {
-        navigate(`/projects/${project.project_id}/overview`);
-        return;
-      }
-      if (tabId === 'work') {
-        if (!activePane?.pane_id) {
-          navigate(`/projects/${project.project_id}/overview`);
-          return;
-        }
-        navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
-        return;
-      }
-      if (tabId === 'tools') {
-        navigate(`/projects/${project.project_id}/tools`);
-        return;
-      }
-      if (tabId.startsWith('pinned:')) {
-        const pinnedPaneId = tabId.slice('pinned:'.length);
-        if (pinnedPaneId) {
-          navigate(`/projects/${project.project_id}/work/${pinnedPaneId}?pinned=1`);
-        }
-      }
-    },
-    [activePane?.pane_id, navigate, project.project_id],
-  );
-
-  const onProjectTabKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLElement>) => {
-      handleRovingTabKeyDown({
-        event,
-        items: projectTabOrder,
-        activeId: selectedProjectTabId,
-        onNavigate: navigateProjectTab,
-        focusByIndex: (index) => {
-          if (projectTabOrder.length === 0) {
-            return;
-          }
-          const clamped = (index + projectTabOrder.length) % projectTabOrder.length;
-          projectTabRefs.current[clamped]?.focus();
-        },
-      });
-    },
-    [navigateProjectTab, projectTabOrder, selectedProjectTabId],
-  );
-
-  const onOverviewTabKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLElement>) => {
-      handleRovingTabKeyDown({
-        event,
-        items: overviewViewOrder,
-        activeId: overviewView,
-        onNavigate: setOverviewView,
-        focusByIndex: (index) => {
-          const clamped = (index + overviewViewOrder.length) % overviewViewOrder.length;
-          overviewTabRefs.current[clamped]?.focus();
-        },
-      });
-    },
-    [overviewView],
-  );
 
   const paneNavigator = (
     <div className="rounded-panel border border-subtle bg-elevated p-3">
@@ -1743,68 +1346,46 @@ const ProjectSpaceWorkspace = ({
           {project.name}
         </h1>
       </div>
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Project space tabs" aria-orientation="horizontal">
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Project space tabs">
         <button
-          id="project-tab-overview"
-          ref={(node) => {
-            projectTabRefs.current[0] = node;
-          }}
           type="button"
-          onClick={() => navigateProjectTab('overview')}
-          onKeyDown={onProjectTabKeyDown}
+          onClick={() => navigate(`/projects/${project.project_id}/overview`)}
           className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-            selectedProjectTabId === 'overview' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+            activeTab === 'overview' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
-          aria-selected={selectedProjectTabId === 'overview'}
-          aria-current={selectedProjectTabId === 'overview' ? 'page' : undefined}
-          aria-controls="project-panel-overview"
-          tabIndex={selectedProjectTabId === 'overview' ? 0 : -1}
+          aria-selected={activeTab === 'overview'}
+          aria-current={activeTab === 'overview' ? 'page' : undefined}
         >
           Overview
         </button>
         <button
-          id="project-tab-work"
-          ref={(node) => {
-            projectTabRefs.current[1] = node;
-          }}
           type="button"
-          onClick={() => navigateProjectTab('work')}
-          onKeyDown={onProjectTabKeyDown}
+          onClick={() => navigate(`/projects/${project.project_id}/work/${activePane?.pane_id || ''}`)}
           className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-            selectedProjectTabId === 'work' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+            activeTab === 'work' && !openedFromPinned ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
-          aria-selected={selectedProjectTabId === 'work'}
-          aria-current={selectedProjectTabId === 'work' ? 'page' : undefined}
-          aria-controls="project-panel-work"
-          tabIndex={selectedProjectTabId === 'work' ? 0 : -1}
+          aria-selected={activeTab === 'work' && !openedFromPinned}
+          aria-current={activeTab === 'work' && !openedFromPinned ? 'page' : undefined}
         >
           Work
         </button>
 
-        {pinnedPanes.map((pane, index) => {
-          const tabId = `pinned:${pane.pane_id}`;
-          const selected = selectedProjectTabId === tabId;
+        {pinnedPanes.map((pane) => {
+          const selected = paneId === pane.pane_id && openedFromPinned;
           return (
             <button
               key={pane.pane_id}
-              id={`project-tab-pinned-${pane.pane_id}`}
-              ref={(node) => {
-                projectTabRefs.current[index + 2] = node;
-              }}
               type="button"
-              onClick={() => navigateProjectTab(tabId)}
-              onKeyDown={onProjectTabKeyDown}
+              onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}?pinned=1`)}
               className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
                 selected ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
               }`}
               role="tab"
               aria-selected={selected}
               aria-current={selected ? 'page' : undefined}
-              aria-controls="project-panel-work"
               aria-label={`Open pinned pane ${pane.name}`}
-              tabIndex={selected ? 0 : -1}
             >
               <span className="flex flex-col items-center leading-tight">
                 <span>{pane.name}</span>
@@ -1815,21 +1396,14 @@ const ProjectSpaceWorkspace = ({
         })}
 
         <button
-          id="project-tab-tools"
-          ref={(node) => {
-            projectTabRefs.current[pinnedPanes.length + 2] = node;
-          }}
           type="button"
-          onClick={() => navigateProjectTab('tools')}
-          onKeyDown={onProjectTabKeyDown}
+          onClick={() => navigate(`/projects/${project.project_id}/tools`)}
           className={`rounded-panel px-3 py-2 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
-            selectedProjectTabId === 'tools' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+            activeTab === 'tools' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
           }`}
           role="tab"
-          aria-selected={selectedProjectTabId === 'tools'}
-          aria-current={selectedProjectTabId === 'tools' ? 'page' : undefined}
-          aria-controls="project-panel-tools"
-          tabIndex={selectedProjectTabId === 'tools' ? 0 : -1}
+          aria-selected={activeTab === 'tools'}
+          aria-current={activeTab === 'tools' ? 'page' : undefined}
         >
           Tools
         </button>
@@ -1842,7 +1416,7 @@ const ProjectSpaceWorkspace = ({
       {paneNavigator}
 
       {activeTab === 'overview' ? (
-        <section id="project-panel-overview" role="tabpanel" aria-labelledby="project-tab-overview" className="space-y-4">
+        <section className="space-y-4">
           <header className="rounded-panel border border-subtle bg-elevated p-4">
             <h1 className="heading-2 text-primary">{project.name}</h1>
             <p className="mt-1 text-sm text-muted">Overview shows project-wide timeline, calendar, and tasks.</p>
@@ -1871,19 +1445,10 @@ const ProjectSpaceWorkspace = ({
           </header>
 
           <div className="rounded-panel border border-subtle bg-elevated p-3">
-            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Overview views" aria-orientation="horizontal">
+            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Overview views">
               <button
-                id="overview-tab-timeline"
-                ref={(node) => {
-                  overviewTabRefs.current[0] = node;
-                }}
                 type="button"
-                role="tab"
-                aria-selected={overviewView === 'timeline'}
-                aria-controls="overview-panel-timeline"
-                tabIndex={overviewView === 'timeline' ? 0 : -1}
-                onKeyDown={onOverviewTabKeyDown}
-                className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
                   overviewView === 'timeline' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
                 }`}
                 onClick={() => setOverviewView('timeline')}
@@ -1891,17 +1456,8 @@ const ProjectSpaceWorkspace = ({
                 Timeline
               </button>
               <button
-                id="overview-tab-calendar"
-                ref={(node) => {
-                  overviewTabRefs.current[1] = node;
-                }}
                 type="button"
-                role="tab"
-                aria-selected={overviewView === 'calendar'}
-                aria-controls="overview-panel-calendar"
-                tabIndex={overviewView === 'calendar' ? 0 : -1}
-                onKeyDown={onOverviewTabKeyDown}
-                className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
                   overviewView === 'calendar' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
                 }`}
                 onClick={() => setOverviewView('calendar')}
@@ -1909,17 +1465,8 @@ const ProjectSpaceWorkspace = ({
                 Calendar
               </button>
               <button
-                id="overview-tab-tasks"
-                ref={(node) => {
-                  overviewTabRefs.current[2] = node;
-                }}
                 type="button"
-                role="tab"
-                aria-selected={overviewView === 'tasks'}
-                aria-controls="overview-panel-tasks"
-                tabIndex={overviewView === 'tasks' ? 0 : -1}
-                onKeyDown={onOverviewTabKeyDown}
-                className={`rounded-panel px-3 py-1.5 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
                   overviewView === 'tasks' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
                 }`}
                 onClick={() => setOverviewView('tasks')}
@@ -1930,7 +1477,7 @@ const ProjectSpaceWorkspace = ({
           </div>
 
           {overviewView === 'timeline' ? (
-            <section id="overview-panel-timeline" role="tabpanel" aria-labelledby="overview-tab-timeline" className="rounded-panel border border-subtle bg-elevated p-4">
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Timeline</h2>
               <ul className="mt-3 space-y-2">
                 {timeline.map((item) => (
@@ -1958,26 +1505,24 @@ const ProjectSpaceWorkspace = ({
           ) : null}
 
           {overviewView === 'calendar' ? (
-            <section id="overview-panel-calendar" role="tabpanel" aria-labelledby="overview-tab-calendar" className="rounded-panel border border-subtle bg-elevated p-4">
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Calendar</h2>
               <div className="mt-3">
-                <Suspense fallback={<ModuleLoadingState label="Loading calendar module" rows={5} />}>
-                  <CalendarModuleSkin
-                    events={calendarEvents}
-                    loading={calendarLoading}
-                    scope={calendarMode}
-                    onScopeChange={setCalendarMode}
-                    onOpenRecord={(recordId) => {
-                      void openInspector(recordId);
-                    }}
-                  />
-                </Suspense>
+                <CalendarModuleSkin
+                  events={calendarEvents}
+                  loading={calendarLoading}
+                  scope={calendarMode}
+                  onScopeChange={setCalendarMode}
+                  onOpenRecord={(recordId) => {
+                    void openInspector(recordId);
+                  }}
+                />
               </div>
             </section>
           ) : null}
 
           {overviewView === 'tasks' ? (
-            <section id="overview-panel-tasks" role="tabpanel" aria-labelledby="overview-tab-tasks" className="rounded-panel border border-subtle bg-elevated p-4">
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Tasks</h2>
               {tasksOverviewRows.length === 0 ? (
                 <p className="mt-2 text-sm text-muted">No task rows yet. Use Work to create tasks collection and records.</p>
@@ -2002,12 +1547,7 @@ const ProjectSpaceWorkspace = ({
       ) : null}
 
       {activeTab === 'work' ? (
-        <section
-          id="project-panel-work"
-          role="tabpanel"
-          aria-labelledby={selectedPinnedPane ? `project-tab-pinned-${selectedPinnedPane.pane_id}` : 'project-tab-work'}
-          className="space-y-4"
-        >
+        <section className="space-y-4">
           <div className="rounded-panel border border-subtle bg-elevated p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="heading-3 text-primary">Work Panes</h2>
@@ -2017,8 +1557,6 @@ const ProjectSpaceWorkspace = ({
                   className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                   onClick={() => setShowPaneSwitcher((current) => !current)}
                   aria-label={showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
-                  aria-expanded={showPaneSwitcher}
-                  aria-controls="project-pane-switcher-region"
                 >
                   {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
                 </button>
@@ -2026,7 +1564,7 @@ const ProjectSpaceWorkspace = ({
             </div>
 
             {showPaneSwitcher ? (
-              <div id="project-pane-switcher-region" className="mt-3 space-y-3">
+              <div className="mt-3 space-y-3">
                 <PaneSwitcher
                   panes={panes.map((pane, index) => ({
                     id: pane.pane_id,
@@ -2134,9 +1672,7 @@ const ProjectSpaceWorkspace = ({
                 </details>
               </div>
             ) : openedFromPinned ? (
-              <p id="project-pane-switcher-region" className="mt-3 text-xs text-muted">
-                Pane switcher hidden. Use the focusable toggle above to reveal it.
-              </p>
+              <p className="mt-3 text-xs text-muted">Pane switcher hidden. Use the focusable toggle above to reveal it.</p>
             ) : null}
 
             <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreatePane}>
@@ -2158,66 +1694,66 @@ const ProjectSpaceWorkspace = ({
             ) : null}
           </div>
 
-          {activePane ? (
+          {paneId && !hasRequestedPane ? (
+            <AccessDeniedView message="Pane membership is required for this workspace." />
+          ) : activePane ? (
             <>
-              <section className="rounded-panel border border-subtle bg-elevated p-4">
-                <h3 className="heading-3 text-primary">Pane: {activePane.name}</h3>
-                <p className="mt-1 text-sm text-muted">Audience is enforced by pane membership; records remain project scoped.</p>
-              </section>
+              <WorkView
+                pane={activePane}
+                showWorkspaceDocPlaceholder={false}
+                onSelectPane={(nextPaneId) => {
+                  navigate(`/projects/${project.project_id}/work/${nextPaneId}`);
+                }}
+                onUpdatePane={onUpdatePaneFromWorkView}
+              />
+              {recordsError ? (
+                <InlineNotice variant="danger" title="Views and records unavailable">
+                  {recordsError}
+                </InlineNotice>
+              ) : null}
 
               <section className="rounded-panel border border-subtle bg-elevated p-4">
                 <h3 className="heading-3 text-primary">Workspace Doc</h3>
                 {collabSession ? (
                   <>
-                    <Suspense fallback={<ModuleLoadingState label="Loading collaborative editor" rows={8} />}>
-                      <CollaborativeLexicalEditor
-                        noteId={collabSession.roomId}
-                        initialLexicalState={defaultLexicalState}
-                        collaborationSession={collabSession}
-                        userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
-                        editable
-                        onDocumentChange={onDocEditorChange}
-                        onSelectedNodeChange={setSelectedDocNodeKey}
-                        focusNodeKey={pendingDocFocusNodeKey}
-                        onNodeFocused={() => setPendingDocFocusNodeKey(null)}
-                        pendingMentionInsert={pendingDocMentionInsert}
-                        onMentionInserted={(insertId) => {
-                          if (pendingDocMentionInsert?.insert_id === insertId) {
-                            setPendingDocMentionInsert(null);
-                          }
-                        }}
-                        pendingViewEmbedInsert={pendingViewEmbedInsert}
-                        onViewEmbedInserted={(insertId) => {
-                          if (pendingViewEmbedInsert?.insert_id === insertId) {
-                            setPendingViewEmbedInsert(null);
-                          }
-                        }}
-                        pendingAssetEmbed={pendingDocAssetEmbed}
-                        onAssetEmbedApplied={(embedId) => {
-                          if (pendingDocAssetEmbed?.embed_id === embedId) {
-                            setPendingDocAssetEmbed(null);
-                          }
-                        }}
-                        viewEmbedRuntime={{
-                          accessToken,
-                          onOpenRecord: (recordId) => {
-                            void openInspector(recordId);
-                          },
-                          onOpenView: (viewId) => {
-                            const view = views.find((entry) => entry.view_id === viewId);
-                            if (!view) {
-                              return;
-                            }
-                            if (view.type === 'table') {
-                              setTableViewId(viewId);
-                            }
-                            if (view.type === 'kanban') {
-                              setKanbanViewId(viewId);
-                            }
-                          },
-                        }}
-                      />
-                    </Suspense>
+                    <CollaborativeLexicalEditor
+                      noteId={collabSession.roomId}
+                      initialLexicalState={defaultLexicalState}
+                      collaborationSession={collabSession}
+                      userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
+                      editable
+                      onDocumentChange={onDocEditorChange}
+                      onSelectedNodeChange={setSelectedDocNodeKey}
+                      focusNodeKey={pendingDocFocusNodeKey}
+                      onNodeFocused={() => setPendingDocFocusNodeKey(null)}
+                      pendingMentionInsert={pendingDocMentionInsert}
+                      onMentionInserted={(insertId) => {
+                        if (pendingDocMentionInsert?.insert_id === insertId) {
+                          setPendingDocMentionInsert(null);
+                        }
+                      }}
+                      pendingViewEmbedInsert={pendingViewEmbedInsert}
+                      onViewEmbedInserted={(insertId) => {
+                        if (pendingViewEmbedInsert?.insert_id === insertId) {
+                          setPendingViewEmbedInsert(null);
+                        }
+                      }}
+                      pendingAssetEmbed={pendingDocAssetEmbed}
+                      onAssetEmbedApplied={(embedId) => {
+                        if (pendingDocAssetEmbed?.embed_id === embedId) {
+                          setPendingDocAssetEmbed(null);
+                        }
+                      }}
+                      viewEmbedRuntime={{
+                        accessToken,
+                        onOpenRecord: (recordId) => {
+                          void openInspector(recordId);
+                        },
+                        onOpenView: () => {
+                          navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
+                        },
+                      }}
+                    />
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <MentionPicker
                         accessToken={accessToken}
@@ -2327,170 +1863,20 @@ const ProjectSpaceWorkspace = ({
                 </DialogContent>
               </Dialog>
 
-              <section className="rounded-panel border border-subtle bg-elevated p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="heading-3 text-primary">Collections + Views</h3>
-                  <button
-                    type="button"
-                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
-                    onClick={() => void onCreateTaskStarter()}
-                  >
-                    Create Tasks Starter
-                  </button>
-                </div>
-
-                <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreateCollection}>
-                  <input
-                    value={newCollectionName}
-                    onChange={(event) => setNewCollectionName(event.target.value)}
-                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                    placeholder="Collection name"
-                    aria-label="Collection name"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
-                  >
-                    Create collection
-                  </button>
-                </form>
-
-                {recordsError ? (
-                  <InlineNotice variant="danger" className="mt-3" title="Unable to load views and records">
-                    {recordsError}
-                  </InlineNotice>
-                ) : null}
-
-                <div className="mt-3 grid gap-4 xl:grid-cols-12">
-                  <article className="rounded-panel border border-border-muted p-3 xl:col-span-6">
-                    <h4 className="heading-4 text-primary">Table Module</h4>
-                    <p className="mt-1 text-xs text-muted">View: {views.find((view) => view.view_id === tableViewId)?.name || 'table'}</p>
-                    <form className="mt-2 flex gap-2" onSubmit={onCreateRecord}>
-                      <input
-                        value={newRecordTitle}
-                        onChange={(event) => setNewRecordTitle(event.target.value)}
-                        className="flex-1 rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                        placeholder="New task title"
-                        aria-label="New task title"
-                      />
-                      <button
-                        type="submit"
-                        className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
-                      >
-                        Add
-                      </button>
-                    </form>
-                    <div className="mt-3">
-                      <Suspense fallback={<ModuleLoadingState label="Loading table module" rows={6} />}>
-                        <TableModuleSkin
-                          schema={tableSchema}
-                          records={tableRecords}
-                          loading={recordsLoading}
-                          onOpenRecord={(recordId) => {
-                            void openInspector(recordId);
-                          }}
-                        />
-                      </Suspense>
-                    </div>
-                  </article>
-
-                  <article className="rounded-panel border border-border-muted p-3 xl:col-span-6">
-                    <h4 className="heading-4 text-primary">Kanban Module</h4>
-                    <div className="mt-2">
-                      <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
-                        <KanbanModuleSkin
-                          groups={kanbanSchema ? kanbanGroups : []}
-                          groupOptions={kanbanMoveOptions}
-                          loading={recordsLoading}
-                          groupingConfigured={Boolean(kanbanGroupField)}
-                          groupingMessage="No grouping field configured for this Kanban view. Cards are shown in an ungrouped column."
-                          metadataFieldIds={kanbanMetadataFieldIds}
-                          onOpenRecord={(recordId) => {
-                            void openInspector(recordId);
-                          }}
-                          onMoveRecord={(recordId, nextGroup) => {
-                            if (!kanbanGroupField) {
-                              return;
-                            }
-                            const resolvedGroupValue =
-                              nextGroup === normalizeKanbanGroupId('')
-                                ? ''
-                                : kanbanMoveOptions.find((option) => option.id === nextGroup)?.label ?? nextGroup;
-                            void onMoveKanbanCard(recordId, kanbanGroupField.field_id, resolvedGroupValue);
-                          }}
-                        />
-                      </Suspense>
-                    </div>
-                  </article>
-                </div>
-              </section>
-
-              <section className="rounded-panel border border-subtle bg-elevated p-4">
-                <h3 className="heading-3 text-primary">Calendar Module</h3>
-                <form className="mt-3 grid gap-2 md:grid-cols-5" onSubmit={onCreateCalendarEvent}>
-                  <input
-                    value={newEventTitle}
-                    onChange={(event) => setNewEventTitle(event.target.value)}
-                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                    placeholder="Event title"
-                    aria-label="Event title"
-                  />
-                  <input
-                    type="datetime-local"
-                    value={newEventStart}
-                    onChange={(event) => setNewEventStart(event.target.value)}
-                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                    aria-label="Event start"
-                  />
-                  <input
-                    type="datetime-local"
-                    value={newEventEnd}
-                    onChange={(event) => setNewEventEnd(event.target.value)}
-                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                    aria-label="Event end"
-                  />
-                  <select
-                    multiple
-                    value={newEventParticipants}
-                    onChange={(event) => {
-                      const selected = Array.from(event.currentTarget.selectedOptions).map((option) => option.value);
-                      setNewEventParticipants(selected);
-                    }}
-                    className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                    aria-label="Event participants"
-                  >
-                    {projectMembers.map((member) => (
-                      <option key={member.user_id} value={member.user_id}>
-                        {member.display_name}
-                      </option>
-                    ))}
-                  </select>
-                  <button type="submit" className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary">
-                    Create event
-                  </button>
-                </form>
-
-                <div className="mt-3">
-                  <Suspense fallback={<ModuleLoadingState label="Loading calendar module" rows={5} />}>
-                    <CalendarModuleSkin
-                      events={calendarEvents}
-                      loading={calendarLoading}
-                      scope={calendarMode}
-                      onScopeChange={setCalendarMode}
-                      onOpenRecord={(recordId) => {
-                        void openInspector(recordId);
-                      }}
-                    />
-                  </Suspense>
-                </div>
-              </section>
             </>
-          ) : null}
+          ) : (
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
+              <p className="text-sm text-muted">
+                No panes are currently available for your membership. Create first pane using the form above, or ask a project owner to grant pane
+                access.
+              </p>
+            </section>
+          )}
         </section>
       ) : null}
 
       {activeTab === 'tools' ? (
-        <section id="project-panel-tools" role="tabpanel" aria-labelledby="project-tab-tools" className="space-y-4">
+        <section className="space-y-4">
           <article className="rounded-panel border border-subtle bg-elevated p-4">
             <h2 className="heading-3 text-primary">Notifications Center</h2>
             <ul className="mt-3 space-y-2">
@@ -2858,14 +2244,6 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
             Return to projects
           </Link>
         </p>
-      </InlineNotice>
-    );
-  }
-
-  if (panes.length === 0 && activeTab === 'work') {
-    return (
-      <InlineNotice variant="warning" title="No panes available">
-        No panes found for your membership in this project.
       </InlineNotice>
     );
   }

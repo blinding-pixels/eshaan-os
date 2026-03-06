@@ -40,7 +40,11 @@ export const ModuleGrid = ({
     <section className="space-y-3" aria-label="Pane organization modules">
       <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
         {modules.map((module) => (
-          <article key={module.module_instance_id} className={`rounded-panel border border-subtle bg-elevated p-3 ${sizeClass[module.size_tier]}`}>
+          <article
+            key={module.module_instance_id}
+            data-testid="module-card"
+            className={`rounded-panel border border-subtle bg-elevated p-3 ${sizeClass[module.size_tier]}`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-semibold text-primary">{module.module_type}</p>
               <div className="flex flex-wrap items-center gap-2">
@@ -84,11 +88,13 @@ export const ModuleGrid = ({
           <button
             key={moduleType}
             type="button"
+            aria-label={`Add module: ${moduleType}`}
+            data-testid={`add-module-${moduleType}`}
             disabled={disableAdd}
             onClick={() => onAddModule(moduleType)}
             className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Add {moduleType}
+            Add module: {moduleType}
           </button>
         ))}
       </div>

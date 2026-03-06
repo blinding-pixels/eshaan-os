@@ -52,6 +52,29 @@ const toUserRole = (role: SessionRole): UserIdentity['role'] => {
 };
 
 const AuthzContext = createContext<AuthzContextValue | undefined>(undefined);
+const E2E_ACCESS_TOKEN_KEY = 'hub:e2e:access-token';
+
+const readE2eAccessToken = (): string => {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  try {
+    return window.localStorage.getItem(E2E_ACCESS_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
+const clearE2eAccessToken = (): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.removeItem(E2E_ACCESS_TOKEN_KEY);
+  } catch {
+    // no-op
+  }
+};
 
 export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
   const keycloakConfigured = isKeycloakConfigured;
@@ -66,6 +89,36 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
   const [accessToken, setAccessToken] = useState<string | undefined>(undefined);
 
   useEffect(() => {
+    const e2eAccessToken = readE2eAccessToken();
+    if (e2eAccessToken) {
+      let cancelled = false;
+      void fetchSessionSummary(e2eAccessToken)
+        .then((serverSessionSummary) => {
+          if (cancelled) {
+            return;
+          }
+          setSessionSummary(serverSessionSummary);
+          setAccessToken(e2eAccessToken);
+          setSignedIn(true);
+          setAuthError(undefined);
+          setAuthReady(true);
+        })
+        .catch((error) => {
+          if (cancelled) {
+            return;
+          }
+          clearE2eAccessToken();
+          setSignedIn(false);
+          setSessionSummary(emptySessionSummary);
+          setAccessToken(undefined);
+          setAuthError(error instanceof Error ? error.message : 'Failed to load session from bootstrap token.');
+          setAuthReady(true);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const keycloak = getKeycloak();
 
     if (!keycloak) {
@@ -143,12 +196,19 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   useEffect(() => {
+    if (readE2eAccessToken()) {
+      return;
+    }
+
     const keycloak = getKeycloak();
-    if (!keycloak || !signedIn) {
+    if (!keycloak || !signedIn || typeof keycloak.updateToken !== 'function' || (!keycloak.authenticated && !keycloak.token)) {
       return;
     }
 
     const refreshTokenAndSession = async () => {
+      if (!keycloak.authenticated && !keycloak.token) {
+        return;
+      }
       try {
         const refreshed = await keycloak.updateToken(60);
         if (!refreshed || !keycloak.token) {
@@ -228,6 +288,11 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
         });
       },
       signOut: async () => {
+        try {
+          window.localStorage.removeItem(E2E_ACCESS_TOKEN_KEY);
+        } catch {
+          // no-op
+        }
         const keycloak = getKeycloak();
         if (!keycloak) {
           setSignedIn(false);

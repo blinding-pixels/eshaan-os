@@ -147,6 +147,7 @@ export const RelationPicker = ({
           disabled={disabled || relationFields.length === 0}
           className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
           aria-label="Add relation"
+          data-testid="relation-picker-trigger"
           aria-expanded={open}
           aria-controls={listboxId}
           aria-haspopup="listbox"

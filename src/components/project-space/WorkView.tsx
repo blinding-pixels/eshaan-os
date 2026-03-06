@@ -6,6 +6,7 @@ import type { HubPaneSummary } from '../../services/hubContractApi';
 interface WorkViewProps {
   pane: HubPaneSummary | null;
   accessDenied?: boolean;
+  showWorkspaceDocPlaceholder?: boolean;
   onSelectPane: (paneId: string) => void;
   onUpdatePane: (paneId: string, payload: { name?: string; pinned?: boolean; sort_order?: number; layout_config?: Record<string, unknown> }) => Promise<void>;
 }
@@ -50,7 +51,13 @@ const serializeModules = (modules: ContractModuleConfig[]): Array<Record<string,
 
 const MAX_MODULES_PER_PANE = 6;
 
-export const WorkView = ({ pane, accessDenied = false, onSelectPane, onUpdatePane }: WorkViewProps) => {
+export const WorkView = ({
+  pane,
+  accessDenied = false,
+  showWorkspaceDocPlaceholder = true,
+  onSelectPane,
+  onUpdatePane,
+}: WorkViewProps) => {
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const [pendingModuleSaves, setPendingModuleSaves] = useState(0);
   const [moduleError, setModuleError] = useState<string | null>(null);
@@ -198,13 +205,15 @@ export const WorkView = ({ pane, accessDenied = false, onSelectPane, onUpdatePan
         }}
       />
 
-      <section className="rounded-panel border border-subtle bg-elevated p-4">
-        <h3 className="heading-4 text-primary">Workspace Doc</h3>
-        <p className="mt-1 text-sm text-muted">Doc ID: {pane.doc_id || 'missing'}</p>
-        <p className="mt-1 text-xs text-muted">
-          Collab room identity must be doc_id, and access checks must enforce project + pane membership.
-        </p>
-      </section>
+      {showWorkspaceDocPlaceholder ? (
+        <section className="rounded-panel border border-subtle bg-elevated p-4">
+          <h3 className="heading-4 text-primary">Workspace Doc</h3>
+          <p className="mt-1 text-sm text-muted">Doc ID: {pane.doc_id || 'missing'}</p>
+          <p className="mt-1 text-xs text-muted">
+            Collab room identity must be doc_id, and access checks must enforce project + pane membership.
+          </p>
+        </section>
+      ) : null}
     </section>
   );
 };

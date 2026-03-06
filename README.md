@@ -79,6 +79,8 @@ Access is invite-only at the hub policy layer.
 
 ### Live verification
 
+- Canonical live base URL: `https://eshaansood.org`
+- Ensure regression project fixture exists: `HUB_BASE_URL=https://eshaansood.org HUB_PROJECT_ID=backend-pilot HUB_OWNER_ACCESS_TOKEN=... npm run fixture:hub-project` (or use `HUB_ACCESS_TOKEN` instead)
 - Hub policy checks: `npm run check:hub-policy-live`
 - Collaboration preflight parity checks: `npm run check:collab-preflight`
 - Collaboration WS checks: `npm run check:collab-live`
@@ -102,6 +104,14 @@ Access is invite-only at the hub policy layer.
 - Mint fresh tokens before each smoke run:
   - Run: `npm run smoke:mint-tokens`
   - This writes `.env.contract-smoke.tokens.local` with `TOKEN_A` and `TOKEN_B`.
+
+## Playwright E2E (Opt-in)
+
+- Install once: `npx playwright install`
+- Regression suite (explicit opt-in):
+  - `PLAYWRIGHT_E2E_ENABLED=true BASE_URL=http://127.0.0.1:5173 npm run test:e2e`
+- Workflow suite (extra explicit opt-in because it mints auth tokens):
+  - `PLAYWRIGHT_E2E_ENABLED=true PLAYWRIGHT_WORKFLOW_ENABLED=true BASE_URL=http://127.0.0.1:5173 npm run test:e2e:workflow`
 
 ## Change Log Policy
 
