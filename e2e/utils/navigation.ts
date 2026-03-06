@@ -32,7 +32,7 @@ export const openProjectById = async (
 };
 
 export const openProjectOverviewFromList = async (page: Page, projectId: string): Promise<void> => {
-  const overviewLink = page.locator(`a[href="/projects/${projectId}/overview"]`).first();
+  const overviewLink = page.locator(`a[href="/projects/${encodeURIComponent(projectId)}/overview"]`).first();
   await expect(overviewLink).toBeVisible();
   await navigateWithinSpa(page, `/projects/${encodeURIComponent(projectId)}/overview`);
 };

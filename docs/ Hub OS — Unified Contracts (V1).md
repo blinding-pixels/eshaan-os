@@ -172,8 +172,9 @@ Explicit edges (supports rollups later).
 - `view_id` (PK)
 - `project_id` (FK projects)
 - `collection_id` (FK collections)
-- `type` (`table | kanban | list | calendar | timeline | gallery`)  
-  - V1: `table`, `kanban` required; others optional later
+- `type` (extensible enum)
+  - V1 allowed values: `table | kanban`
+  - Reserved for later phases: `list | calendar | timeline | gallery`
 - `name`
 - `config` (json)
   - visible fields
@@ -212,6 +213,7 @@ Explicit edges (supports rollups later).
 - `location` (nullable)
 - `updated_at`
 - **Temporal invariants:** `start_dt <= end_dt`; `timezone` must be a valid IANA TZ identifier.
+- **Datetime serialization:** `start_dt`, `end_dt`, and `updated_at` must be RFC 3339 / ISO 8601 timestamps with explicit timezone offset (`Z` or `±HH:MM`).
 
 #### `event_participants`
 Used for **Relevant** calendar filtering + notification targeting.  
@@ -260,6 +262,7 @@ Used for **Relevant** calendar filtering + notification targeting.
 - `file_id` (FK files)
 - `created_by` (FK users)
 - `created_at`
+- **Cross-project integrity invariant:** attachment `project_id`, attached entity project scope, and referenced file `project_id` must match.
 
 #### Asset Library (Nextcloud)
 ##### `asset_roots`

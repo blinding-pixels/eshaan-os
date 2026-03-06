@@ -65,6 +65,17 @@ const readE2eAccessToken = (): string => {
   }
 };
 
+const clearE2eAccessToken = (): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.removeItem(E2E_ACCESS_TOKEN_KEY);
+  } catch {
+    // no-op
+  }
+};
+
 export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
   const keycloakConfigured = isKeycloakConfigured;
   const [authReady, setAuthReady] = useState(!keycloakConfigured);
@@ -96,6 +107,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
           if (cancelled) {
             return;
           }
+          clearE2eAccessToken();
           setSignedIn(false);
           setSessionSummary(emptySessionSummary);
           setAccessToken(undefined);
