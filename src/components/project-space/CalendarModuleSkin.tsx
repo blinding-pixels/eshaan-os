@@ -33,6 +33,7 @@ interface DayCell {
 }
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const OVERFLOW_LIMIT = 3;
 
 const asDateLabel = (date: Date): string =>
   date.toLocaleDateString(undefined, {
@@ -63,6 +64,17 @@ const toDateKey = (value: string): string => {
     return '';
   }
   return toLocalDateKey(date);
+};
+
+const formatEventTime = (value: string): string => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return date.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 };
 
 const buildMonthCells = (monthCursor: Date): DayCell[] => {
@@ -128,7 +140,16 @@ export const CalendarModuleSkin = ({
   }
 
   if (events.length === 0) {
-    return <ModuleEmptyState title="No events scheduled yet." description="Create an event to populate this calendar." />;
+    return (
+      <ModuleEmptyState
+        title={scope === 'relevant' ? 'No relevant events yet.' : 'No project events yet.'}
+        description={
+          scope === 'relevant'
+            ? 'Relevant is showing only your events right now. Switch to All to see the wider project calendar.'
+            : 'Create an event to populate this calendar.'
+        }
+      />
+    );
   }
 
   return (
@@ -168,7 +189,15 @@ export const CalendarModuleSkin = ({
           </button>
         ))}
 
-        <span className="ml-auto shrink-0 text-xs text-text-secondary">{timezone}</span>
+        <button
+          type="button"
+          disabled
+          aria-disabled="true"
+          className="ml-auto shrink-0 rounded-control border border-subtle bg-surface px-2 py-1 text-xs text-text-secondary"
+          title="Timezone controls are coming soon."
+        >
+          {timezone}
+        </button>
       </div>
 
       {view === 'month' ? (
@@ -203,7 +232,7 @@ export const CalendarModuleSkin = ({
           <div className="grid grid-cols-7 gap-1">
             {monthCells.map((cell) => {
               const dayEvents = eventsByDate.get(cell.iso) ?? [];
-              const visible = dayEvents.slice(0, 3);
+              const visible = dayEvents.slice(0, OVERFLOW_LIMIT);
               const hiddenCount = dayEvents.length - visible.length;
               const isToday = cell.iso === todayKey;
 
@@ -213,24 +242,37 @@ export const CalendarModuleSkin = ({
                   role="gridcell"
                   aria-label={asDateLabel(fromLocalDateKey(cell.iso))}
                   className={cn(
-                    'relative min-h-24 rounded-control border p-1',
-                    isToday ? 'border-primary bg-primary/10' : 'border-subtle bg-surface-elevated',
-                    !cell.currentMonth && 'opacity-45',
+                    'relative min-h-24 rounded-control p-1 shadow-[0_1px_2px_rgb(0_0_0_/_0.12)]',
+                    isToday ? 'border border-primary bg-primary/10' : 'border border-transparent bg-surface-elevated',
+                    !cell.currentMonth && 'opacity-20',
                   )}
                 >
-                  <p className={cn('text-right text-[11px]', isToday ? 'font-bold text-primary' : 'text-muted')}>{cell.day}</p>
+                  <p className="flex justify-end">
+                    <span
+                      className={cn(
+                        'inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-[11px]',
+                        isToday ? 'bg-primary font-bold text-on-primary' : 'text-muted',
+                      )}
+                    >
+                      {cell.day}
+                    </span>
+                  </p>
                   <div className="mt-1 space-y-1">
-                    {visible.map((event) => (
-                      <button
-                        key={event.record_id}
-                        type="button"
-                        className="w-full truncate rounded-control border-l-2 border-primary bg-primary/10 px-1 py-0.5 text-left text-[11px] text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                        onClick={() => onOpenRecord(event.record_id)}
-                        aria-label={`${event.title}, ${new Date(event.event_state.start_dt).toLocaleTimeString()}`}
-                      >
-                        {event.title}
-                      </button>
-                    ))}
+                    {visible.map((event) => {
+                      const timeLabel = formatEventTime(event.event_state.start_dt);
+                      return (
+                        <button
+                          key={event.record_id}
+                          type="button"
+                          className="w-full truncate rounded-control border-l-2 border-primary bg-primary/10 px-1 py-0.5 text-left text-[11px] text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                          onClick={() => onOpenRecord(event.record_id)}
+                          aria-label={`${event.title}${timeLabel ? `, ${timeLabel}` : ''}`}
+                        >
+                          {timeLabel ? <span className="mr-1 text-text-secondary">{timeLabel}</span> : null}
+                          {event.title}
+                        </button>
+                      );
+                    })}
                     {hiddenCount > 0 ? (
                       <button
                         type="button"
@@ -245,17 +287,21 @@ export const CalendarModuleSkin = ({
                   {overflowDay === cell.iso ? (
                     <div role="dialog" aria-label="All events this day" className="absolute left-0 top-full z-20 mt-1 w-56 rounded-control border border-border-muted bg-surface-elevated p-2 shadow-soft">
                       <ul className="space-y-1">
-                        {dayEvents.map((event) => (
-                          <li key={`${event.record_id}-${event.event_state.start_dt}`}>
-                            <button
-                              type="button"
-                              className="w-full truncate rounded-control px-1 py-1 text-left text-xs text-text hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                              onClick={() => onOpenRecord(event.record_id)}
-                            >
-                              {event.title}
-                            </button>
-                          </li>
-                        ))}
+                        {dayEvents.map((event) => {
+                          const timeLabel = formatEventTime(event.event_state.start_dt);
+                          return (
+                            <li key={`${event.record_id}-${event.event_state.start_dt}`}>
+                              <button
+                                type="button"
+                                className="w-full truncate rounded-control px-1 py-1 text-left text-xs text-text hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                                onClick={() => onOpenRecord(event.record_id)}
+                              >
+                                {timeLabel ? <span className="mr-1 text-text-secondary">{timeLabel}</span> : null}
+                                {event.title}
+                              </button>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </div>
                   ) : null}
@@ -286,8 +332,13 @@ export const CalendarModuleSkin = ({
                 aria-label={`${label} month, click to view month`}
                 className="rounded-control border border-subtle bg-surface px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
-                <p className="text-xs font-medium text-muted">{label}</p>
-                <div className="mt-2 flex flex-wrap gap-1">
+                <div
+                  className="mb-2 text-[11px] font-medium uppercase tracking-[0.08em] text-muted"
+                  style={{ fontFamily: 'var(--font-heading)' }}
+                >
+                  {label}
+                </div>
+                <div className="flex min-h-8 flex-wrap content-start gap-1">
                   {monthEvents.slice(0, 16).map((event) => (
                     <span key={`${event.record_id}-${event.event_state.start_dt}`} className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
                   ))}

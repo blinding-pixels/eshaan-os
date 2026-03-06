@@ -2367,30 +2367,6 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-        if (docGate.project_id !== projectId) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Doc must belong to project_id.')));
-          return;
-        }
-      }
-
-      if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-        if (docGate.project_id !== projectId) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Doc must belong to project_id.')));
-          return;
-        }
-      }
-
       const members = projectMembersByProjectStmt.all(projectId).map((member) => ({
         project_id: member.project_id,
         user_id: member.user_id,
@@ -5274,7 +5250,13 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/collab/tickets/consume') {
-      const body = await readJsonBody(request);
+      let body;
+      try {
+        body = await parseBody(request);
+      } catch {
+        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+        return;
+      }
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
         return;

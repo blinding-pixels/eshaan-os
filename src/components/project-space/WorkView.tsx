@@ -1,7 +1,11 @@
-import { useRef, useState } from 'react';
+import { Suspense, lazy, useRef, useState } from 'react';
 import { AccessDeniedView } from '../auth/AccessDeniedView';
 import { ModuleGrid, type ContractModuleConfig } from './ModuleGrid';
-import type { HubPaneSummary } from '../../services/hubContractApi';
+import type { HubCollectionField, HubPaneSummary, HubRecordSummary } from '../../services/hubContractApi';
+import type { CalendarScope } from './CalendarModuleSkin';
+import type { FilesModuleItem } from './FilesModuleSkin';
+import { ModuleLoadingState } from './ModuleFeedback';
+import { TimelineFeed, type TimelineCluster, type TimelineEventType } from './TimelineFeed';
 
 interface WorkViewProps {
   pane: HubPaneSummary | null;
@@ -9,7 +13,107 @@ interface WorkViewProps {
   showWorkspaceDocPlaceholder?: boolean;
   onSelectPane: (paneId: string) => void;
   onUpdatePane: (paneId: string, payload: { name?: string; pinned?: boolean; sort_order?: number; layout_config?: Record<string, unknown> }) => Promise<void>;
+  onOpenRecord?: (recordId: string) => void;
+  moduleRuntime?: Partial<WorkViewModuleRuntime>;
 }
+
+export interface WorkViewTableRuntime {
+  schema: {
+    collection_id: string;
+    name: string;
+    fields: HubCollectionField[];
+  } | null;
+  records: HubRecordSummary[];
+  loading: boolean;
+}
+
+export interface WorkViewKanbanRuntime {
+  groups: Array<{ id: string; label: string; records: HubRecordSummary[] }>;
+  groupOptions: Array<{ id: string; label: string }>;
+  loading: boolean;
+  groupingConfigured: boolean;
+  groupingMessage?: string;
+  metadataFieldIds?: {
+    priority?: string | null;
+    assignee?: string | null;
+    dueDate?: string | null;
+  };
+  onMoveRecord: (recordId: string, nextGroup: string) => void;
+}
+
+export interface WorkViewCalendarRuntime {
+  events: Array<{
+    record_id: string;
+    title: string;
+    event_state: {
+      start_dt: string;
+      end_dt: string;
+      timezone: string;
+      location: string | null;
+      updated_at: string;
+    };
+    participants: Array<{ user_id: string; role: string | null }>;
+  }>;
+  loading: boolean;
+  scope: CalendarScope;
+  onScopeChange: (scope: CalendarScope) => void;
+}
+
+export interface WorkViewFilesRuntime {
+  paneFiles: FilesModuleItem[];
+  projectFiles: FilesModuleItem[];
+  onUpload: (files: File[]) => void;
+  onOpenFile: (file: FilesModuleItem) => void;
+}
+
+export interface WorkViewInboxRuntime {
+  storageKey: string;
+  onCreateCapture: (intent: 'inbox' | 'project-task' | 'reminder' | 'event', seedText?: string) => void;
+}
+
+export interface WorkViewTimelineRuntime {
+  clusters: TimelineCluster[];
+  activeFilters: TimelineEventType[];
+  loading: boolean;
+  hasMore: boolean;
+  onFilterToggle: (type: TimelineEventType) => void;
+  onLoadMore: () => void;
+  onItemClick: (recordId: string, recordType: string) => void;
+}
+
+export interface WorkViewModuleRuntime {
+  table: WorkViewTableRuntime;
+  kanban: WorkViewKanbanRuntime;
+  calendar: WorkViewCalendarRuntime;
+  files: WorkViewFilesRuntime;
+  inbox: WorkViewInboxRuntime;
+  timeline: WorkViewTimelineRuntime;
+}
+
+const TableModuleSkin = lazy(async () => {
+  const module = await import('./TableModuleSkin');
+  return { default: module.TableModuleSkin };
+});
+
+const KanbanModuleSkin = lazy(async () => {
+  const module = await import('./KanbanModuleSkin');
+  return { default: module.KanbanModuleSkin };
+});
+
+const CalendarModuleSkin = lazy(async () => {
+  const module = await import('./CalendarModuleSkin');
+  return { default: module.CalendarModuleSkin };
+});
+
+const FilesModuleSkin = lazy(async () => {
+  const module = await import('./FilesModuleSkin');
+  return { default: module.FilesModuleSkin };
+});
+
+const InboxCaptureModuleSkin = lazy(async () => {
+  const module = await import('./InboxCaptureModuleSkin');
+  return { default: module.InboxCaptureModuleSkin };
+});
 
 const parseModules = (layoutConfig: Record<string, unknown> | null | undefined): ContractModuleConfig[] => {
   if (!layoutConfig || typeof layoutConfig !== 'object' || Array.isArray(layoutConfig)) {
@@ -51,12 +155,55 @@ const serializeModules = (modules: ContractModuleConfig[]): Array<Record<string,
 
 const MAX_MODULES_PER_PANE = 6;
 
+const EMPTY_RUNTIME: WorkViewModuleRuntime = {
+  table: {
+    schema: null,
+    records: [],
+    loading: false,
+  },
+  kanban: {
+    groups: [],
+    groupOptions: [],
+    loading: false,
+    groupingConfigured: false,
+    groupingMessage: 'No kanban view found yet.',
+    onMoveRecord: () => undefined,
+  },
+  calendar: {
+    events: [],
+    loading: false,
+    scope: 'relevant',
+    onScopeChange: () => undefined,
+  },
+  files: {
+    paneFiles: [],
+    projectFiles: [],
+    onUpload: () => undefined,
+    onOpenFile: () => undefined,
+  },
+  inbox: {
+    storageKey: 'hub:capture:default',
+    onCreateCapture: () => undefined,
+  },
+  timeline: {
+    clusters: [],
+    activeFilters: ['task', 'event', 'milestone', 'file', 'workspace'],
+    loading: false,
+    hasMore: false,
+    onFilterToggle: () => undefined,
+    onLoadMore: () => undefined,
+    onItemClick: () => undefined,
+  },
+};
+
 export const WorkView = ({
   pane,
   accessDenied = false,
   showWorkspaceDocPlaceholder = true,
   onSelectPane,
   onUpdatePane,
+  onOpenRecord,
+  moduleRuntime,
 }: WorkViewProps) => {
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const [pendingModuleSaves, setPendingModuleSaves] = useState(0);
@@ -73,6 +220,35 @@ export const WorkView = ({
       </section>
     );
   }
+
+  const mergedRuntime: WorkViewModuleRuntime = {
+    ...EMPTY_RUNTIME,
+    ...moduleRuntime,
+    table: {
+      ...EMPTY_RUNTIME.table,
+      ...moduleRuntime?.table,
+    },
+    kanban: {
+      ...EMPTY_RUNTIME.kanban,
+      ...moduleRuntime?.kanban,
+    },
+    calendar: {
+      ...EMPTY_RUNTIME.calendar,
+      ...moduleRuntime?.calendar,
+    },
+    files: {
+      ...EMPTY_RUNTIME.files,
+      ...moduleRuntime?.files,
+    },
+    inbox: {
+      ...EMPTY_RUNTIME.inbox,
+      ...moduleRuntime?.inbox,
+    },
+    timeline: {
+      ...EMPTY_RUNTIME.timeline,
+      ...moduleRuntime?.timeline,
+    },
+  };
 
   const modules = parseModules(pane.layout_config);
   const isSavingModules = pendingModuleSaves > 0;
@@ -194,14 +370,91 @@ export const WorkView = ({
         disableAdd={modules.length >= MAX_MODULES_PER_PANE || isSavingModules}
         disableMutations={isSavingModules}
         renderModuleBody={(module) => {
-          if (module.module_type === 'table' || module.module_type === 'kanban' || module.module_type === 'calendar') {
+          if (module.module_type === 'table') {
             return (
-              <p className="text-xs text-muted">
-                Inspector entry point is contextual inside this module (row/card/event item).
-              </p>
+              <Suspense fallback={<ModuleLoadingState label="Loading table module" rows={6} />}>
+                <TableModuleSkin
+                  schema={mergedRuntime.table.schema}
+                  records={mergedRuntime.table.records}
+                  loading={mergedRuntime.table.loading}
+                  onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
+                />
+              </Suspense>
             );
           }
-          return <p>{module.module_type} module</p>;
+
+          if (module.module_type === 'kanban') {
+            return (
+              <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
+                <KanbanModuleSkin
+                  groups={mergedRuntime.kanban.groups}
+                  groupOptions={mergedRuntime.kanban.groupOptions}
+                  loading={mergedRuntime.kanban.loading}
+                  groupingConfigured={mergedRuntime.kanban.groupingConfigured}
+                  groupingMessage={mergedRuntime.kanban.groupingMessage}
+                  metadataFieldIds={mergedRuntime.kanban.metadataFieldIds}
+                  onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
+                  onMoveRecord={mergedRuntime.kanban.onMoveRecord}
+                />
+              </Suspense>
+            );
+          }
+
+          if (module.module_type === 'calendar') {
+            return (
+              <Suspense fallback={<ModuleLoadingState label="Loading calendar module" rows={5} />}>
+                <CalendarModuleSkin
+                  events={mergedRuntime.calendar.events}
+                  loading={mergedRuntime.calendar.loading}
+                  scope={mergedRuntime.calendar.scope}
+                  onScopeChange={mergedRuntime.calendar.onScopeChange}
+                  onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
+                />
+              </Suspense>
+            );
+          }
+
+          if (module.module_type === 'files') {
+            return (
+              <Suspense fallback={<ModuleLoadingState label="Loading files module" rows={4} />}>
+                <FilesModuleSkin
+                  sizeTier={module.size_tier}
+                  files={module.lens === 'project' ? mergedRuntime.files.projectFiles : mergedRuntime.files.paneFiles}
+                  onUpload={mergedRuntime.files.onUpload}
+                  onOpenFile={mergedRuntime.files.onOpenFile}
+                />
+              </Suspense>
+            );
+          }
+
+          if (module.module_type === 'inbox') {
+            return (
+              <Suspense fallback={<ModuleLoadingState label="Loading inbox module" rows={5} />}>
+                <InboxCaptureModuleSkin
+                  key={`${mergedRuntime.inbox.storageKey}:${pane.pane_id}:${module.module_instance_id}`}
+                  sizeTier={module.size_tier}
+                  storageKey={`${mergedRuntime.inbox.storageKey}:${pane.pane_id}:${module.module_instance_id}`}
+                  onCreateCapture={mergedRuntime.inbox.onCreateCapture}
+                />
+              </Suspense>
+            );
+          }
+
+          if (module.module_type === 'timeline') {
+            return (
+              <TimelineFeed
+                clusters={mergedRuntime.timeline.clusters}
+                activeFilters={mergedRuntime.timeline.activeFilters}
+                isLoading={mergedRuntime.timeline.loading}
+                hasMore={mergedRuntime.timeline.hasMore}
+                onFilterToggle={mergedRuntime.timeline.onFilterToggle}
+                onLoadMore={mergedRuntime.timeline.onLoadMore}
+                onItemClick={mergedRuntime.timeline.onItemClick}
+              />
+            );
+          }
+
+          return <p className="text-xs text-muted">{module.module_type} module</p>;
         }}
       />
 

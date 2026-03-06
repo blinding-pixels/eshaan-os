@@ -16,17 +16,17 @@ export const PRIORITY_DOT_COLORS: Record<PriorityLevel, string> = PRIORITY_COLOR
 
 // Priority colors are reserved for priority semantics only.
 export const COLLABORATOR_TONES = [
-  'bg-sky-400',
-  'bg-emerald-300',
-  'bg-orange-300',
-  'bg-violet-300',
-  'bg-amber-300',
-  'bg-slate-400',
+  'bg-[rgb(86_143_191)]',
+  'bg-[rgb(106_163_147)]',
+  'bg-[rgb(196_154_96)]',
+  'bg-[rgb(151_132_181)]',
+  'bg-[rgb(177_156_102)]',
+  'bg-[rgb(124_144_165)]',
 ] as const;
 
 export const CATEGORY_TONES: Record<string, string> = {
-  youtube: 'bg-sky-400/20 border-sky-400 text-sky-300',
-  writing: 'bg-emerald-300/20 border-emerald-300 text-emerald-200',
-  design: 'bg-violet-300/20 border-violet-300 text-violet-200',
-  marketing: 'bg-amber-300/20 border-amber-300 text-amber-200',
+  youtube: 'bg-[rgb(86_143_191_/_0.2)] border-[rgb(86_143_191)] text-[color:var(--color-text-secondary)]',
+  writing: 'bg-[rgb(106_163_147_/_0.2)] border-[rgb(106_163_147)] text-[color:var(--color-text-secondary)]',
+  design: 'bg-[rgb(151_132_181_/_0.2)] border-[rgb(151_132_181)] text-[color:var(--color-text-secondary)]',
+  marketing: 'bg-[rgb(177_156_102_/_0.2)] border-[rgb(177_156_102)] text-[color:var(--color-text-secondary)]',
 };

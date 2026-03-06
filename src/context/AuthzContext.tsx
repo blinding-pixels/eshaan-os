@@ -25,6 +25,7 @@ interface AuthzContextValue {
   canGlobal: (capability: GlobalCapability) => boolean;
   canProject: (projectId: string, capability: ProjectCapability) => boolean;
   membershipFor: (projectId: string) => ProjectMembership | undefined;
+  refreshSession: () => Promise<void>;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -274,6 +275,25 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
       canProject: (projectId, capability) =>
         (sessionSummary.projectCapabilities[projectId] ?? []).includes(capability),
       membershipFor: (projectId) => getMembershipForProject(memberships, user.id, projectId),
+      refreshSession: async () => {
+        if (!signedIn) {
+          return;
+        }
+
+        const token = readE2eAccessToken() || accessToken || getKeycloak()?.token || '';
+        if (!token) {
+          return;
+        }
+
+        try {
+          const serverSessionSummary = await fetchSessionSummary(token);
+          setSessionSummary(serverSessionSummary);
+          setAccessToken(token);
+          setAuthError(undefined);
+        } catch (error) {
+          setAuthError(error instanceof Error ? error.message : 'Unable to refresh session summary.');
+        }
+      },
       signIn: async () => {
         const keycloak = getKeycloak();
         if (!keycloak) {

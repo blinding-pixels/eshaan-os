@@ -149,7 +149,13 @@ export const getZonedDateTimeParts = (date: Date, timezone: string, locale = 'en
   const day = Number(parts.find((part) => part.type === 'day')?.value || NaN);
   const hour = Number(parts.find((part) => part.type === 'hour')?.value || NaN);
   const minute = Number(parts.find((part) => part.type === 'minute')?.value || NaN);
-  const weekdayToken = (parts.find((part) => part.type === 'weekday')?.value || '').toLowerCase();
+  const weekdayToken =
+    getFormatter('en-US', timezone, {
+      weekday: 'short',
+    })
+      .formatToParts(date)
+      .find((part) => part.type === 'weekday')
+      ?.value?.toLowerCase() || '';
   const weekday = weekdayMap[weekdayToken] ?? weekdayMap[weekdayToken.slice(0, 3)] ?? NaN;
 
   if ([year, month, day, hour, minute, weekday].some((value) => Number.isNaN(value))) {
@@ -170,6 +176,17 @@ export const toIsoDate = (year: number, month: number, day: number): string => {
   const safeMonth = String(month).padStart(2, '0');
   const safeDay = String(day).padStart(2, '0');
   return `${String(year).padStart(4, '0')}-${safeMonth}-${safeDay}`;
+};
+
+export const isValidCalendarDate = (year: number, month: number, day: number): boolean => {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return false;
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === day;
 };
 
 export const toIsoTime = (hour: number, minute = 0): string => {

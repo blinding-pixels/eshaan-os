@@ -100,6 +100,10 @@ This report documents the UI implementation for the contract-critical features:
     - "Links to this record" (incoming) list
     - add relation picker
     - remove relation action
+  - Work timeline module now renders `TimelineFeed` on the canonical `WorkView` module path (no fallback text-only tile for `timeline`).
+  - Record-inspector attachment actions are API-backed:
+    - rename re-links the provider reference with updated attachment name
+    - move re-links attachment metadata with destination `pane_id`
 
 ## Primitives Used
 - `Dialog` (`src/components/ui/dialog.tsx`)

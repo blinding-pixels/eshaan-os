@@ -453,6 +453,10 @@ const runEndDateRule = (ctx: ParseContext): void => {
 };
 
 const runExceptionRule = (ctx: ParseContext): void => {
+  if (!ctx.result.fields.recurrence.frequency && !RECURRENCE_SIGNAL_REGEX.test(ctx.rawInput)) {
+    return;
+  }
+
   const regex =
     /\bexcept\s+(.+?)(?=(?:\s+\b(?:until|ending|remind|alert|with|every|for|at|on|from|to|starting|start)\b|[,.;]|$))/gi;
   const matches = Array.from(ctx.maskedInput.matchAll(regex));
@@ -483,7 +487,8 @@ const runExceptionRule = (ctx: ParseContext): void => {
       continue;
     }
 
-    ctx.result.fields.recurrence.exceptions = dates;
+    const mergedDates = Array.from(new Set([...(ctx.result.fields.recurrence.exceptions ?? []), ...dates])).sort();
+    ctx.result.fields.recurrence.exceptions = mergedDates;
     addFieldSpan(ctx, 'recurrence', {
       start,
       end,
@@ -592,8 +597,8 @@ const runWeeklyInlineOnDaysRule = (ctx: ParseContext): void => {
 };
 
 export const recurrencePass = (ctx: ParseContext): void => {
+  runRecurrenceRules(ctx);
   runEndDateRule(ctx);
   runExceptionRule(ctx);
-  runRecurrenceRules(ctx);
   runWeeklyInlineOnDaysRule(ctx);
 };

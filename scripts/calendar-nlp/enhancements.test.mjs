@@ -59,3 +59,39 @@ test('title cleanup removes trailing until/till glue and periods', () => {
   const result = parseEventInput('guitar lesson until.', baseOpts);
   assert.equal(result.fields.title, 'guitar lesson');
 });
+
+test('numeric day durations are parsed', () => {
+  const result = parseEventInput('offsite for 2 days starting march 14 at 9am', baseOpts);
+
+  assert.equal(result.fields.duration_minutes, 2880);
+});
+
+test('recurrence exceptions merge across matches and stay recurrence-scoped', () => {
+  const recurring = parseEventInput('team sync every monday except march 9; except march 16 at 9am', baseOpts);
+  assert.equal(recurring.fields.recurrence.frequency, 'weekly');
+  assert.deepEqual(recurring.fields.recurrence.exceptions, ['2026-03-09', '2026-03-16']);
+
+  const oneOff = parseEventInput('call mom except march 9 at 9am', baseOpts);
+  assert.equal(oneOff.fields.recurrence.frequency, null);
+  assert.equal(oneOff.fields.recurrence.exceptions, null);
+});
+
+test('exceptions are preserved for each-week recurrence phrasing', () => {
+  const result = parseEventInput('planning each week except march 9 at 9am', baseOpts);
+
+  assert.equal(result.fields.recurrence.frequency, 'weekly');
+  assert.deepEqual(result.fields.recurrence.exceptions, ['2026-03-09']);
+});
+
+test('each-week recurrence keeps its end date', () => {
+  const result = parseEventInput('planning each week until march 9 at 9am', baseOpts);
+
+  assert.equal(result.fields.recurrence.frequency, 'weekly');
+  assert.equal(result.fields.recurrence.end_date, '2026-03-09');
+});
+
+test('impossible month-day fallback dates are rejected', () => {
+  const result = parseEventInput('planning session on february 31 at 9am', baseOpts);
+
+  assert.equal(result.fields.date, null);
+});

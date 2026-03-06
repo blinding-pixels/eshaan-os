@@ -1186,6 +1186,23 @@ export const createAutomationRule = async (
   );
 };
 
+export const updateAutomationRule = async (
+  accessToken: string,
+  ruleId: string,
+  payload: { name?: string; enabled?: boolean; trigger_json?: Record<string, unknown>; actions_json?: unknown[] },
+): Promise<{ updated: boolean }> => {
+  return hubRequest<{ updated: boolean }>(accessToken, `/api/hub/automation-rules/${encodeURIComponent(ruleId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const deleteAutomationRule = async (accessToken: string, ruleId: string): Promise<{ deleted: boolean }> => {
+  return hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/automation-rules/${encodeURIComponent(ruleId)}`, {
+    method: 'DELETE',
+  });
+};
+
 export const listAutomationRuns = async (
   accessToken: string,
   projectId: string,

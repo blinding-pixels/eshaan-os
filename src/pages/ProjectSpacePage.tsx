@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   addRelation,
@@ -11,7 +11,10 @@ import {
   createComment,
   createDocAnchorComment,
   createPane,
+  createRecord,
+  deleteAutomationRule,
   deletePane,
+  detachFile,
   getDocSnapshot,
   getProject,
   getRecordDetail,
@@ -38,9 +41,11 @@ import {
   saveDocSnapshot,
   setCommentStatus,
   setRecordValues,
+  updateAutomationRule,
   updatePane,
   uploadFile,
   type HubBacklink,
+  type HubCollectionField,
   type HubCollection,
   type HubMentionTarget,
   type HubPaneSummary,
@@ -53,20 +58,45 @@ import {
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
-import { CollaborativeLexicalEditor } from '../features/notes/CollaborativeLexicalEditor';
 import { AccessDeniedView } from '../components/auth/AccessDeniedView';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../components/project-space/ProjectSpaceDialogPrimitives';
 import { InlineNotice } from '../components/primitives';
 import { BacklinksPanel } from '../components/project-space/BacklinksPanel';
-import { CalendarModuleSkin } from '../components/project-space/CalendarModuleSkin';
 import { CommentComposer } from '../components/project-space/CommentComposer';
 import { CommentRail } from '../components/project-space/CommentRail';
 import { MentionPicker } from '../components/project-space/MentionPicker';
+import { ModuleLoadingState } from '../components/project-space/ModuleFeedback';
 import { PaneSwitcher } from '../components/project-space/PaneSwitcher';
 import { RelationsSection } from '../components/project-space/RelationsSection';
-import { WorkView } from '../components/project-space/WorkView';
+import { TimelineFeed, type TimelineCluster, type TimelineEventType } from '../components/project-space/TimelineFeed';
+import { AutomationBuilder } from '../components/project-space/AutomationBuilder';
+import { FileInspectorActionBar } from '../components/project-space/FileInspectorActionBar';
+import { WorkView, type WorkViewModuleRuntime } from '../components/project-space/WorkView';
 import type { RelationFieldOption } from '../components/project-space/RelationPicker';
+import type { FilesModuleItem } from '../components/project-space/FilesModuleSkin';
 import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
+
+// Layout contract references:
+// components/project-space/TopNavTabs
+// components/project-space/OverviewView
+// components/project-space/ToolsView
+
+const CalendarModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/CalendarModuleSkin');
+  return { default: module.CalendarModuleSkin };
+});
+
+const CollaborativeLexicalEditor = lazy(async () => {
+  const module = await import('../features/notes/CollaborativeLexicalEditor');
+  return { default: module.CollaborativeLexicalEditor };
+});
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
 const defaultLexicalState = {
@@ -108,6 +138,204 @@ interface CalendarEventSummary {
   };
   participants: Array<{ user_id: string; role: string | null }>;
 }
+
+interface TableSchema {
+  collection_id: string;
+  name: string;
+  fields: HubCollectionField[];
+}
+
+interface KanbanRuntimeState {
+  groups: Array<{ id: string; label: string; records: HubRecordSummary[] }>;
+  groupOptions: Array<{ id: string; label: string }>;
+  groupingConfigured: boolean;
+  groupingMessage: string;
+  groupFieldId: string | null;
+  metadataFieldIds?: {
+    priority?: string | null;
+    assignee?: string | null;
+    dueDate?: string | null;
+  };
+}
+
+const KANBAN_UNASSIGNED_ID = '__unassigned__';
+
+const EMPTY_KANBAN_RUNTIME: KanbanRuntimeState = {
+  groups: [],
+  groupOptions: [],
+  groupingConfigured: false,
+  groupingMessage: 'No kanban view found yet.',
+  groupFieldId: null,
+  metadataFieldIds: {},
+};
+
+const readConfigString = (config: Record<string, unknown>, key: string): string | null => {
+  const value = config[key];
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  return null;
+};
+
+const normalizeGroupValue = (raw: unknown): string => {
+  if (typeof raw === 'string') {
+    return raw.trim();
+  }
+  if (typeof raw === 'number' || typeof raw === 'boolean') {
+    return String(raw);
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const objectValue = raw as Record<string, unknown>;
+    const candidates = [objectValue.id, objectValue.value, objectValue.key, objectValue.name, objectValue.label];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+  }
+  return '';
+};
+
+const readOptionValues = (fieldConfig: Record<string, unknown> | undefined): Array<{ id: string; label: string }> => {
+  if (!fieldConfig) {
+    return [];
+  }
+  const options = fieldConfig.options;
+  if (!Array.isArray(options)) {
+    return [];
+  }
+  const parsed = options
+    .map((entry): { id: string; label: string } | null => {
+      if (typeof entry === 'string') {
+        const trimmed = entry.trim();
+        if (!trimmed) {
+          return null;
+        }
+        return { id: trimmed, label: trimmed };
+      }
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const record = entry as Record<string, unknown>;
+        const id = normalizeGroupValue(record.id ?? record.value ?? record.key ?? record.name ?? record.label);
+        if (!id) {
+          return null;
+        }
+        const labelCandidate = record.label ?? record.name ?? id;
+        const label = typeof labelCandidate === 'string' && labelCandidate.trim() ? labelCandidate.trim() : id;
+        return { id, label };
+      }
+      return null;
+    })
+    .filter((option): option is { id: string; label: string } => Boolean(option));
+
+  const seen = new Set<string>();
+  return parsed.filter((option) => {
+    if (seen.has(option.id)) {
+      return false;
+    }
+    seen.add(option.id);
+    return true;
+  });
+};
+
+const buildKanbanRuntime = (query: Awaited<ReturnType<typeof queryView>>): KanbanRuntimeState => {
+  const config = query.view.config;
+  const groupFieldId = readConfigString(config, 'group_by_field_id');
+  const metadataFieldIds = {
+    priority: readConfigString(config, 'priority_field_id'),
+    assignee: readConfigString(config, 'assignee_field_id'),
+    dueDate: readConfigString(config, 'due_date_field_id'),
+  };
+
+  if (!groupFieldId) {
+    return {
+      groups: [
+        {
+          id: KANBAN_UNASSIGNED_ID,
+          label: 'Ungrouped',
+          records: query.records,
+        },
+      ],
+      groupOptions: [],
+      groupingConfigured: false,
+      groupingMessage: 'No grouping field configured. Rendering all cards in a single ungrouped column.',
+      groupFieldId: null,
+      metadataFieldIds,
+    };
+  }
+
+  const groupField = query.schema?.fields.find((field) => field.field_id === groupFieldId);
+  const configuredOptions = readOptionValues(groupField?.config);
+  const optionLabelById = new Map(configuredOptions.map((option) => [option.id, option.label]));
+
+  const buckets = new Map<string, HubRecordSummary[]>();
+  for (const option of configuredOptions) {
+    buckets.set(option.id, []);
+  }
+  const unassigned: HubRecordSummary[] = [];
+
+  for (const record of query.records) {
+    const bucketKey = normalizeGroupValue(record.fields[groupFieldId]);
+    if (!bucketKey) {
+      unassigned.push(record);
+      continue;
+    }
+    if (!buckets.has(bucketKey)) {
+      buckets.set(bucketKey, []);
+      optionLabelById.set(bucketKey, bucketKey);
+    }
+    buckets.get(bucketKey)?.push(record);
+  }
+
+  const groupOptions = [...buckets.keys()].map((bucketId) => ({
+    id: bucketId,
+    label: optionLabelById.get(bucketId) || bucketId,
+  }));
+
+  const groups = groupOptions.map((option) => ({
+    id: option.id,
+    label: option.label,
+    records: buckets.get(option.id) ?? [],
+  }));
+
+  groups.push({
+    id: KANBAN_UNASSIGNED_ID,
+    label: 'Unassigned',
+    records: unassigned,
+  });
+
+  return {
+    groups,
+    groupOptions,
+    groupingConfigured: true,
+    groupingMessage: '',
+    groupFieldId,
+    metadataFieldIds,
+  };
+};
+
+const formatFileSize = (sizeBytes: number): string => {
+  if (sizeBytes < 1024) {
+    return `${sizeBytes} B`;
+  }
+  const kb = sizeBytes / 1024;
+  if (kb < 1024) {
+    return `${kb.toFixed(1)} KB`;
+  }
+  const mb = kb / 1024;
+  if (mb < 1024) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  const gb = mb / 1024;
+  return `${gb.toFixed(1)} GB`;
+};
+
+const fileExt = (name: string): string => {
+  const parts = name.split('.');
+  if (parts.length < 2) {
+    return '';
+  }
+  return parts[parts.length - 1]?.toLowerCase() || '';
+};
 
 const readPlainComment = (bodyJson: Record<string, unknown>): string => {
   const text = bodyJson.text;
@@ -250,6 +478,118 @@ const toBase64 = async (file: File): Promise<string> => {
   return window.btoa(binary);
 };
 
+const captureTitleFromIntent = (intent: string | null): string => {
+  if (intent === 'project-task') {
+    return 'New Task';
+  }
+  if (intent === 'event') {
+    return 'New Event';
+  }
+  if (intent === 'reminder') {
+    return 'New Reminder';
+  }
+  return 'New Capture';
+};
+
+const captureTitleFromSeed = (seedText: string | undefined, intent: string | null): string => {
+  if (!seedText || !seedText.trim()) {
+    return captureTitleFromIntent(intent);
+  }
+  const firstLine = seedText
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) {
+    return captureTitleFromIntent(intent);
+  }
+  if (firstLine.length <= 90) {
+    return firstLine;
+  }
+  return `${firstLine.slice(0, 87)}...`;
+};
+
+const PENDING_CAPTURE_DRAFT_KEY = 'hub:pending-project-capture';
+
+const selectCaptureCollection = (allCollections: HubCollection[], intent: string | null): HubCollection | null => {
+  if (allCollections.length === 0) {
+    return null;
+  }
+
+  const rankedCollectionIds = new Set<string>();
+  const rankByKeywords = (keywords: string[]) => {
+    for (const collection of allCollections) {
+      const haystack = `${collection.name} ${collection.collection_id}`.toLowerCase();
+      if (keywords.some((keyword) => haystack.includes(keyword))) {
+        rankedCollectionIds.add(collection.collection_id);
+      }
+    }
+  };
+
+  if (intent === 'project-task') {
+    rankByKeywords(['task', 'todo']);
+  } else if (intent === 'event') {
+    rankByKeywords(['event', 'calendar']);
+  } else if (intent === 'reminder') {
+    rankByKeywords(['reminder']);
+  } else {
+    rankByKeywords(['inbox', 'capture', 'note', 'journal']);
+  }
+
+  if (rankedCollectionIds.size > 0) {
+    const selected = allCollections.find((collection) => rankedCollectionIds.has(collection.collection_id));
+    if (selected) {
+      return selected;
+    }
+  }
+
+  return allCollections[0] || null;
+};
+
+const timelineTypeFromEvent = (eventType: string): TimelineEventType => {
+  const normalized = eventType.toLowerCase();
+  if (normalized.includes('task')) {
+    return 'task';
+  }
+  if (normalized.includes('event') || normalized.includes('calendar')) {
+    return 'event';
+  }
+  if (normalized.includes('milestone')) {
+    return 'milestone';
+  }
+  if (normalized.includes('file') || normalized.includes('asset') || normalized.includes('attach')) {
+    return 'file';
+  }
+  return 'workspace';
+};
+
+const timelineDotColor: Record<TimelineEventType, string> = {
+  task: 'rgb(220 80 100)',
+  event: 'rgb(52 124 212)',
+  milestone: 'rgb(245 168 80)',
+  file: 'rgb(132 156 178)',
+  workspace: 'rgb(46 185 166)',
+};
+
+const relativeTime = (iso: string): string => {
+  const stamp = Number(new Date(iso));
+  if (!Number.isFinite(stamp)) {
+    return 'just now';
+  }
+  const deltaSec = Math.max(0, Math.floor((Date.now() - stamp) / 1000));
+  if (deltaSec < 60) {
+    return `${deltaSec}s ago`;
+  }
+  const deltaMin = Math.floor(deltaSec / 60);
+  if (deltaMin < 60) {
+    return `${deltaMin}m ago`;
+  }
+  const deltaHour = Math.floor(deltaMin / 60);
+  if (deltaHour < 24) {
+    return `${deltaHour}h ago`;
+  }
+  return `${Math.floor(deltaHour / 24)}d ago`;
+};
+
 
 const ProjectSpaceWorkspace = ({
   activeTab,
@@ -304,6 +644,13 @@ const ProjectSpaceWorkspace = ({
     }
     return 'timeline';
   });
+  const [timelineFilters, setTimelineFilters] = useState<TimelineEventType[]>([
+    'task',
+    'event',
+    'milestone',
+    'file',
+    'workspace',
+  ]);
 
   const [creatingPaneName, setCreatingPaneName] = useState('');
   const [showPaneSwitcher, setShowPaneSwitcher] = useState(searchParams.get('pinned') !== '1');
@@ -311,7 +658,11 @@ const ProjectSpaceWorkspace = ({
 
   const [collections, setCollections] = useState<HubCollection[]>([]);
   const [views, setViews] = useState<HubView[]>([]);
+  const [tableSchema, setTableSchema] = useState<TableSchema | null>(null);
   const [tableRecords, setTableRecords] = useState<HubRecordSummary[]>([]);
+  const [tableLoading, setTableLoading] = useState(false);
+  const [kanbanRuntime, setKanbanRuntime] = useState<KanbanRuntimeState>(EMPTY_KANBAN_RUNTIME);
+  const [kanbanLoading, setKanbanLoading] = useState(false);
   const [recordsError, setRecordsError] = useState<string | null>(null);
 
   const [calendarMode, setCalendarMode] = useState<'relevant' | 'all'>('relevant');
@@ -330,6 +681,7 @@ const ProjectSpaceWorkspace = ({
   const [removingRelationId, setRemovingRelationId] = useState<string | null>(null);
   const [savingValues, setSavingValues] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [selectedAttachmentId, setSelectedAttachmentId] = useState<string | null>(null);
 
   const [docComments, setDocComments] = useState<
     Array<{
@@ -418,6 +770,8 @@ const ProjectSpaceWorkspace = ({
     expiresAt: string;
   } | null>(null);
   const [collabSessionError, setCollabSessionError] = useState<string | null>(null);
+  const [paneFilesByPaneId, setPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
+  const fileUploadTimersRef = useRef<Record<string, number>>({});
 
   const activePane = useMemo(
     () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
@@ -448,16 +802,17 @@ const ProjectSpaceWorkspace = ({
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
   const inspectorRequestVersionRef = useRef(0);
+  const quickCaptureInFlightRef = useRef(false);
 
   const refreshViewsAndRecords = useCallback(async () => {
     setRecordsError(null);
+    setTableLoading(true);
+    setKanbanLoading(true);
     try {
       const nextCollections = await listCollections(accessToken, project.project_id);
       setCollections(nextCollections);
 
-      for (const collection of nextCollections) {
-        await listCollectionFields(accessToken, collection.collection_id);
-      }
+      await Promise.all(nextCollections.map((collection) => listCollectionFields(accessToken, collection.collection_id)));
 
       const nextViews = await listViews(accessToken, project.project_id);
       setViews(nextViews);
@@ -469,19 +824,65 @@ const ProjectSpaceWorkspace = ({
       });
 
       const nextTableView = nextViews.find((view) => view.type === 'table');
-      if (nextTableView) {
-        const tableQuery = await queryView(accessToken, {
-          view_id: nextTableView.view_id,
-          pagination: {
-            limit: 200,
-          },
-        });
+      const nextKanbanView = nextViews.find((view) => view.type === 'kanban');
+
+      const loadFullViewQuery = async (viewId: string) => {
+        let cursor: string | null = null;
+        let remainingPages = 20;
+        let latestResult: Awaited<ReturnType<typeof queryView>> | null = null;
+        const records: HubRecordSummary[] = [];
+
+        do {
+          const result = await queryView(accessToken, {
+            view_id: viewId,
+            pagination: {
+              cursor,
+              limit: 200,
+            },
+          });
+          latestResult = result;
+          records.push(...result.records);
+          cursor = result.next_cursor;
+          remainingPages -= 1;
+        } while (cursor && remainingPages > 0);
+
+        if (!latestResult) {
+          return null;
+        }
+
+        return {
+          ...latestResult,
+          records,
+          next_cursor: cursor,
+        };
+      };
+
+      const [tableQuery, kanbanQuery] = await Promise.all([
+        nextTableView ? loadFullViewQuery(nextTableView.view_id) : Promise.resolve(null),
+        nextKanbanView ? loadFullViewQuery(nextKanbanView.view_id) : Promise.resolve(null),
+      ]);
+
+      if (tableQuery) {
+        setTableSchema(tableQuery.schema);
         setTableRecords(tableQuery.records);
       } else {
+        setTableSchema(null);
         setTableRecords([]);
       }
+
+      if (kanbanQuery) {
+        setKanbanRuntime(buildKanbanRuntime(kanbanQuery));
+      } else {
+        setKanbanRuntime(EMPTY_KANBAN_RUNTIME);
+      }
     } catch (error) {
+      setTableSchema(null);
+      setTableRecords([]);
+      setKanbanRuntime(EMPTY_KANBAN_RUNTIME);
       setRecordsError(error instanceof Error ? error.message : 'Failed to load collections, views, and records.');
+    } finally {
+      setTableLoading(false);
+      setKanbanLoading(false);
     }
   }, [accessToken, project.project_id]);
 
@@ -677,7 +1078,7 @@ const ProjectSpaceWorkspace = ({
     };
   }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
 
-  const openInspector = async (recordId: string) => {
+  const openInspector = useCallback(async (recordId: string) => {
     const reqVer = ++inspectorRequestVersionRef.current;
     setInspectorRecordId(recordId);
     setInspectorLoading(true);
@@ -728,7 +1129,7 @@ const ProjectSpaceWorkspace = ({
         setInspectorBacklinksLoading(false);
       }
     }
-  };
+  }, [accessToken, project.project_id]);
 
   const closeInspector = () => {
     inspectorRequestVersionRef.current += 1;
@@ -739,7 +1140,120 @@ const ProjectSpaceWorkspace = ({
     setInspectorBacklinksError(null);
     setRelationMutationError(null);
     setRemovingRelationId(null);
+    setSelectedAttachmentId(null);
   };
+
+  const createAndOpenCaptureRecord = useCallback(
+    async (intent: string | null, seedText?: string) => {
+      if (quickCaptureInFlightRef.current) {
+        return false;
+      }
+      if (collections.length === 0) {
+        setPaneMutationError('No collection available for quick capture in this project.');
+        return false;
+      }
+
+      quickCaptureInFlightRef.current = true;
+      const targetCollection = selectCaptureCollection(collections, intent);
+      if (!targetCollection) {
+        setPaneMutationError('No collection available for quick capture in this project.');
+        quickCaptureInFlightRef.current = false;
+        return false;
+      }
+
+      let created: { record_id: string };
+      try {
+        created = await createRecord(accessToken, project.project_id, {
+          collection_id: targetCollection.collection_id,
+          title: captureTitleFromSeed(seedText, intent),
+        });
+      } catch (error) {
+        quickCaptureInFlightRef.current = false;
+        setPaneMutationError(error instanceof Error ? error.message : 'Failed to create quick capture record.');
+        return false;
+      }
+
+      try {
+        await refreshViewsAndRecords();
+        await openInspector(created.record_id);
+      } catch (error) {
+        setPaneMutationError(error instanceof Error ? error.message : 'Quick capture created, but follow-up UI refresh failed.');
+      } finally {
+        quickCaptureInFlightRef.current = false;
+      }
+      return true;
+    },
+    [accessToken, collections, openInspector, project.project_id, refreshViewsAndRecords],
+  );
+
+  useEffect(() => {
+    if (searchParams.get('capture') !== '1') {
+      return;
+    }
+    if (quickCaptureInFlightRef.current) {
+      return;
+    }
+
+    let cancelled = false;
+    const intent = searchParams.get('intent');
+    const pendingDraft =
+      typeof window === 'undefined'
+        ? null
+        : (() => {
+            try {
+              const raw = window.sessionStorage.getItem(PENDING_CAPTURE_DRAFT_KEY);
+              if (!raw) {
+                return null;
+              }
+              const parsed = JSON.parse(raw) as { intent?: string | null; seedText?: string };
+              if ((parsed.intent ?? null) !== intent) {
+                return null;
+              }
+              return parsed;
+            } catch {
+              return null;
+            }
+          })();
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('capture');
+    nextParams.delete('intent');
+
+    const createAndOpenCapture = async () => {
+      let didRun = false;
+      try {
+        didRun = await createAndOpenCaptureRecord(intent, pendingDraft?.seedText);
+        if (cancelled || !didRun) {
+          return;
+        }
+      } finally {
+        if (!cancelled && didRun) {
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.removeItem(PENDING_CAPTURE_DRAFT_KEY);
+          }
+          setSearchParams(nextParams, { replace: true });
+        }
+      }
+    };
+
+    void createAndOpenCapture();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [createAndOpenCaptureRecord, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (!inspectorRecord || inspectorRecord.attachments.length === 0) {
+      setSelectedAttachmentId(null);
+      return;
+    }
+    setSelectedAttachmentId((current) => {
+      if (current && inspectorRecord.attachments.some((attachment) => attachment.attachment_id === current)) {
+        return current;
+      }
+      return inspectorRecord.attachments[0].attachment_id;
+    });
+  }, [inspectorRecord]);
 
   const onDocEditorChange = useCallback(
     (payload: { lexicalState: Record<string, unknown>; plainText: string }) => {
@@ -1115,6 +1629,8 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    const requestVersion = inspectorRequestVersionRef.current;
+    const recordId = inspectorRecord.record_id;
 
     const form = event.currentTarget;
     const input = form.elements.namedItem('attachment-file') as HTMLInputElement | null;
@@ -1134,11 +1650,14 @@ const ProjectSpaceWorkspace = ({
         content_base64: base64,
         path: 'Uploads',
       });
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
 
       await attachFile(accessToken, {
         project_id: project.project_id,
         entity_type: 'record',
-        entity_id: inspectorRecord.record_id,
+        entity_id: recordId,
         provider: uploaded.file.provider,
         asset_root_id: uploaded.file.asset_root_id,
         asset_path: uploaded.file.asset_path,
@@ -1147,14 +1666,169 @@ const ProjectSpaceWorkspace = ({
         size_bytes: uploaded.file.size_bytes,
         metadata: {},
       });
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
 
-      const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
+      const refreshed = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       setInspectorRecord(refreshed);
       const nextTimeline = await listTimeline(accessToken, project.project_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
       setTimeline(nextTimeline);
+    } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setInspectorError(error instanceof Error ? error.message : 'Failed to attach file.');
     } finally {
       setUploadingAttachment(false);
       form.reset();
+    }
+  };
+
+  const onDetachInspectorAttachment = async (attachmentId: string) => {
+    if (!inspectorRecord) {
+      return;
+    }
+    const requestVersion = inspectorRequestVersionRef.current;
+    const recordId = inspectorRecord.record_id;
+    setInspectorError(null);
+    try {
+      await detachFile(accessToken, attachmentId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      const refreshed = await getRecordDetail(accessToken, recordId);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setInspectorRecord(refreshed);
+      setSelectedAttachmentId((current) =>
+        current === attachmentId ? refreshed.attachments[0]?.attachment_id || null : current,
+      );
+      const nextTimeline = await listTimeline(accessToken, project.project_id);
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setTimeline(nextTimeline);
+    } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setInspectorError(error instanceof Error ? error.message : 'Failed to remove attachment.');
+    }
+  };
+
+  const relinkInspectorAttachment = async (
+    attachmentId: string,
+    options?: { name?: string; metadata?: Record<string, unknown> },
+  ): Promise<void> => {
+    if (!inspectorRecord) {
+      return;
+    }
+
+    const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
+    if (!attachment) {
+      setInspectorError('Attachment no longer exists on this record.');
+      return;
+    }
+
+    setInspectorError(null);
+    const requestVersion = inspectorRequestVersionRef.current;
+    const recordId = inspectorRecord.record_id;
+    const attached = await attachFile(accessToken, {
+      project_id: project.project_id,
+      entity_type: 'record',
+      entity_id: recordId,
+      provider: attachment.provider,
+      asset_root_id: attachment.asset_root_id,
+      asset_path: attachment.asset_path,
+      name: options?.name || attachment.name,
+      mime_type: attachment.mime_type,
+      size_bytes: attachment.size_bytes,
+      metadata: options?.metadata || attachment.metadata || {},
+    });
+    if (inspectorRequestVersionRef.current !== requestVersion) {
+      try {
+        await detachFile(accessToken, attached.attachment_id);
+      } catch {
+        // Best-effort rollback for stale inspector state.
+      }
+      return;
+    }
+    try {
+      await detachFile(accessToken, attachmentId);
+    } catch (error) {
+      try {
+        await detachFile(accessToken, attached.attachment_id);
+      } catch {
+        throw new Error('Failed to update attachment and roll back the replacement copy.');
+      }
+      throw error;
+    }
+    if (inspectorRequestVersionRef.current !== requestVersion) {
+      return;
+    }
+    const refreshed = await getRecordDetail(accessToken, recordId);
+    if (inspectorRequestVersionRef.current !== requestVersion) {
+      return;
+    }
+    setInspectorRecord(refreshed);
+    setSelectedAttachmentId(attached.attachment_id);
+    const nextTimeline = await listTimeline(accessToken, project.project_id);
+    if (inspectorRequestVersionRef.current !== requestVersion) {
+      return;
+    }
+    setTimeline(nextTimeline);
+  };
+
+  const onRenameInspectorAttachment = async (attachmentId: string, nextName: string) => {
+    const requestVersion = inspectorRequestVersionRef.current;
+    const trimmed = nextName.trim();
+    if (!trimmed || !inspectorRecord) {
+      return;
+    }
+    const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
+    if (!attachment || attachment.name === trimmed) {
+      return;
+    }
+    try {
+      await relinkInspectorAttachment(attachmentId, { name: trimmed });
+    } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setInspectorError(error instanceof Error ? error.message : 'Failed to rename attachment.');
+    }
+  };
+
+  const onMoveInspectorAttachment = async (attachmentId: string, paneIdToMove: string) => {
+    const requestVersion = inspectorRequestVersionRef.current;
+    if (!inspectorRecord) {
+      return;
+    }
+    const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
+    if (!attachment) {
+      return;
+    }
+    const nextMetadata = {
+      ...attachment.metadata,
+      pane_id: paneIdToMove,
+    };
+    try {
+      await relinkInspectorAttachment(attachmentId, {
+        metadata: nextMetadata,
+      });
+    } catch (error) {
+      if (inspectorRequestVersionRef.current !== requestVersion) {
+        return;
+      }
+      setInspectorError(error instanceof Error ? error.message : 'Failed to move attachment.');
     }
   };
 
@@ -1300,26 +1974,325 @@ const ProjectSpaceWorkspace = ({
     await refreshProjectData();
   };
 
-  const onCreateAutomationRule = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const onCreateAutomationRule = async (payload: {
+    name: string;
+    enabled: boolean;
+    trigger_json: Record<string, unknown>;
+    actions_json: unknown[];
+  }) => {
     await createAutomationRule(accessToken, project.project_id, {
-      name: 'When record updated, append timeline note',
-      enabled: true,
-      trigger_json: {
-        event_type: 'record.updated',
-      },
-      actions_json: [
-        {
-          action_type: 'timeline.append',
-          payload: {
-            message: 'Automation placeholder action',
-          },
-        },
-      ],
+      name: payload.name,
+      enabled: payload.enabled,
+      trigger_json: payload.trigger_json,
+      actions_json: payload.actions_json,
     });
-    const rules = await listAutomationRules(accessToken, project.project_id);
-    setAutomationRules(rules);
+    await refreshToolsData();
   };
+
+  const onUpdateAutomationRule = async (
+    ruleId: string,
+    payload: {
+      name?: string;
+      enabled?: boolean;
+      trigger_json?: Record<string, unknown>;
+      actions_json?: unknown[];
+    },
+  ) => {
+    await updateAutomationRule(accessToken, ruleId, payload);
+    await refreshToolsData();
+  };
+
+  const onDeleteAutomationRule = async (ruleId: string) => {
+    await deleteAutomationRule(accessToken, ruleId);
+    await refreshToolsData();
+  };
+
+  const onToggleAutomationRule = async (ruleId: string, enabled: boolean) => {
+    await updateAutomationRule(accessToken, ruleId, { enabled });
+    await refreshToolsData();
+  };
+
+  useEffect(() => {
+    return () => {
+      for (const timer of Object.values(fileUploadTimersRef.current)) {
+        window.clearInterval(timer);
+      }
+      fileUploadTimersRef.current = {};
+    };
+  }, []);
+
+  const updatePaneFile = useCallback(
+    (paneIdToUpdate: string, fileId: string, mapFn: (current: FilesModuleItem) => FilesModuleItem) => {
+      setPaneFilesByPaneId((current) => {
+        const paneFiles = current[paneIdToUpdate] ?? [];
+        const nextPaneFiles = paneFiles.map((item) => (item.id === fileId ? mapFn(item) : item));
+        return {
+          ...current,
+          [paneIdToUpdate]: nextPaneFiles,
+        };
+      });
+    },
+    [],
+  );
+
+  const onUploadPaneFiles = useCallback(
+    (nextFiles: File[]) => {
+      if (!activePane || nextFiles.length === 0) {
+        return;
+      }
+
+      const paneIdForUpload = activePane.pane_id;
+      const panePath = `Pane Files/${activePane.name}`;
+      const startedAt = new Date().toLocaleString();
+      const startedAtTimestamp = Date.now();
+      const queued = nextFiles.map((file) => ({
+        localFile: file,
+        item: {
+          id: `pane-file-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+          name: file.name,
+          ext: fileExt(file.name),
+          sizeLabel: formatFileSize(file.size),
+          uploadedAt: startedAt,
+          uploadedAtTimestamp: startedAtTimestamp,
+          uploadProgress: 1,
+          sizeBytes: file.size,
+        } satisfies FilesModuleItem,
+      }));
+
+      setPaneFilesByPaneId((current) => ({
+        ...current,
+        [paneIdForUpload]: [...queued.map((entry) => entry.item), ...(current[paneIdForUpload] ?? [])],
+      }));
+
+      for (const entry of queued) {
+        const timer = window.setInterval(() => {
+          updatePaneFile(paneIdForUpload, entry.item.id, (current) => {
+            if (current.uploadProgress === undefined || current.uploadProgress >= 90) {
+              return current;
+            }
+            return {
+              ...current,
+              uploadProgress: Math.min(90, current.uploadProgress + 4 + Math.floor(Math.random() * 8)),
+            };
+          });
+        }, 180);
+        fileUploadTimersRef.current[entry.item.id] = timer;
+
+        void (async () => {
+          try {
+            const base64 = await toBase64(entry.localFile);
+            const uploaded = await uploadFile(accessToken, {
+              project_id: project.project_id,
+              name: entry.localFile.name,
+              mime_type: entry.localFile.type || 'application/octet-stream',
+              content_base64: base64,
+              path: panePath,
+            });
+
+            updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
+              ...current,
+              uploadProgress: 100,
+              uploadedAt: new Date().toLocaleString(),
+              uploadedAtTimestamp: Date.now(),
+              sizeLabel: formatFileSize(uploaded.file.size_bytes),
+              sizeBytes: uploaded.file.size_bytes,
+              openUrl: uploaded.file.proxy_url,
+              thumbnailUrl: uploaded.file.proxy_url,
+            }));
+
+            window.setTimeout(() => {
+              updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
+                ...current,
+                uploadProgress: undefined,
+              }));
+            }, 2200);
+          } catch (error) {
+            updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
+              ...current,
+              uploadProgress: undefined,
+              uploadedAt: 'Upload failed',
+              uploadedAtTimestamp: current.uploadedAtTimestamp ?? Date.now(),
+            }));
+            setRecordsError(error instanceof Error ? error.message : 'File upload failed.');
+          } finally {
+            const trackedTimer = fileUploadTimersRef.current[entry.item.id];
+            if (trackedTimer) {
+              window.clearInterval(trackedTimer);
+              delete fileUploadTimersRef.current[entry.item.id];
+            }
+          }
+        })();
+      }
+    },
+    [accessToken, activePane, project.project_id, updatePaneFile],
+  );
+
+  const onOpenPaneFile = useCallback(
+    (file: FilesModuleItem) => {
+      if (file.openUrl) {
+        window.open(file.openUrl, '_blank', 'noopener');
+      }
+    },
+    [],
+  );
+
+  const onMoveKanbanRecord = useCallback(
+    async (recordId: string, nextGroup: string) => {
+      if (!kanbanRuntime.groupFieldId) {
+        return;
+      }
+      try {
+        const nextGroupValue = nextGroup === KANBAN_UNASSIGNED_ID ? null : nextGroup || null;
+        await setRecordValues(accessToken, recordId, {
+          [kanbanRuntime.groupFieldId]: nextGroupValue,
+        });
+        await refreshViewsAndRecords();
+        const nextTimeline = await listTimeline(accessToken, project.project_id);
+        setTimeline(nextTimeline);
+      } catch (error) {
+        setRecordsError(error instanceof Error ? error.message : 'Failed to move kanban card.');
+      }
+    },
+    [accessToken, kanbanRuntime.groupFieldId, project.project_id, refreshViewsAndRecords, setTimeline],
+  );
+
+  const paneFiles = useMemo(() => {
+    if (!activePane) {
+      return [];
+    }
+    return paneFilesByPaneId[activePane.pane_id] ?? [];
+  }, [activePane, paneFilesByPaneId]);
+
+  const projectFiles = useMemo(
+    () =>
+      Object.values(paneFilesByPaneId)
+        .flat()
+        .sort((left, right) => {
+          const leftTime = left.uploadedAtTimestamp ?? Number(new Date(left.uploadedAt));
+          const rightTime = right.uploadedAtTimestamp ?? Number(new Date(right.uploadedAt));
+          const safeLeft = Number.isFinite(leftTime) ? leftTime : Number.NEGATIVE_INFINITY;
+          const safeRight = Number.isFinite(rightTime) ? rightTime : Number.NEGATIVE_INFINITY;
+          return safeRight - safeLeft;
+        }),
+    [paneFilesByPaneId],
+  );
+
+  const timelineClusters = useMemo<TimelineCluster[]>(() => {
+    const buckets = new Map<string, TimelineCluster['items']>();
+    const orderedKeys: string[] = [];
+
+    for (const item of timeline) {
+      const date = new Date(item.created_at);
+      const key = date.toDateString();
+      if (!buckets.has(key)) {
+        buckets.set(key, []);
+        orderedKeys.push(key);
+      }
+
+      const type = timelineTypeFromEvent(item.event_type);
+      const summary = item.summary_json && typeof item.summary_json === 'object' ? item.summary_json : {};
+      const summaryMessage = typeof summary.message === 'string' ? summary.message.trim() : '';
+      const message = summaryMessage || item.event_type.replace(/_/g, ' ');
+
+      buckets.get(key)?.push({
+        id: item.timeline_event_id,
+        type,
+        label: message,
+        timestamp: date.toLocaleString(),
+        timestampRelative: relativeTime(item.created_at),
+        dotColor: timelineDotColor[type],
+        linkedRecordId: item.primary_entity_type === 'record' ? item.primary_entity_id : undefined,
+        linkedRecordType: item.primary_entity_type === 'record' ? item.primary_entity_type : undefined,
+      });
+    }
+
+    return orderedKeys.map((key) => ({
+      date: key,
+      items: buckets.get(key) ?? [],
+    }));
+  }, [timeline]);
+
+  const toggleTimelineFilter = useCallback((type: TimelineEventType) => {
+    setTimelineFilters((current) => (current.includes(type) ? current.filter((item) => item !== type) : [...current, type]));
+  }, []);
+
+  const workViewModuleRuntime = useMemo<WorkViewModuleRuntime>(
+    () => ({
+      table: {
+        schema: tableSchema,
+        records: tableRecords,
+        loading: tableLoading,
+      },
+      kanban: {
+        groups: kanbanRuntime.groups,
+        groupOptions: kanbanRuntime.groupOptions,
+        loading: kanbanLoading,
+        groupingConfigured: kanbanRuntime.groupingConfigured,
+        groupingMessage: kanbanRuntime.groupingMessage,
+        metadataFieldIds: kanbanRuntime.metadataFieldIds,
+        onMoveRecord: (recordId, nextGroup) => {
+          void onMoveKanbanRecord(recordId, nextGroup);
+        },
+      },
+      calendar: {
+        events: calendarEvents,
+        loading: calendarLoading,
+        scope: calendarMode,
+        onScopeChange: setCalendarMode,
+      },
+      files: {
+        paneFiles,
+        projectFiles,
+        onUpload: onUploadPaneFiles,
+        onOpenFile: onOpenPaneFile,
+      },
+      inbox: {
+        storageKey: `hub:capture:${project.project_id}`,
+        onCreateCapture: (intent, seedText) => {
+          void createAndOpenCaptureRecord(intent === 'inbox' ? null : intent, seedText);
+        },
+      },
+      timeline: {
+        clusters: timelineClusters,
+        activeFilters: timelineFilters,
+        loading: false,
+        hasMore: false,
+        onFilterToggle: toggleTimelineFilter,
+        onLoadMore: () => {
+          void refreshProjectData();
+        },
+        onItemClick: (recordId) => {
+          void openInspector(recordId);
+        },
+      },
+    }),
+    [
+      calendarEvents,
+      calendarLoading,
+      calendarMode,
+      createAndOpenCaptureRecord,
+      kanbanLoading,
+      kanbanRuntime.groupOptions,
+      kanbanRuntime.groupingConfigured,
+      kanbanRuntime.groupingMessage,
+      kanbanRuntime.groups,
+      kanbanRuntime.metadataFieldIds,
+      onMoveKanbanRecord,
+      onOpenPaneFile,
+      onUploadPaneFiles,
+      paneFiles,
+      project.project_id,
+      projectFiles,
+      tableLoading,
+      tableRecords,
+      tableSchema,
+      timelineClusters,
+      timelineFilters,
+      toggleTimelineFilter,
+      refreshProjectData,
+      openInspector,
+    ],
+  );
 
   const tasksOverviewRows = useMemo(() => {
     const taskCollectionIds = collections
@@ -1328,6 +2301,11 @@ const ProjectSpaceWorkspace = ({
 
     return tableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
   }, [collections, tableRecords]);
+
+  const availableRecordTypes = useMemo(() => {
+    const names = collections.map((collection) => collection.name.trim()).filter((name) => name.length > 0);
+    return names.length > 0 ? names : ['record'];
+  }, [collections]);
 
   const paneNavigator = (
     <div className="rounded-panel border border-subtle bg-elevated p-3">
@@ -1418,7 +2396,7 @@ const ProjectSpaceWorkspace = ({
       {activeTab === 'overview' ? (
         <section className="space-y-4">
           <header className="rounded-panel border border-subtle bg-elevated p-4">
-            <h1 className="heading-2 text-primary">{project.name}</h1>
+            <h2 className="heading-2 text-primary">{project.name}</h2>
             <p className="mt-1 text-sm text-muted">Overview shows project-wide timeline, calendar, and tasks.</p>
             <div className="mt-3 flex flex-wrap gap-2">
               {projectMembers.map((member) => (
@@ -1479,28 +2457,21 @@ const ProjectSpaceWorkspace = ({
           {overviewView === 'timeline' ? (
             <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Timeline</h2>
-              <ul className="mt-3 space-y-2">
-                {timeline.map((item) => (
-                  <li key={item.timeline_event_id} className="rounded-panel border border-border-muted p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-sm text-text">
-                        <span className="font-semibold text-primary">{item.event_type}</span>{' '}
-                        {typeof item.summary_json.message === 'string' ? item.summary_json.message : 'Activity event'}
-                      </p>
-                      <p className="text-xs text-muted">{new Date(item.created_at).toLocaleString()}</p>
-                    </div>
-                    {item.primary_entity_type === 'record' ? (
-                      <button
-                        type="button"
-                        className="mt-2 rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                        onClick={() => void openInspector(item.primary_entity_id)}
-                      >
-                        Open record
-                      </button>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+              <div className="mt-3">
+                <TimelineFeed
+                  clusters={timelineClusters}
+                  activeFilters={timelineFilters}
+                  isLoading={false}
+                  hasMore={false}
+                  onFilterToggle={toggleTimelineFilter}
+                  onLoadMore={() => {
+                    void refreshProjectData();
+                  }}
+                  onItemClick={(recordId) => {
+                    void openInspector(recordId);
+                  }}
+                />
+              </div>
             </section>
           ) : null}
 
@@ -1508,15 +2479,17 @@ const ProjectSpaceWorkspace = ({
             <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Calendar</h2>
               <div className="mt-3">
-                <CalendarModuleSkin
-                  events={calendarEvents}
-                  loading={calendarLoading}
-                  scope={calendarMode}
-                  onScopeChange={setCalendarMode}
-                  onOpenRecord={(recordId) => {
-                    void openInspector(recordId);
-                  }}
-                />
+                <Suspense fallback={<ModuleLoadingState label="Loading calendar module" rows={5} />}>
+                  <CalendarModuleSkin
+                    events={calendarEvents}
+                    loading={calendarLoading}
+                    scope={calendarMode}
+                    onScopeChange={setCalendarMode}
+                    onOpenRecord={(recordId) => {
+                      void openInspector(recordId);
+                    }}
+                  />
+                </Suspense>
               </div>
             </section>
           ) : null}
@@ -1696,64 +2669,72 @@ const ProjectSpaceWorkspace = ({
 
           {paneId && !hasRequestedPane ? (
             <AccessDeniedView message="Pane membership is required for this workspace." />
-          ) : activePane ? (
+          ) : (
             <>
               <WorkView
-                pane={activePane}
+                pane={activePane ?? null}
                 showWorkspaceDocPlaceholder={false}
                 onSelectPane={(nextPaneId) => {
                   navigate(`/projects/${project.project_id}/work/${nextPaneId}`);
                 }}
                 onUpdatePane={onUpdatePaneFromWorkView}
+                onOpenRecord={(recordId) => {
+                  void openInspector(recordId);
+                }}
+                moduleRuntime={workViewModuleRuntime}
               />
-              {recordsError ? (
-                <InlineNotice variant="danger" title="Views and records unavailable">
-                  {recordsError}
-                </InlineNotice>
-              ) : null}
+              {activePane ? (
+                <>
+                  {recordsError ? (
+                    <InlineNotice variant="danger" title="Views and records unavailable">
+                      {recordsError}
+                    </InlineNotice>
+                  ) : null}
 
-              <section className="rounded-panel border border-subtle bg-elevated p-4">
+                  <section className="rounded-panel border border-subtle bg-elevated p-4">
                 <h3 className="heading-3 text-primary">Workspace Doc</h3>
                 {collabSession ? (
                   <>
-                    <CollaborativeLexicalEditor
-                      noteId={collabSession.roomId}
-                      initialLexicalState={defaultLexicalState}
-                      collaborationSession={collabSession}
-                      userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
-                      editable
-                      onDocumentChange={onDocEditorChange}
-                      onSelectedNodeChange={setSelectedDocNodeKey}
-                      focusNodeKey={pendingDocFocusNodeKey}
-                      onNodeFocused={() => setPendingDocFocusNodeKey(null)}
-                      pendingMentionInsert={pendingDocMentionInsert}
-                      onMentionInserted={(insertId) => {
-                        if (pendingDocMentionInsert?.insert_id === insertId) {
-                          setPendingDocMentionInsert(null);
-                        }
-                      }}
-                      pendingViewEmbedInsert={pendingViewEmbedInsert}
-                      onViewEmbedInserted={(insertId) => {
-                        if (pendingViewEmbedInsert?.insert_id === insertId) {
-                          setPendingViewEmbedInsert(null);
-                        }
-                      }}
-                      pendingAssetEmbed={pendingDocAssetEmbed}
-                      onAssetEmbedApplied={(embedId) => {
-                        if (pendingDocAssetEmbed?.embed_id === embedId) {
-                          setPendingDocAssetEmbed(null);
-                        }
-                      }}
-                      viewEmbedRuntime={{
-                        accessToken,
-                        onOpenRecord: (recordId) => {
-                          void openInspector(recordId);
-                        },
-                        onOpenView: () => {
-                          navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
-                        },
-                      }}
-                    />
+                    <Suspense fallback={<ModuleLoadingState label="Loading collaborative editor" rows={8} />}>
+                      <CollaborativeLexicalEditor
+                        noteId={collabSession.roomId}
+                        initialLexicalState={defaultLexicalState}
+                        collaborationSession={collabSession}
+                        userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
+                        editable
+                        onDocumentChange={onDocEditorChange}
+                        onSelectedNodeChange={setSelectedDocNodeKey}
+                        focusNodeKey={pendingDocFocusNodeKey}
+                        onNodeFocused={() => setPendingDocFocusNodeKey(null)}
+                        pendingMentionInsert={pendingDocMentionInsert}
+                        onMentionInserted={(insertId) => {
+                          if (pendingDocMentionInsert?.insert_id === insertId) {
+                            setPendingDocMentionInsert(null);
+                          }
+                        }}
+                        pendingViewEmbedInsert={pendingViewEmbedInsert}
+                        onViewEmbedInserted={(insertId) => {
+                          if (pendingViewEmbedInsert?.insert_id === insertId) {
+                            setPendingViewEmbedInsert(null);
+                          }
+                        }}
+                        pendingAssetEmbed={pendingDocAssetEmbed}
+                        onAssetEmbedApplied={(embedId) => {
+                          if (pendingDocAssetEmbed?.embed_id === embedId) {
+                            setPendingDocAssetEmbed(null);
+                          }
+                        }}
+                        viewEmbedRuntime={{
+                          accessToken,
+                          onOpenRecord: (recordId) => {
+                            void openInspector(recordId);
+                          },
+                          onOpenView: () => {
+                            navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
+                          },
+                        }}
+                      />
+                    </Suspense>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <MentionPicker
                         accessToken={accessToken}
@@ -1807,9 +2788,9 @@ const ProjectSpaceWorkspace = ({
                 ) : (
                   <p className="mt-2 text-sm text-muted">Pane doc unavailable.</p>
                 )}
-              </section>
+                  </section>
 
-              <div className="rounded-panel border border-subtle bg-elevated p-4">
+                  <div className="rounded-panel border border-subtle bg-elevated p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-muted">
                     Selected block: <span className="font-semibold text-primary">{selectedDocNodeKey || 'none'}</span>
@@ -1825,9 +2806,9 @@ const ProjectSpaceWorkspace = ({
                     Comment on block
                   </button>
                 </div>
-              </div>
+                  </div>
 
-              <CommentRail
+                  <CommentRail
                 comments={docComments}
                 orphanedComments={orphanedDocComments}
                 onToggleStatus={(commentId, status) => {
@@ -1836,9 +2817,9 @@ const ProjectSpaceWorkspace = ({
                 onJumpToComment={onJumpToDocComment}
                 showResolved={showResolvedDocComments}
                 onToggleShowResolved={() => setShowResolvedDocComments((current) => !current)}
-              />
+                  />
 
-              <Dialog open={docCommentComposerOpen} onOpenChange={onDocCommentDialogOpenChange}>
+                  <Dialog open={docCommentComposerOpen} onOpenChange={onDocCommentDialogOpenChange}>
                 <DialogContent>
                   <DialogHeader>
                     <DialogTitle>Comment on block</DialogTitle>
@@ -1862,15 +2843,9 @@ const ProjectSpaceWorkspace = ({
                   />
                 </DialogContent>
               </Dialog>
-
+                </>
+              ) : null}
             </>
-          ) : (
-            <section className="rounded-panel border border-subtle bg-elevated p-4">
-              <p className="text-sm text-muted">
-                No panes are currently available for your membership. Create first pane using the form above, or ask a project owner to grant pane
-                access.
-              </p>
-            </section>
           )}
         </section>
       ) : null}
@@ -1884,7 +2859,7 @@ const ProjectSpaceWorkspace = ({
                 <li key={notification.notification_id} className="rounded-panel border border-border-muted p-3">
                   <p className="text-sm text-text">
                     <span className="font-semibold text-primary">{notification.reason}</span>{' '}
-                    {typeof notification.payload_json.message === 'string'
+                    {typeof notification.payload_json?.message === 'string'
                       ? notification.payload_json.message
                       : `Entity ${notification.entity_type}:${notification.entity_id}`}
                   </p>
@@ -1959,39 +2934,15 @@ const ProjectSpaceWorkspace = ({
             ) : null}
           </article>
 
-          <article className="rounded-panel border border-subtle bg-elevated p-4">
-            <h2 className="heading-3 text-primary">Automation Builder (Scaffold)</h2>
-            <form onSubmit={onCreateAutomationRule}>
-              <button
-                type="submit"
-                className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
-              >
-                Create sample rule
-              </button>
-            </form>
-            <div className="mt-3 grid gap-3 md:grid-cols-2">
-              <section>
-                <h3 className="text-sm font-semibold text-primary">Rules</h3>
-                <ul className="mt-2 space-y-2">
-                  {automationRules.map((rule) => (
-                    <li key={rule.automation_rule_id} className="rounded-panel border border-border-muted p-2 text-sm text-muted">
-                      {rule.name} · {rule.enabled ? 'enabled' : 'disabled'}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-              <section>
-                <h3 className="text-sm font-semibold text-primary">Runs</h3>
-                <ul className="mt-2 space-y-2">
-                  {automationRuns.map((run) => (
-                    <li key={run.automation_run_id} className="rounded-panel border border-border-muted p-2 text-sm text-muted">
-                      {run.status} · {new Date(run.started_at).toLocaleString()}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            </div>
-          </article>
+          <AutomationBuilder
+            rules={automationRules}
+            runs={automationRuns}
+            availableRecordTypes={availableRecordTypes}
+            onCreateRule={onCreateAutomationRule}
+            onUpdateRule={onUpdateAutomationRule}
+            onDeleteRule={onDeleteAutomationRule}
+            onToggleRule={onToggleAutomationRule}
+          />
         </section>
       ) : null}
 
@@ -2035,13 +2986,66 @@ const ProjectSpaceWorkspace = ({
 
               <section className="rounded-panel border border-border-muted p-3">
                 <h3 className="text-sm font-semibold text-primary">Attachments</h3>
-                <ul className="mt-2 space-y-1">
-                  {inspectorRecord.attachments.map((attachment) => (
-                    <li key={attachment.attachment_id} className="text-sm text-muted">
-                      {attachment.name} ({attachment.mime_type})
-                    </li>
-                  ))}
-                </ul>
+                {inspectorRecord.attachments.length > 0 ? (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex flex-wrap gap-1">
+                      {inspectorRecord.attachments.map((attachment) => {
+                        const selected = selectedAttachmentId === attachment.attachment_id;
+                        return (
+                          <button
+                            key={attachment.attachment_id}
+                            type="button"
+                            onClick={() => setSelectedAttachmentId(attachment.attachment_id)}
+                            aria-pressed={selected}
+                            className="rounded-control border px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                            style={{
+                              borderColor: selected ? 'var(--color-primary)' : 'var(--color-border-muted)',
+                              color: selected ? 'var(--color-text)' : 'var(--color-muted)',
+                              background: selected ? 'color-mix(in srgb, var(--color-primary) 10%, transparent)' : 'transparent',
+                            }}
+                          >
+                            {attachment.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {selectedAttachmentId ? (
+                      <FileInspectorActionBar
+                        fileName={
+                          inspectorRecord.attachments.find((attachment) => attachment.attachment_id === selectedAttachmentId)?.name ||
+                          'Attachment'
+                        }
+                        downloadUrl={
+                          inspectorRecord.attachments.find((attachment) => attachment.attachment_id === selectedAttachmentId)?.proxy_url || ''
+                        }
+                        shareableLink={
+                          inspectorRecord.attachments.find((attachment) => attachment.attachment_id === selectedAttachmentId)?.proxy_url || ''
+                        }
+                        panes={panes.map((pane) => ({ id: pane.pane_id, name: pane.name }))}
+                        onRename={(nextName) => {
+                          void onRenameInspectorAttachment(selectedAttachmentId, nextName);
+                        }}
+                        onMove={(paneIdToMove) => {
+                          void onMoveInspectorAttachment(selectedAttachmentId, paneIdToMove);
+                        }}
+                        onRemove={() => {
+                          void onDetachInspectorAttachment(selectedAttachmentId);
+                        }}
+                      />
+                    ) : null}
+
+                    <ul className="space-y-1">
+                      {inspectorRecord.attachments.map((attachment) => (
+                        <li key={attachment.attachment_id} className="text-sm text-muted">
+                          {attachment.name} ({attachment.mime_type})
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-sm text-muted">No attachments yet.</p>
+                )}
                 <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={onAttachFile}>
                   <input name="attachment-file" type="file" className="text-xs text-muted" aria-label="Attach file" />
                   <button
@@ -2169,17 +3173,26 @@ export const ProjectSpacePage = ({ activeTab }: ProjectSpacePageProps) => {
       return;
     }
 
-    const [nextProject, nextPanes, nextMembers, nextTimeline] = await Promise.all([
+    const [nextProject, nextPanes, nextTimeline, nextMembersResult] = await Promise.all([
       getProject(accessToken, projectId),
       listPanes(accessToken, projectId),
-      listProjectMembers(accessToken, projectId),
       listTimeline(accessToken, projectId),
+      listProjectMembers(accessToken, projectId)
+        .then((members) => ({ members, error: null as string | null }))
+        .catch((membersError) => ({
+          members: [] as HubProjectMember[],
+          error: membersError instanceof Error ? membersError.message : 'Failed to load project members.',
+        })),
     ]);
 
     setProject(nextProject);
     setPanes(nextPanes.sort((a, b) => a.sort_order - b.sort_order));
-    setProjectMembers(nextMembers);
+    setProjectMembers(nextMembersResult.members);
     setTimeline(nextTimeline);
+
+    if (nextMembersResult.error) {
+      console.warn('Project members unavailable:', nextMembersResult.error);
+    }
   }, [accessToken, projectId]);
 
   useEffect(() => {

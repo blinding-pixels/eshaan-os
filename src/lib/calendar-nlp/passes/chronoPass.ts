@@ -7,6 +7,7 @@ import {
   addFieldSpan,
   formatDateInTimezone,
   getZonedDateTimeParts,
+  isValidCalendarDate,
   isSpanAvailable,
   maskMatch,
   replaceWithSameLength,
@@ -909,9 +910,15 @@ const applyMonthDayFallback = (ctx: ParseContext): void => {
     if (!Number.isInteger(year) || year < 1000) {
       year = localNow.year;
     }
+    if (!isValidCalendarDate(year, month, day)) {
+      continue;
+    }
 
     let iso = toIsoDate(year, month, day);
     if (!match[3] && iso < todayISO) {
+      if (!isValidCalendarDate(year + 1, month, day)) {
+        continue;
+      }
       iso = toIsoDate(year + 1, month, day);
     }
 

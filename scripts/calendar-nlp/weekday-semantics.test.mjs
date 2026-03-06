@@ -50,3 +50,14 @@ test('weekday semantics: this monday does not go backward', () => {
   );
   assert.ok(fallbackNote);
 });
+
+test('weekday extraction remains stable across locales', () => {
+  const result = parseEventInput('next sunday', {
+    now: '2026-02-25T12:00:00-05:00',
+    timezone: 'America/New_York',
+    locale: 'fr-FR',
+    debug: true,
+  });
+
+  assert.equal(result.fields.date, '2026-03-01');
+});

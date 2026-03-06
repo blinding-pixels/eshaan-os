@@ -19,7 +19,7 @@ interface DurationRule {
 const DURATION_RULES: DurationRule[] = [
   {
     id: 'duration.for_numeric_unit',
-    regex: /\bfor\s+(\d+(?:\.\d+)?)\s*(hours?|hrs?|hr|h|minutes?|mins?|min|m)\b/gi,
+    regex: /\bfor\s+(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m)\b/gi,
     confidence: 0.94,
     extract: (match) => parseDurationToMinutes(match[1] || '', match[2] || ''),
     note: 'explicit numeric duration after for',

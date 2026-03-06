@@ -76,7 +76,7 @@ export const ModuleGrid = ({
                 </button>
               </div>
             </div>
-            <div className="mt-3 text-sm text-muted">
+            <div className="mt-3">
               {renderModuleBody ? renderModuleBody(module) : `Module: ${module.module_type}`}
             </div>
           </article>

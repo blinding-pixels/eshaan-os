@@ -142,6 +142,18 @@ const createRegressionWorkspace = async (runtimeSeed: {
   embedViewName: string;
 }> => {
   const runId = `pw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const defaultPaneLayout = {
+    modules_enabled: true,
+    workspace_enabled: true,
+    doc_binding_mode: 'owned',
+    modules: [
+      {
+        module_type: 'table',
+        size_tier: 'L',
+        lens: 'project',
+      },
+    ],
+  };
 
   let projectId = runtimeSeed.preferredProjectId;
   if (!projectId) {
@@ -183,6 +195,7 @@ const createRegressionWorkspace = async (runtimeSeed: {
       body: JSON.stringify({
         name: `E2E Shared ${runId}`,
         member_user_ids: [runtimeSeed.userAId, runtimeSeed.userBId],
+        layout_config: defaultPaneLayout,
       }),
     },
   );
@@ -196,6 +209,7 @@ const createRegressionWorkspace = async (runtimeSeed: {
       body: JSON.stringify({
         name: `E2E Private ${runId}`,
         member_user_ids: [runtimeSeed.userAId],
+        layout_config: defaultPaneLayout,
       }),
     },
   );
@@ -330,7 +344,7 @@ const signInAs = async (page: Page, accessToken: string): Promise<void> => {
     && !url.searchParams.has('code')
     && !url.searchParams.has('state')
   ), { timeout: 30_000 });
-  await expect(page.getByRole('heading', { name: 'Projects', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Hub Home|Projects/i, level: 1 })).toBeVisible();
 };
 
 test.describe.serial('Project Space Playwright regressions', () => {
@@ -427,9 +441,13 @@ test.describe.serial('Project Space Playwright regressions', () => {
       `/projects/${encodeURIComponent(runtime.regressionProjectId)}/work/${encodeURIComponent(runtime.sharedPaneId)}`,
     );
 
+    const addTableModuleButton = page.getByRole('button', { name: 'Add module: table' });
     const tableModule = page.getByLabel('Table module').first();
+    if ((await tableModule.count()) === 0 && (await addTableModuleButton.count()) > 0) {
+      await addTableModuleButton.first().click();
+    }
     await expect(tableModule).toBeVisible();
-    const openRecordButtons = tableModule.getByTestId('open-record-button');
+    const openRecordButtons = tableModule.locator('[data-testid^="open-record-button-"]');
     const openRecordCount = await openRecordButtons.count();
     expect(openRecordCount, 'Expected at least two records in the table module.').toBeGreaterThanOrEqual(2);
 
@@ -448,7 +466,7 @@ test.describe.serial('Project Space Playwright regressions', () => {
       await expect(existingRelationRemove).toHaveCount(0);
     }
 
-    await inspectorDialog.getByTestId('relation-picker-trigger').click();
+    await inspectorDialog.getByRole('button', { name: 'Add relation' }).click();
     const relationSearch = page.getByLabel('Search target record');
     await expect(relationSearch).toBeVisible();
     await relationSearch.fill(targetRecordTitle);
@@ -459,7 +477,8 @@ test.describe.serial('Project Space Playwright regressions', () => {
     await expect(targetOption).toBeVisible();
     await targetOption.click();
 
-    const addRelationConfirm = page.getByTestId('relation-picker-confirm');
+    const relationDialog = page.getByRole('dialog').filter({ hasText: 'Relation field' }).last();
+    const addRelationConfirm = relationDialog.getByRole('button', { name: 'Add' });
     await expect(addRelationConfirm).toBeEnabled();
     await addRelationConfirm.click();
 
@@ -494,6 +513,6 @@ test.describe.serial('Project Space Playwright regressions', () => {
     await expect(openButton).toBeFocused();
     await page.keyboard.press('Enter');
 
-    await expect(page.getByText(`View: ${runtime.embedViewName}`)).toBeVisible();
+    await expect(embedBlock.getByText(runtime.embedViewName)).toBeVisible();
   });
 });

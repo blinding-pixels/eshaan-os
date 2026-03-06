@@ -108,7 +108,7 @@ export const CalendarTab = ({
             )}
           >
             {user.id !== 'all' ? (
-              <span className={cn('h-2 w-2 rounded-full', collaboratorToneById[user.id] ?? 'bg-slate-300')} aria-hidden="true" />
+              <span className={cn('h-2 w-2 rounded-full', collaboratorToneById[user.id] ?? 'bg-muted')} aria-hidden="true" />
             ) : null}
             {user.label}
           </button>

@@ -7,7 +7,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-focus-ring);
+  outline: 3px solid var(--color-primary);
   outline-offset: 2px;
   box-shadow: var(--shadow-focus-ring);
 }
@@ -118,4 +118,30 @@ body {
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+@keyframes sparkle-out {
+  0% {
+    transform: translate(-50%, 0) rotate(var(--angle)) translateY(0);
+    opacity: 0.6;
+  }
+  100% {
+    transform: translate(-50%, 0) rotate(var(--angle)) translateY(calc(-1 * var(--travel)));
+    opacity: 0;
+  }
+}
+
+@keyframes fade-in-out {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
