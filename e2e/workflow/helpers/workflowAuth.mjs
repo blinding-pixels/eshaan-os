@@ -10,6 +10,26 @@ import { requireWorkflowAccounts, workflowConfig } from './workflowEnv.mjs';
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
 let mintedTokens = null;
+const JWT_PATTERN = /eyJ[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+/g;
+const TOKEN_ASSIGNMENT_PATTERN = /(TOKEN_[A-Z_]+=)([^\s]+)/g;
+const ACCESS_TOKEN_JSON_PATTERN = /("access_token"\s*:\s*")([^"]+)"/g;
+const BEARER_PATTERN = /(Bearer\s+)([^\s]+)/gi;
+const MAX_ERROR_DETAIL_CHARS = 2_000;
+
+const redactSecrets = (value, secrets = []) => {
+  let output = String(value || '');
+  output = output.replace(JWT_PATTERN, '[REDACTED_JWT]');
+  output = output.replace(TOKEN_ASSIGNMENT_PATTERN, '$1[REDACTED_SECRET]');
+  output = output.replace(ACCESS_TOKEN_JSON_PATTERN, '$1[REDACTED_SECRET]"');
+  output = output.replace(BEARER_PATTERN, '$1[REDACTED_SECRET]');
+  for (const secretRaw of secrets) {
+    const secret = String(secretRaw || '').trim();
+    if (secret) {
+      output = output.split(secret).join('[REDACTED_SECRET]');
+    }
+  }
+  return output.length > MAX_ERROR_DETAIL_CHARS ? `${output.slice(0, MAX_ERROR_DETAIL_CHARS)}...[truncated]` : output;
+};
 
 const parseEnvLine = (line) => {
   const trimmed = String(line || '').trim();
@@ -65,8 +85,18 @@ const mintWorkflowTokens = () => {
         maxBuffer: 2 * 1024 * 1024,
       });
     } catch (error) {
-      const stdout = error && typeof error === 'object' && 'stdout' in error ? String(error.stdout || '').trim() : '';
-      const stderr = error && typeof error === 'object' && 'stderr' in error ? String(error.stderr || '').trim() : '';
+      const secrets = [
+        workflowConfig.accountA.email,
+        workflowConfig.accountA.password,
+        workflowConfig.accountB.email,
+        workflowConfig.accountB.password,
+      ];
+      const stdout = error && typeof error === 'object' && 'stdout' in error
+        ? redactSecrets(String(error.stdout || '').trim(), secrets)
+        : '';
+      const stderr = error && typeof error === 'object' && 'stderr' in error
+        ? redactSecrets(String(error.stderr || '').trim(), secrets)
+        : '';
       const details = [stdout ? `stdout=${stdout}` : '', stderr ? `stderr=${stderr}` : ''].filter(Boolean).join(' ');
       throw new Error(`Token mint script execution failed.${details ? ` ${details}` : ''}`);
     }

@@ -105,6 +105,14 @@ Access is invite-only at the hub policy layer.
   - Run: `npm run smoke:mint-tokens`
   - This writes `.env.contract-smoke.tokens.local` with `TOKEN_A` and `TOKEN_B`.
 
+## Playwright E2E (Opt-in)
+
+- Install once: `npx playwright install`
+- Regression suite (explicit opt-in):
+  - `PLAYWRIGHT_E2E_ENABLED=true BASE_URL=http://127.0.0.1:5173 npm run test:e2e`
+- Workflow suite (extra explicit opt-in because it mints auth tokens):
+  - `PLAYWRIGHT_E2E_ENABLED=true PLAYWRIGHT_WORKFLOW_ENABLED=true BASE_URL=http://127.0.0.1:5173 npm run test:e2e:workflow`
+
 ## Change Log Policy
 
 - For any task that touches more than one file, add a short summary entry to `working files/change-log.md`.
