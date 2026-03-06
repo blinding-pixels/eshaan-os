@@ -36,8 +36,8 @@ export const ModuleEmptyState = ({
   description?: string;
   className?: string;
 }) => (
-  <div className={cn('rounded-panel border border-subtle bg-surface p-5 text-center', className)}>
-    <p className="text-sm font-semibold text-text">{title}</p>
+  <div role="status" aria-live="polite" className={cn('rounded-panel border border-subtle bg-surface p-5 text-center', className)}>
+    <h4 className="text-sm font-semibold text-text">{title}</h4>
     {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
   </div>
 );

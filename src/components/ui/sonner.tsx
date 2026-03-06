@@ -4,7 +4,10 @@ export const Toaster = () => (
   <Sonner
     theme="dark"
     richColors
+    closeButton
+    visibleToasts={3}
     toastOptions={{
+      duration: 4500,
       classNames: {
         toast:
           'rounded-panel border border-border-muted bg-elevated text-text shadow-soft',
@@ -18,6 +21,8 @@ export const Toaster = () => (
           'rounded-control border border-subtle bg-accent px-2 py-1 text-xs font-semibold text-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
         cancelButton:
           'rounded-control border border-subtle bg-surface px-2 py-1 text-xs font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
+        closeButton:
+          'rounded-control border border-subtle bg-surface text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring',
       },
     }}
   />

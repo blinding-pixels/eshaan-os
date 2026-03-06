@@ -28,14 +28,15 @@ export const InlineNotice = ({
   className?: string;
 }) => {
   const [dismissed, setDismissed] = useState(false);
-  const role = useMemo(() => (variant === 'danger' ? 'alert' : 'note'), [variant]);
+  const role = useMemo(() => (variant === 'danger' || variant === 'warning' ? 'alert' : 'status'), [variant]);
+  const ariaLive = role === 'alert' ? 'assertive' : 'polite';
 
   if (dismissed) {
     return null;
   }
 
   return (
-    <div role={role} className={cn('rounded-panel border p-3', toneClasses[variant], className)}>
+    <div role={role} aria-live={ariaLive} aria-atomic="true" className={cn('rounded-panel border p-3', toneClasses[variant], className)}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           {title ? <p className="text-sm font-semibold">{title}</p> : null}
