@@ -203,8 +203,8 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
       const next = await listNotifications(accessToken);
       return next.map((entry) => {
         const payloadMessage =
-          typeof entry.payload_json?.message === 'string'
-            ? entry.payload_json.message
+          typeof entry.payload?.message === 'string'
+            ? entry.payload.message
             : `Entity ${entry.entity_type}:${entry.entity_id}`;
         return {
           id: entry.notification_id,

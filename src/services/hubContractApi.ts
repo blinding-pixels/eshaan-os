@@ -1034,7 +1034,7 @@ export const listNotifications = async (
     reason: string;
     entity_type: string;
     entity_id: string;
-    payload_json: Record<string, unknown>;
+    payload: Record<string, unknown>;
     read_at: string | null;
     created_at: string;
   }>
@@ -1047,7 +1047,7 @@ export const listNotifications = async (
       reason: string;
       entity_type: string;
       entity_id: string;
-      payload_json: Record<string, unknown>;
+      payload: Record<string, unknown>;
       read_at: string | null;
       created_at: string;
     }>;
@@ -1079,7 +1079,7 @@ export const getHubHome = async (
     reason: string;
     entity_type: string;
     entity_id: string;
-    payload_json: Record<string, unknown>;
+    payload: Record<string, unknown>;
     read_at: string | null;
     created_at: string;
   }>;
@@ -1109,7 +1109,7 @@ export const getHubHome = async (
         reason: string;
         entity_type: string;
         entity_id: string;
-        payload_json: Record<string, unknown>;
+        payload: Record<string, unknown>;
         read_at: string | null;
         created_at: string;
       }>;

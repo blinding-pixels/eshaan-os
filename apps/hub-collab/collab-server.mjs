@@ -501,7 +501,9 @@ wss.on('connection', async (ws, request, context) => {
 
   state.projectId = projectId;
   state.paneId = paneId;
-  state.lastKnownToken = token;
+  if (canEdit) {
+    state.lastKnownToken = token;
+  }
 
   try {
     await loadDocSnapshot(state, token);
@@ -533,13 +535,23 @@ wss.on('connection', async (ws, request, context) => {
     const decoder = decoding.createDecoder(message);
     const messageType = decoding.readVarUint(decoder);
 
-    if (messageType === messageSync) {
-      handleSyncMessage(state, ws, decoder);
-      return;
-    }
+    try {
+      if (messageType === messageSync) {
+        handleSyncMessage(state, ws, decoder);
+        return;
+      }
 
-    if (messageType === messageAwareness) {
-      handleAwarenessMessage(state, ws, decoder);
+      if (messageType === messageAwareness) {
+        handleAwarenessMessage(state, ws, decoder);
+      }
+    } catch (error) {
+      const clientMeta = state.clients.get(ws);
+      console.warn(
+        `[hub-collab] failed to process websocket message for doc ${docId} client ${clientMeta?.userId || 'unknown'}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      ws.close(1008, 'invalid_sync_message');
     }
   });
 

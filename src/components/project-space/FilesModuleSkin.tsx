@@ -207,18 +207,18 @@ const DropZone = ({ compact, onFiles, readOnly = false }: { compact?: boolean; o
   return (
     <div
       onDragOver={(event) => {
+        event.preventDefault();
         if (readOnly) {
           return;
         }
-        event.preventDefault();
         setDragOver(true);
       }}
       onDragLeave={() => setDragOver(false)}
       onDrop={(event) => {
+        event.preventDefault();
         if (readOnly) {
           return;
         }
-        event.preventDefault();
         setDragOver(false);
         readFiles(event.dataTransfer.files);
       }}
@@ -341,7 +341,9 @@ const FilesModuleSmall = ({
 
       <div className="flex flex-col gap-[2px]">
         {visible.length === 0 ? (
-          <p className="m-0 py-sm text-center text-xs text-muted">{query ? 'No files match' : 'Add files to this pane'}</p>
+          <p className="m-0 py-sm text-center text-xs text-muted">
+            {query ? 'No files match' : readOnly ? 'No files in this pane (read-only)' : 'Add files to this pane'}
+          </p>
         ) : null}
         {visible.map((file) => (
           <FileRow key={file.id} file={file} onOpen={onOpenFile} />
@@ -386,7 +388,11 @@ const FilesModuleMedium = ({
       </div>
 
       <div role="list" aria-label="Files" className="flex flex-col gap-[2px]">
-        {sorted.length === 0 ? <p className="m-0 py-lg text-center text-sm text-muted">Add files to this pane</p> : null}
+        {sorted.length === 0 ? (
+          <p className="m-0 py-lg text-center text-sm text-muted">
+            {readOnly ? 'No files in this pane (read-only)' : 'Add files to this pane'}
+          </p>
+        ) : null}
         {sorted.map((file) => (
           <div role="listitem" key={file.id}>
             <FileRow file={file} onOpen={onOpenFile} />
@@ -438,7 +444,9 @@ const FilesModuleLarge = ({
       </div>
 
       {visible.length === 0 ? (
-        <p className="m-0 py-xl text-center text-sm text-muted">{filterKey === 'all' ? 'Add files to this pane' : `No ${filterKey} files`}</p>
+        <p className="m-0 py-xl text-center text-sm text-muted">
+          {filterKey === 'all' ? (readOnly ? 'No files in this pane (read-only)' : 'Add files to this pane') : `No ${filterKey} files`}
+        </p>
       ) : (
         <div role="list" aria-label="Files" className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-sm">
           {visible.map((file) => {

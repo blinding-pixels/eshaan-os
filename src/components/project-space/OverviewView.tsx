@@ -247,6 +247,37 @@ export const OverviewView = ({
             />
           </div>
         ) : null}
+
+        {activeView === 'kanban' ? (
+          <div id="overview-panel-kanban" role="tabpanel" aria-labelledby="overview-view-kanban" className="mt-4">
+            <Card className="space-y-3 p-4">
+              <div>
+                <p className="text-sm font-semibold text-text">Kanban overview</p>
+                <p className="mt-1 text-sm text-muted">This legacy overview view now exposes a board summary instead of a blank panel.</p>
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
+                {[
+                  { label: 'Backlog', items: tasks.slice(0, 1) },
+                  { label: 'In Progress', items: tasks.slice(1, 2) },
+                  { label: 'Done', items: tasks.slice(2) },
+                ].map((column) => (
+                  <div key={column.label} className="rounded-panel border border-border-muted bg-surface p-3">
+                    <p className="text-xs font-bold uppercase tracking-wide text-muted">{column.label}</p>
+                    <div className="mt-3 space-y-2">
+                      {column.items.length === 0 ? <p className="text-sm text-muted">No cards</p> : null}
+                      {column.items.map((task) => (
+                        <div key={task.id} className="rounded-control border border-border-muted bg-surface-elevated p-2">
+                          <p className="text-sm font-medium text-text">{task.label}</p>
+                          <p className="mt-1 text-xs text-muted">{task.dueLabel}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
+        ) : null}
       </Card>
     </section>
   );

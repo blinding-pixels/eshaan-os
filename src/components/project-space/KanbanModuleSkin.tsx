@@ -81,6 +81,7 @@ const readStringField = (record: HubRecordSummary, fieldId: string | null | unde
 const SortableCard = ({
   record,
   canMove,
+  readOnly = false,
   metadataFieldIds,
   currentGroupValue,
   onOpenRecord,
@@ -89,6 +90,7 @@ const SortableCard = ({
 }: {
   record: HubRecordSummary;
   canMove: boolean;
+  readOnly?: boolean;
   metadataFieldIds?: { priority?: string | null; assignee?: string | null; dueDate?: string | null };
   currentGroupValue: string;
   onOpenRecord: (recordId: string) => void;
@@ -178,7 +180,7 @@ const SortableCard = ({
           </select>
         </label>
       ) : (
-        <p className="mt-2 text-[11px] text-muted">Grouping is not configured for this view.</p>
+        <p className="mt-2 text-[11px] text-muted">{readOnly ? 'This board is read-only.' : 'Grouping is not configured for this view.'}</p>
       )}
     </div>
   );
@@ -187,6 +189,7 @@ const SortableCard = ({
 const KanbanColumn = ({
   group,
   canMove,
+  readOnly = false,
   metadataFieldIds,
   onOpenRecord,
   groupOptions,
@@ -194,6 +197,7 @@ const KanbanColumn = ({
 }: {
   group: KanbanModuleGroup;
   canMove: boolean;
+  readOnly?: boolean;
   metadataFieldIds?: { priority?: string | null; assignee?: string | null; dueDate?: string | null };
   onOpenRecord: (recordId: string) => void;
   groupOptions: KanbanGroupOption[];
@@ -227,6 +231,7 @@ const KanbanColumn = ({
               key={record.record_id}
               record={record}
               canMove={canMove}
+              readOnly={readOnly}
               metadataFieldIds={metadataFieldIds}
               currentGroupValue={group.id === UNASSIGNED_ID ? '' : group.id}
               onOpenRecord={onOpenRecord}
@@ -324,6 +329,7 @@ export const KanbanModuleSkin = ({
               key={group.id}
               group={group}
               canMove={canMove}
+              readOnly={readOnly}
               metadataFieldIds={metadataFieldIds}
               onOpenRecord={onOpenRecord}
               groupOptions={groupOptions}

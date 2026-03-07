@@ -796,7 +796,7 @@ const ProjectSpaceWorkspace = ({
       reason: string;
       entity_type: string;
       entity_id: string;
-      payload_json: Record<string, unknown>;
+      payload: Record<string, unknown>;
       read_at: string | null;
       created_at: string;
     }>
@@ -834,6 +834,7 @@ const ProjectSpaceWorkspace = ({
   const [pendingPaneFilesByPaneId, setPendingPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
   const [trackedPaneFilesByPaneId, setTrackedPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
   const fileUploadTimersRef = useRef<Record<string, number>>({});
+  const pendingAssetRootRef = useRef<Promise<string> | null>(null);
 
   const activePane = useMemo(
     () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
@@ -1086,21 +1087,6 @@ const ProjectSpaceWorkspace = ({
       navigate(query ? `${nextPath}?${query}` : nextPath, { replace: true });
     }
   }, [activePane, activeTab, hasRequestedPane, navigate, paneId, project.project_id, searchParams]);
-
-  useEffect(() => {
-    if (activeTab === 'overview') {
-      setSearchParams((current) => {
-        const next = new URLSearchParams(current);
-        next.set('view', overviewView);
-        if (overviewView === 'kanban' && overviewKanbanViewId) {
-          next.set('kanban_view_id', overviewKanbanViewId);
-        } else {
-          next.delete('kanban_view_id');
-        }
-        return next;
-      }, { replace: true });
-    }
-  }, [activeTab, overviewKanbanViewId, overviewView, setSearchParams]);
 
   useEffect(() => {
     lastDocSnapshotHashRef.current = '';
@@ -2176,17 +2162,35 @@ const ProjectSpaceWorkspace = ({
       return existing.asset_root_id;
     }
 
-    const created = await createAssetRoot(accessToken, project.project_id, {
-      provider: 'nextcloud',
-      root_path: `/Projects/${slugifyPathSegment(project.name)}-${project.project_id.slice(-6)}`,
-    });
-    const nextRoots = await listAssetRoots(accessToken, project.project_id);
-    setAssetRoots(nextRoots);
-    return created.asset_root_id;
+    if (pendingAssetRootRef.current) {
+      return pendingAssetRootRef.current;
+    }
+
+    pendingAssetRootRef.current = (async () => {
+      const refreshedRoots = await listAssetRoots(accessToken, project.project_id);
+      if (refreshedRoots[0]) {
+        setAssetRoots(refreshedRoots);
+        return refreshedRoots[0].asset_root_id;
+      }
+
+      const created = await createAssetRoot(accessToken, project.project_id, {
+        provider: 'nextcloud',
+        root_path: `/Projects/${slugifyPathSegment(project.name)}-${project.project_id.slice(-6)}`,
+      });
+      const nextRoots = await listAssetRoots(accessToken, project.project_id);
+      setAssetRoots(nextRoots);
+      return nextRoots[0]?.asset_root_id || created.asset_root_id;
+    })();
+
+    try {
+      return await pendingAssetRootRef.current;
+    } finally {
+      pendingAssetRootRef.current = null;
+    }
   }, [accessToken, assetRoots, project.name, project.project_id]);
 
   const refreshTrackedProjectFiles = useCallback(async () => {
-    const files = await listTrackedFiles(accessToken, project.project_id, { scope: 'all' });
+    const files = await listTrackedFiles(accessToken, project.project_id, { scope: 'project' });
     setTrackedProjectFiles(files.map(trackedFileToModuleItem));
   }, [accessToken, project.project_id]);
 
@@ -2546,7 +2550,7 @@ const ProjectSpaceWorkspace = ({
 
   const projectFiles = useMemo(
     () =>
-      [...pendingProjectFiles, ...Object.values(pendingPaneFilesByPaneId).flat(), ...trackedProjectFiles]
+      [...pendingProjectFiles, ...trackedProjectFiles]
         .sort((left, right) => {
           const leftTime = left.uploadedAtTimestamp ?? Number(new Date(left.uploadedAt));
           const rightTime = right.uploadedAtTimestamp ?? Number(new Date(right.uploadedAt));
@@ -2554,7 +2558,7 @@ const ProjectSpaceWorkspace = ({
           const safeRight = Number.isFinite(rightTime) ? rightTime : Number.NEGATIVE_INFINITY;
           return safeRight - safeLeft;
         }),
-    [pendingPaneFilesByPaneId, pendingProjectFiles, trackedProjectFiles],
+    [pendingProjectFiles, trackedProjectFiles],
   );
 
   const timelineClusters = useMemo<TimelineCluster[]>(() => {
@@ -2646,6 +2650,20 @@ const ProjectSpaceWorkspace = ({
   );
   const overviewKanbanViewId = selectedOverviewKanbanViewId || kanbanViews[0]?.view_id || '';
   const overviewKanbanRuntime = overviewKanbanViewId ? kanbanRuntimeDataByViewId[overviewKanbanViewId] : undefined;
+  useEffect(() => {
+    if (activeTab === 'overview') {
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set('view', overviewView);
+        if (overviewView === 'kanban' && overviewKanbanViewId) {
+          next.set('kanban_view_id', overviewKanbanViewId);
+        } else {
+          next.delete('kanban_view_id');
+        }
+        return next;
+      }, { replace: true });
+    }
+  }, [activeTab, overviewKanbanViewId, overviewView, setSearchParams]);
   const allTableRecords = useMemo(() => {
     const byId = new Map<string, HubRecordSummary>();
     for (const data of Object.values(tableViewRuntimeDataById)) {
@@ -3485,8 +3503,8 @@ const ProjectSpaceWorkspace = ({
                 <li key={notification.notification_id} className="rounded-panel border border-border-muted p-3">
                   <p className="text-sm text-text">
                     <span className="font-semibold text-primary">{notification.reason}</span>{' '}
-                    {typeof notification.payload_json?.message === 'string'
-                      ? notification.payload_json.message
+                    {typeof notification.payload?.message === 'string'
+                      ? notification.payload.message
                       : `Entity ${notification.entity_type}:${notification.entity_id}`}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">

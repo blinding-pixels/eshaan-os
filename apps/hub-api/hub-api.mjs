@@ -1434,6 +1434,9 @@ const insertNotificationStmt = db.prepare(`
   ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
 `);
 const notificationsByUserStmt = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?');
+const unreadNotificationsByUserStmt = db.prepare(
+  'SELECT * FROM notifications WHERE user_id = ? AND read_at IS NULL ORDER BY created_at DESC LIMIT ?',
+);
 const notificationByIdStmt = db.prepare('SELECT * FROM notifications WHERE notification_id = ?');
 const markNotificationReadStmt = db.prepare('UPDATE notifications SET read_at = ? WHERE notification_id = ? AND user_id = ?');
 
@@ -2216,11 +2219,15 @@ const resolveProjectAssetRoot = (projectId, requestedAssetRootId = '') => {
 
 const normalizeTrackedFileScope = (row, metadata) => {
   const explicitScope = asText(metadata.scope);
-  if (explicitScope === 'pane' || explicitScope === 'project') {
-    return explicitScope;
+  const paneId = asNullableText(metadata.pane_id);
+  if (explicitScope === 'pane') {
+    return paneId ? 'pane' : 'project';
+  }
+  if (explicitScope === 'project') {
+    return 'project';
   }
   const providerPath = asText(row.provider_path);
-  if (providerPath.startsWith('Pane Files/')) {
+  if (paneId && providerPath.startsWith('Pane Files/')) {
     return 'pane';
   }
   return 'project';
@@ -2228,6 +2235,7 @@ const normalizeTrackedFileScope = (row, metadata) => {
 
 const trackedFileRecord = (row) => {
   const metadata = parseJsonObject(row.metadata_json, {});
+  const scope = normalizeTrackedFileScope(row, metadata);
   return {
     file_id: row.file_id,
     project_id: row.project_id,
@@ -2240,8 +2248,8 @@ const trackedFileRecord = (row) => {
     size_bytes: row.size_bytes,
     created_by: row.created_by,
     created_at: row.created_at,
-    scope: normalizeTrackedFileScope(row, metadata),
-    pane_id: asNullableText(metadata.pane_id),
+    scope,
+    pane_id: scope === 'pane' ? asNullableText(metadata.pane_id) : null,
     metadata,
     proxy_url: buildAssetProxyPath({
       projectId: row.project_id,
@@ -4549,10 +4557,10 @@ const server = createServer(async (request, response) => {
 
       const tasks = taskRowsByAssigneeStmt.all(auth.user.user_id, tasksLimit).map(taskSummaryRecord);
       const events = eventRowsByParticipantStmt.all(auth.user.user_id, eventsLimit).map(homeEventRecord);
-      const notifications = notificationsByUserStmt
-        .all(auth.user.user_id, notificationsLimit)
-        .map(notificationRecord)
-        .filter((item) => (unreadOnly ? !item.read_at : true));
+      const notificationRows = unreadOnly
+        ? unreadNotificationsByUserStmt.all(auth.user.user_id, notificationsLimit)
+        : notificationsByUserStmt.all(auth.user.user_id, notificationsLimit);
+      const notifications = notificationRows.map(notificationRecord);
 
       send(response, jsonResponse(200, okEnvelope({ home: { tasks, events, notifications } })));
       return;
@@ -4567,10 +4575,10 @@ const server = createServer(async (request, response) => {
 
       const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
       const limit = asInteger(requestUrl.searchParams.get('limit'), 100, 1, 250);
-      const notifications = notificationsByUserStmt
-        .all(auth.user.user_id, limit)
-        .map(notificationRecord)
-        .filter((item) => (unreadOnly ? !item.read_at : true));
+      const notificationRows = unreadOnly
+        ? unreadNotificationsByUserStmt.all(auth.user.user_id, limit)
+        : notificationsByUserStmt.all(auth.user.user_id, limit);
+      const notifications = notificationRows.map(notificationRecord);
 
       send(response, jsonResponse(200, okEnvelope({ notifications })));
       return;
@@ -4627,6 +4635,36 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const requestedScope = asText(metadata.scope);
+      const requestedPaneId = asText(metadata.pane_id);
+      let trackedMetadata = { ...metadata };
+      if (requestedScope === 'pane') {
+        if (!requestedPaneId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'metadata.pane_id is required for pane-scoped uploads.')));
+          return;
+        }
+        const paneGate = requirePaneMember(requestedPaneId, auth.user.user_id);
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+        trackedMetadata = {
+          ...trackedMetadata,
+          scope: 'pane',
+          pane_id: requestedPaneId,
+        };
+      } else {
+        const { pane_id: _paneId, pane_name: _paneName, ...restMetadata } = trackedMetadata;
+        trackedMetadata = {
+          ...restMetadata,
+          scope: 'project',
+        };
+      }
+
       let content;
       try {
         content = Buffer.from(contentBase64, 'base64');
@@ -4678,7 +4716,7 @@ const server = createServer(async (request, response) => {
         mimeType,
         content.byteLength,
         null,
-        toJson(metadata),
+        toJson(trackedMetadata),
         auth.user.user_id,
         createdAt,
       );

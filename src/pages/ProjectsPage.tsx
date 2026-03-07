@@ -110,6 +110,7 @@ export const ProjectsPage = () => {
     if (!accessToken) {
       setHomeData({ tasks: [], events: [], notifications: [] });
       setHomeError(null);
+      setHomeLoading(false);
       return;
     }
 
@@ -345,7 +346,7 @@ export const ProjectsPage = () => {
                     <Link to={`/projects/${notification.project_id}/work`} className="block">
                       <span className="block text-sm font-medium capitalize text-text">{notification.reason.replace(/_/g, ' ')}</span>
                       <span className="mt-1 block text-xs text-muted">
-                        {typeof notification.payload_json?.message === 'string' ? notification.payload_json.message : 'Project activity'}
+                        {typeof notification.payload?.message === 'string' ? notification.payload.message : 'Project activity'}
                       </span>
                     </Link>
                   </li>

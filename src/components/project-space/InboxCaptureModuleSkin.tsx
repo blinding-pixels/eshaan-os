@@ -74,6 +74,7 @@ const QuickThoughtEditor = ({
   rows,
   placeholder,
   saveLabel,
+  readOnly = false,
   onChange,
   onSave,
   onCancel,
@@ -82,6 +83,7 @@ const QuickThoughtEditor = ({
   rows: number;
   placeholder: string;
   saveLabel: string;
+  readOnly?: boolean;
   onChange: (value: string) => void;
   onSave: () => void;
   onCancel?: () => void;
@@ -91,6 +93,7 @@ const QuickThoughtEditor = ({
       value={value}
       onChange={(event) => onChange(event.target.value)}
       rows={rows}
+      readOnly={readOnly}
       className="w-full resize-y border-0 bg-transparent px-sm py-sm text-sm text-text outline-none"
       placeholder={placeholder}
       aria-label="Quick Thought editor"
@@ -99,6 +102,7 @@ const QuickThoughtEditor = ({
       {onCancel ? (
         <button
           type="button"
+          disabled={readOnly}
           onClick={onCancel}
           className="rounded-control border border-border-muted px-sm py-1 text-xs font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
@@ -109,6 +113,7 @@ const QuickThoughtEditor = ({
       )}
       <button
         type="button"
+        disabled={readOnly}
         onClick={onSave}
         className="rounded-control bg-primary px-sm py-1 text-xs font-medium text-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
       >
@@ -130,6 +135,7 @@ const ThoughtRow = ({
   onDelete,
   onCancelEdit,
   showDelete,
+  readOnly = false,
 }: {
   entry: QuickThoughtEntry;
   isEditing: boolean;
@@ -142,6 +148,7 @@ const ThoughtRow = ({
   onDelete: () => void;
   onCancelEdit: () => void;
   showDelete: boolean;
+  readOnly?: boolean;
 }) => {
   const preview = clipPreview(entry.text);
 
@@ -162,6 +169,7 @@ const ThoughtRow = ({
           rows={4}
           placeholder="Refine this thought..."
           saveLabel="Save"
+          readOnly={readOnly}
           onChange={onDraftChange}
           onSave={onSaveEdit}
           onCancel={onCancelEdit}
@@ -170,6 +178,7 @@ const ThoughtRow = ({
         <>
           <button
             type="button"
+            disabled={readOnly}
             onClick={onSelect}
             className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             aria-label={entry.archived ? `Archived thought: ${preview}` : `Open thought: ${preview}`}
@@ -185,6 +194,7 @@ const ThoughtRow = ({
               <>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={onSelect}
                   className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
@@ -192,6 +202,7 @@ const ThoughtRow = ({
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={onArchive}
                   className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 >
@@ -201,6 +212,7 @@ const ThoughtRow = ({
             ) : (
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={onRestore}
                 className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
@@ -210,6 +222,7 @@ const ThoughtRow = ({
             {showDelete ? (
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={onDelete}
                 className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
@@ -402,6 +415,7 @@ export const QuickThoughtsModuleSkin = ({
             rows={sizeTier === 'L' ? 6 : 4}
             placeholder="Capture a thought for this pane..."
             saveLabel="Save Thought"
+            readOnly={readOnly}
             onChange={setDraftText}
             onSave={addEntry}
           />
@@ -427,6 +441,7 @@ export const QuickThoughtsModuleSkin = ({
                 onDelete={() => deleteEntry(entry.id)}
                 onCancelEdit={cancelEditing}
                 showDelete={!readOnly && false}
+                readOnly={readOnly}
               />
             ))}
           </div>
@@ -460,6 +475,7 @@ export const QuickThoughtsModuleSkin = ({
                   onDelete={() => deleteEntry(entry.id)}
                   onCancelEdit={() => undefined}
                   showDelete={!readOnly}
+                  readOnly={readOnly}
                 />
               ))}
               {!readOnly ? (
