@@ -213,6 +213,8 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
           payload: entry.payload || {},
           href: buildNotificationDestinationHref({
             projectId: entry.project_id || null,
+            entityType: entry.entity_type,
+            entityId: entry.entity_id,
             payload: entry.payload || {},
             fallbackHref: entry.project_id ? `/projects/${encodeURIComponent(entry.project_id)}/work` : '/projects',
           }),

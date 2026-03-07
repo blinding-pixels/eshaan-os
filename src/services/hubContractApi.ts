@@ -148,6 +148,8 @@ export interface HubRecordDetail {
   project_id: string;
   collection_id: string;
   title: string;
+  origin_kind: 'pane' | 'project' | 'personal' | null;
+  source_view_id: string | null;
   source_pane: HubSourcePaneContext | null;
   schema: {
     collection_id: string;
@@ -1070,7 +1072,7 @@ export const listNotifications = async (
 ): Promise<
   Array<{
     notification_id: string;
-    project_id: string;
+    project_id: string | null;
     user_id: string;
     reason: string;
     entity_type: string;
@@ -1083,7 +1085,7 @@ export const listNotifications = async (
   const data = await hubRequest<{
     notifications: Array<{
       notification_id: string;
-      project_id: string;
+      project_id: string | null;
       user_id: string;
       reason: string;
       entity_type: string;
@@ -1148,6 +1150,16 @@ export const queryTasks = async (
   return hubRequest<HubTaskPage>(accessToken, `/api/hub/tasks?${params.toString()}`, { method: 'GET' });
 };
 
+export const createPersonalTask = async (
+  accessToken: string,
+  payload: { title: string; status?: string; priority?: string | null },
+): Promise<{ task: HubTaskSummary }> => {
+  return hubRequest<{ task: HubTaskSummary }>(accessToken, '/api/hub/tasks', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
 export const getHubHome = async (
   accessToken: string,
   options?: { tasks_limit?: number; events_limit?: number; notifications_limit?: number; unread?: boolean },
@@ -1157,7 +1169,7 @@ export const getHubHome = async (
   events: HubHomeEvent[];
   notifications: Array<{
     notification_id: string;
-    project_id: string;
+    project_id: string | null;
     user_id: string;
     reason: string;
     entity_type: string;
@@ -1188,7 +1200,7 @@ export const getHubHome = async (
       events: HubHomeEvent[];
       notifications: Array<{
         notification_id: string;
-        project_id: string;
+        project_id: string | null;
         user_id: string;
         reason: string;
         entity_type: string;

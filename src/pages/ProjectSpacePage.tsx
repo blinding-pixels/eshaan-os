@@ -62,6 +62,7 @@ import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
 import { buildNotificationDestinationHref, buildPaneContextHref } from '../lib/hubRoutes';
+import { subscribeHubLive } from '../services/hubLive';
 import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import {
   Dialog,
@@ -1261,6 +1262,18 @@ const ProjectSpaceWorkspace = ({
   }, [refreshToolsData]);
 
   useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    return subscribeHubLive(accessToken, (message) => {
+      if (message.type !== 'task.changed' || message.task.project_id !== project.project_id) {
+        return;
+      }
+      void refreshViewsAndRecords();
+    });
+  }, [accessToken, project.project_id, refreshViewsAndRecords]);
+
+  useEffect(() => {
     if (!activePaneDocId) {
       return;
     }
@@ -2212,11 +2225,14 @@ const ProjectSpaceWorkspace = ({
   const onOpenNotification = (notification: (typeof notifications)[number]) => {
     const destination = buildNotificationDestinationHref({
       projectId: notification.project_id || null,
+      entityType: notification.entity_type,
+      entityId: notification.entity_id,
       payload: notification.payload || {},
       fallbackHref: notification.project_id ? `/projects/${encodeURIComponent(notification.project_id)}/work` : '/projects',
     });
     const hasPaneDestination = destination.includes('/work/');
-    if (notification.entity_type === 'record' && !hasPaneDestination) {
+    const routesToHubTask = destination.startsWith('/projects?task_id=');
+    if (notification.entity_type === 'record' && !hasPaneDestination && !routesToHubTask) {
       void openInspector(notification.entity_id);
       return;
     }

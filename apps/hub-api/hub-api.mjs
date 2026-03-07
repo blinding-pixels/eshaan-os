@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
+import { WebSocketServer } from 'ws';
 import { createJwksVerifier } from '../shared/jwksVerifier.mjs';
 
 const PORT = Number(process.env.PORT || '3001');
@@ -244,6 +245,9 @@ const parseBearerToken = (request) => {
   }
   return token;
 };
+
+const parseAccessToken = (request, requestUrl = null) =>
+  parseBearerToken(request) || asText(requestUrl?.searchParams?.get('access_token'));
 
 const roleSet = new Set(['owner', 'admin', 'member', 'guest']);
 const fieldTypeSet = new Set([
@@ -986,6 +990,24 @@ const ensureTaskOriginSchema = () => {
 
 ensureTaskOriginSchema();
 
+const ensurePersonalTaskSpaceSchema = () => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS personal_task_spaces (
+      user_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL UNIQUE,
+      collection_id TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+      FOREIGN KEY(project_id) REFERENCES projects(project_id) ON DELETE CASCADE,
+      FOREIGN KEY(collection_id) REFERENCES collections(collection_id) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_task_spaces_project ON personal_task_spaces(project_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_task_spaces_collection ON personal_task_spaces(collection_id);
+  `);
+};
+
+ensurePersonalTaskSpaceSchema();
+
 const newId = (prefix) => `${prefix}_${randomUUID()}`;
 
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
@@ -1004,6 +1026,7 @@ const projectMembershipsByUserStmt = db.prepare(`
   SELECT project_id, role, joined_at
   FROM project_members
   WHERE user_id = ?
+    AND project_id NOT IN (SELECT project_id FROM personal_task_spaces)
   ORDER BY joined_at ASC
 `);
 
@@ -1019,7 +1042,14 @@ const listProjectsForUserStmt = db.prepare(`
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.project_id
   WHERE pm.user_id = ?
+    AND p.project_id NOT IN (SELECT project_id FROM personal_task_spaces)
   ORDER BY p.updated_at DESC
+`);
+const personalTaskSpaceByUserStmt = db.prepare('SELECT * FROM personal_task_spaces WHERE user_id = ?');
+const personalTaskSpaceByProjectStmt = db.prepare('SELECT * FROM personal_task_spaces WHERE project_id = ?');
+const insertPersonalTaskSpaceStmt = db.prepare(`
+  INSERT INTO personal_task_spaces (user_id, project_id, collection_id, created_at)
+  VALUES (?, ?, ?, ?)
 `);
 const projectMembersByProjectStmt = db.prepare(`
   SELECT pm.project_id, pm.user_id, pm.role, pm.joined_at, u.display_name, u.email
@@ -1314,6 +1344,38 @@ const upsertTaskStateStmt = db.prepare(`
   DO UPDATE SET status = excluded.status, priority = excluded.priority, completed_at = excluded.completed_at, updated_at = excluded.updated_at
 `);
 const taskStateByRecordStmt = db.prepare('SELECT * FROM task_state WHERE record_id = ?');
+const taskOriginByRecordStmt = db.prepare(`
+  SELECT
+    r.record_id,
+    COALESCE(tor.origin_kind, CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END) AS origin_kind,
+    COALESCE(tor.source_pane_id, rp.source_pane_id) AS source_pane_id,
+    tor.source_view_id AS source_view_id
+  FROM records r
+  LEFT JOIN task_origins tor ON tor.record_id = r.record_id
+  LEFT JOIN record_provenance rp ON rp.record_id = r.record_id
+  WHERE r.record_id = ?
+  LIMIT 1
+`);
+const taskSummaryRowByRecordStmt = db.prepare(`
+  SELECT
+    r.*,
+    p.name AS project_name,
+    c.name AS collection_name,
+    ts.status AS task_status,
+    ts.priority AS task_priority,
+    ts.completed_at AS task_completed_at,
+    ts.updated_at AS task_updated_at,
+    COALESCE(tor.origin_kind, CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END) AS task_origin_kind,
+    tor.source_view_id AS task_source_view_id
+  FROM records r
+  JOIN task_state ts ON ts.record_id = r.record_id
+  LEFT JOIN projects p ON p.project_id = r.project_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  LEFT JOIN task_origins tor ON tor.record_id = r.record_id
+  LEFT JOIN record_provenance rp ON rp.record_id = r.record_id
+  WHERE r.record_id = ?
+  LIMIT 1
+`);
 const upsertEventStateStmt = db.prepare(`
   INSERT INTO event_state (record_id, start_dt, end_dt, timezone, location, updated_at)
   VALUES (?, ?, ?, ?, ?, ?)
@@ -1712,7 +1774,7 @@ const timelineRecord = (row) => ({
 
 const notificationRecord = (row) => ({
   notification_id: row.notification_id,
-  project_id: row.project_id,
+  project_id: isPersonalTaskSpaceProject(row.project_id) ? null : row.project_id,
   user_id: row.user_id,
   reason: row.reason,
   entity_type: row.entity_type,
@@ -1740,10 +1802,55 @@ const emitTimelineEvent = ({ projectId, actorUserId, eventType, primaryEntityTyp
 
 const createNotification = ({ projectId, userId, reason, entityType, entityId, payload = {} }) => {
   if (!notificationReasonSet.has(reason)) {
+    return null;
+  }
+  const routedPayload = withEntityRoutePayload(entityType, entityId, payload);
+  const notificationId = newId('ntf');
+  insertNotificationStmt.run(notificationId, projectId, userId, reason, entityType, entityId, toJson(routedPayload), nowIso());
+  return {
+    notification_id: notificationId,
+    user_id: userId,
+    project_id: projectId,
+    entity_type: entityType,
+    entity_id: entityId,
+  };
+};
+
+const hubLiveSocketsByUserId = new Map();
+
+const sendLiveMessage = (socket, payload) => {
+  if (!socket || socket.readyState !== 1) {
     return;
   }
-  const routedPayload = withSourcePanePayload(entityType, entityId, payload);
-  insertNotificationStmt.run(newId('ntf'), projectId, userId, reason, entityType, entityId, toJson(routedPayload), nowIso());
+  socket.send(JSON.stringify(payload));
+};
+
+const broadcastLiveMessage = (userIds, payload) => {
+  for (const userId of new Set((userIds || []).map((value) => asText(value)).filter(Boolean))) {
+    const sockets = hubLiveSocketsByUserId.get(userId);
+    if (!sockets || sockets.size === 0) {
+      continue;
+    }
+    for (const socket of sockets) {
+      sendLiveMessage(socket, payload);
+    }
+  }
+};
+
+const broadcastTaskChanged = (recordId) => {
+  const row = taskSummaryRowByRecordStmt.get(recordId);
+  if (!row) {
+    return;
+  }
+  const recipientUserIds = projectMembersByProjectStmt.all(row.project_id).map((member) => member.user_id);
+  broadcastLiveMessage(recipientUserIds, {
+    type: 'task.changed',
+    task: {
+      record_id: row.record_id,
+      project_id: row.project_id,
+      origin_kind: asText(row.task_origin_kind) || 'project',
+    },
+  });
 };
 
 const collabTicketStore = new Map();
@@ -1812,8 +1919,7 @@ const consumeCollabTicket = ({ wsTicket, docId }) => {
   };
 };
 
-const ensureUserFromRequest = async (request) => {
-  const token = parseBearerToken(request);
+const ensureUserFromToken = async (token) => {
   if (!token) {
     return { status: 401, code: 'unauthorized', message: 'Missing bearer token.' };
   }
@@ -1860,6 +1966,8 @@ const ensureUserFromRequest = async (request) => {
     user: userByIdStmt.get(existing.user_id),
   };
 };
+
+const ensureUserFromRequest = async (request) => ensureUserFromToken(parseAccessToken(request));
 
 const projectRecord = (row) => ({
   project_id: row.project_id,
@@ -1921,6 +2029,7 @@ const recordDetail = (record) => {
   const values = recordValuesMap(record.record_id);
   const capabilityRows = capabilitiesByRecordStmt.all(record.record_id);
   const capabilityTypes = new Set(capabilityRows.map((row) => row.capability_type));
+  const taskOrigin = taskOriginRecord(record.record_id);
   const task = taskStateByRecordStmt.get(record.record_id);
   const event = eventStateByRecordStmt.get(record.record_id);
   const recurrence = recurrenceByRecordStmt.get(record.record_id);
@@ -2003,6 +2112,8 @@ const recordDetail = (record) => {
     project_id: record.project_id,
     collection_id: record.collection_id,
     title: record.title,
+    origin_kind: taskOrigin?.origin_kind || null,
+    source_view_id: taskOrigin?.source_view_id || null,
     source_pane: recordSourcePane(record.record_id),
     schema,
     values,
@@ -2327,6 +2438,43 @@ const withAuth = async (request) => {
   };
 };
 
+const isPersonalTaskSpaceProject = (projectId) => Boolean(projectId) && Boolean(personalTaskSpaceByProjectStmt.get(projectId));
+
+const ensurePersonalTaskSpace = (userId) => {
+  const existing = personalTaskSpaceByUserStmt.get(userId);
+  if (existing) {
+    return existing;
+  }
+
+  const now = nowIso();
+  const projectId = newId('prj');
+  const collectionId = newId('col');
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const current = personalTaskSpaceByUserStmt.get(userId);
+    if (current) {
+      db.exec('COMMIT');
+      return current;
+    }
+
+    insertProjectStmt.run(projectId, 'Hub', userId, now, now);
+    insertProjectMemberStmt.run(projectId, userId, 'owner', now);
+    insertCollectionStmt.run(collectionId, projectId, 'Personal Tasks', 'inbox', 'slate', now, now);
+    insertPersonalTaskSpaceStmt.run(userId, projectId, collectionId, now);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // no-op
+    }
+    throw error;
+  }
+
+  return personalTaskSpaceByUserStmt.get(userId);
+};
+
 const safeNextcloudConfig = () => Boolean(NEXTCLOUD_BASE_URL && NEXTCLOUD_USER && NEXTCLOUD_APP_PASSWORD);
 
 const nextcloudAuthHeader = () =>
@@ -2479,10 +2627,22 @@ const decodeTaskCursor = (value) => {
   }
 };
 
+const taskOriginRecord = (recordId) => {
+  const row = taskOriginByRecordStmt.get(recordId);
+  if (!row) {
+    return null;
+  }
+  return {
+    origin_kind: asText(row.origin_kind) || 'project',
+    source_pane_id: asNullableText(row.source_pane_id),
+    source_view_id: asNullableText(row.source_view_id),
+  };
+};
+
 const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecordId = null) => ({
   record_id: row.record_id,
   project_id: row.project_id,
-  project_name: asNullableText(row.project_name),
+  project_name: (asText(row.task_origin_kind) || 'project') === 'personal' ? null : asNullableText(row.project_name),
   collection_id: row.collection_id,
   collection_name: asNullableText(row.collection_name),
   title: row.title,
@@ -2670,6 +2830,24 @@ const withSourcePanePayload = (entityType, entityId, payload = {}) => {
     source_pane_id: sourcePane.pane_id,
     source_pane_name: sourcePane.pane_name,
     source_doc_id: sourcePane.doc_id,
+  };
+};
+
+const withEntityRoutePayload = (entityType, entityId, payload = {}) => {
+  const routedPayload = withSourcePanePayload(entityType, entityId, payload);
+  if (entityType !== 'record' || routedPayload.origin_kind) {
+    return routedPayload;
+  }
+
+  const taskOrigin = taskOriginRecord(entityId);
+  if (!taskOrigin) {
+    return routedPayload;
+  }
+
+  return {
+    ...routedPayload,
+    origin_kind: taskOrigin.origin_kind,
+    source_view_id: taskOrigin.source_view_id,
   };
 };
 
@@ -3736,6 +3914,9 @@ const server = createServer(async (request, response) => {
         primaryEntityId: recordId,
         summary: { title },
       });
+      if (taskStateByRecordStmt.get(recordId)) {
+        broadcastTaskChanged(recordId);
+      }
 
       send(response, jsonResponse(201, okEnvelope({ record_id: recordId })));
       return;
@@ -3825,6 +4006,9 @@ const server = createServer(async (request, response) => {
         primaryEntityId: recordId,
         summary: { title },
       });
+      if (taskStateByRecordStmt.get(recordId)) {
+        broadcastTaskChanged(recordId);
+      }
 
       send(response, jsonResponse(200, okEnvelope({ record: recordDetail(recordByIdStmt.get(recordId)) })));
       return;
@@ -3914,6 +4098,9 @@ const server = createServer(async (request, response) => {
         primaryEntityId: recordId,
         summary: { message: 'Record values updated' },
       });
+      if (taskStateByRecordStmt.get(recordId)) {
+        broadcastTaskChanged(recordId);
+      }
 
       send(response, jsonResponse(200, okEnvelope({ values: recordValuesMap(recordId) })));
       return;
@@ -4055,6 +4242,9 @@ const server = createServer(async (request, response) => {
           created_at: createdAt,
         },
       })));
+      if (taskStateByRecordStmt.get(fromRecordId)) {
+        broadcastTaskChanged(fromRecordId);
+      }
       return;
     }
 
@@ -4117,6 +4307,9 @@ const server = createServer(async (request, response) => {
         throw error;
       }
 
+      if (taskStateByRecordStmt.get(relation.from_record_id)) {
+        broadcastTaskChanged(relation.from_record_id);
+      }
       send(response, jsonResponse(200, okEnvelope({ deleted: true, relation_id: relationId })));
       return;
     }
@@ -5002,6 +5195,63 @@ const server = createServer(async (request, response) => {
       const nextCursor = nextOffset < rows.length ? encodeCursorOffset(nextOffset) : null;
 
       send(response, jsonResponse(200, okEnvelope({ timeline: page, next_cursor: nextCursor })));
+      return;
+    }
+
+    if (request.method === 'POST' && pathname === '/api/hub/tasks') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      let body;
+      try {
+        body = await parseBody(request);
+      } catch {
+        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+        return;
+      }
+
+      const personalSpace = ensurePersonalTaskSpace(auth.user.user_id);
+      const recordId = newId('rec');
+      const timestamp = nowIso();
+      const title = asText(body.title) || 'Untitled Task';
+      const status = asText(body.status) || 'todo';
+      const priority = asNullableText(body.priority);
+
+      db.exec('BEGIN');
+      try {
+        insertRecordStmt.run(
+          recordId,
+          personalSpace.project_id,
+          personalSpace.collection_id,
+          title,
+          auth.user.user_id,
+          timestamp,
+          timestamp,
+        );
+        insertRecordCapabilityStmt.run(recordId, 'task', timestamp);
+        upsertTaskStateStmt.run(recordId, status, priority, null, timestamp);
+        insertTaskOriginStmt.run(recordId, 'personal', null, null, auth.user.user_id, timestamp);
+        insertAssignmentStmt.run(recordId, auth.user.user_id, timestamp);
+        db.exec('COMMIT');
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // no-op
+        }
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', error instanceof Error ? error.message : 'Failed to create personal task.')));
+        return;
+      }
+
+      broadcastTaskChanged(recordId);
+      const row = taskSummaryRowByRecordStmt.get(recordId);
+      send(
+        response,
+        jsonResponse(201, okEnvelope({ task: taskSummaryRecord(row, loadAssignmentsByRecordId([recordId]), new Map([[recordId, null]])) })),
+      );
       return;
     }
 
@@ -6241,6 +6491,59 @@ const server = createServer(async (request, response) => {
       ),
     );
   }
+});
+
+const liveWsServer = new WebSocketServer({ noServer: true });
+
+liveWsServer.on('connection', (socket, _request, identity) => {
+  const userId = identity?.user?.user_id;
+  if (!userId) {
+    socket.close(1008, 'Unauthorized');
+    return;
+  }
+
+  const sockets = hubLiveSocketsByUserId.get(userId) || new Set();
+  sockets.add(socket);
+  hubLiveSocketsByUserId.set(userId, sockets);
+  sendLiveMessage(socket, { type: 'ready', user_id: userId });
+
+  socket.on('close', () => {
+    const current = hubLiveSocketsByUserId.get(userId);
+    if (!current) {
+      return;
+    }
+    current.delete(socket);
+    if (current.size === 0) {
+      hubLiveSocketsByUserId.delete(userId);
+    }
+  });
+});
+
+server.on('upgrade', async (request, socket, head) => {
+  let requestUrl;
+  try {
+    requestUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+  } catch {
+    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  if (requestUrl.pathname !== '/api/hub/live') {
+    socket.destroy();
+    return;
+  }
+
+  const identity = await ensureUserFromToken(parseAccessToken(request, requestUrl));
+  if (identity.status !== 200) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  liveWsServer.handleUpgrade(request, socket, head, (ws) => {
+    liveWsServer.emit('connection', ws, request, identity);
+  });
 });
 
 server.listen(PORT, '0.0.0.0', () => {

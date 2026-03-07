@@ -180,6 +180,38 @@ const applyCollabUpdate = async ({ collabBaseUrl, docId, wsTicket, updateValue }
   await new Promise((resolve) => socket.once('close', resolve));
 };
 
+const waitForTaskChangedMessage = async ({ apiBaseUrl, token, trigger }) => {
+  const wsUrl = `${apiBaseUrl.replace(/^http/, 'ws')}/api/hub/live?access_token=${encodeURIComponent(token)}`;
+  const socket = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    socket.once('open', resolve);
+    socket.once('error', reject);
+  });
+
+  const messagePromise = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      reject(new Error('Timed out waiting for task.changed websocket message.'));
+    }, 4_000);
+    socket.on('message', (raw) => {
+      try {
+        const parsed = JSON.parse(String(raw));
+        if (parsed?.type === 'task.changed') {
+          clearTimeout(timeout);
+          resolve(parsed);
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    });
+  });
+
+  await trigger();
+  const message = await messagePromise;
+  socket.close();
+  await new Promise((resolve) => socket.once('close', resolve));
+  return message;
+};
+
 const setupFixture = async ({ apiBaseUrl, ownerToken, readerToken, ownerId, readerId, name }) => {
   const projectResult = await expectOk(apiBaseUrl, ownerToken, '/api/hub/projects', {
     method: 'POST',
@@ -609,6 +641,73 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         ownerToken,
         `/api/hub/attachments/${ownerAttachment.attachment_id}?mutation_context_pane_id=${encodeURIComponent(fixture.paneId)}`,
         { method: 'DELETE' },
+      );
+    });
+
+    await t.test('hub personal tasks stay in hub and broadcast live task changes', async () => {
+      let createdTask = null;
+      const liveMessage = await waitForTaskChangedMessage({
+        apiBaseUrl,
+        token: ownerToken,
+        trigger: async () => {
+          const created = await expectOk(apiBaseUrl, ownerToken, '/api/hub/tasks', {
+            method: 'POST',
+            body: JSON.stringify({ title: 'Hub Personal Task' }),
+          });
+          createdTask = created.task;
+        },
+      });
+
+      assert.ok(createdTask, 'Expected personal task creation response');
+      assert.equal(createdTask.origin_kind, 'personal', 'Hub-created task should be personal');
+      assert.equal(createdTask.project_name, null, 'Personal task should not expose hidden project name');
+      assert.equal(
+        liveMessage.task.record_id,
+        createdTask.record_id,
+        'Hub live websocket should publish task.changed for the created personal task',
+      );
+
+      const ownerHome = await expectOk(apiBaseUrl, ownerToken, '/api/hub/home?tasks_limit=20&events_limit=8&notifications_limit=8&unread=1', {
+        method: 'GET',
+      });
+      assert.equal(
+        ownerHome.home.tasks.some((task) => task.record_id === createdTask.record_id),
+        true,
+        'Hub home should include the new personal task',
+      );
+
+      const personalTaskDetail = await expectOk(apiBaseUrl, ownerToken, `/api/hub/records/${createdTask.record_id}`, { method: 'GET' });
+      assert.equal(personalTaskDetail.record.origin_kind, 'personal', 'Record detail should preserve personal origin');
+
+      const visibleProjects = await expectOk(apiBaseUrl, ownerToken, '/api/hub/projects', { method: 'GET' });
+      assert.equal(
+        visibleProjects.projects.some((project) => project.project_id === createdTask.project_id),
+        false,
+        'Hidden personal task space should stay out of the visible project list',
+      );
+
+      const ownerMe = await expectOk(apiBaseUrl, ownerToken, '/api/hub/me', { method: 'GET' });
+      assert.equal(
+        ownerMe.memberships.some((membership) => membership.project_id === createdTask.project_id),
+        false,
+        'Hidden personal task space should stay out of session membership rollups',
+      );
+
+      assert.equal(
+        buildTaskDestinationHref(createdTask),
+        `/projects?task_id=${createdTask.record_id}`,
+        'Personal tasks should route back to Hub',
+      );
+      assert.equal(
+        buildNotificationDestinationHref({
+          projectId: null,
+          entityType: 'record',
+          entityId: createdTask.record_id,
+          payload: { origin_kind: 'personal' },
+          fallbackHref: '/projects',
+        }),
+        `/projects?task_id=${createdTask.record_id}`,
+        'Notification routing should send personal tasks back to Hub',
       );
     });
 

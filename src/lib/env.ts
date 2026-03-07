@@ -21,12 +21,22 @@ const defaultCollabWsUrl = (): string => {
   return `${protocol}//${window.location.host}/api/hub/collab`;
 };
 
+const defaultHubLiveWsUrl = (): string => {
+  if (typeof window === 'undefined') {
+    return 'wss://api.eshaansood.org/api/hub/live';
+  }
+
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/api/hub/live`;
+};
+
 export const env = {
   useMocks: read('VITE_USE_MOCKS').toLowerCase() === 'true',
   keycloakUrl: read('VITE_KEYCLOAK_URL'),
   keycloakRealm: read('VITE_KEYCLOAK_REALM'),
   keycloakClientId: read('VITE_KEYCLOAK_CLIENT_ID'),
   hubCollabWsUrl: read('VITE_HUB_COLLAB_WS_URL') || defaultCollabWsUrl(),
+  hubLiveWsUrl: read('VITE_HUB_LIVE_WS_URL') || defaultHubLiveWsUrl(),
   hubCollabReconnectGraceMs: readNumber('VITE_HUB_COLLAB_RECONNECT_GRACE_MS', 15000),
   n8nWakeWebhook: read('VITE_N8N_WAKE_WEBHOOK_URL'),
   n8nSleepWebhook: read('VITE_N8N_SLEEP_WEBHOOK_URL'),
