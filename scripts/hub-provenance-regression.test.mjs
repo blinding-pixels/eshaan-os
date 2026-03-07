@@ -727,6 +727,63 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         `/api/hub/attachments/${ownerAttachment.attachment_id}?mutation_context_pane_id=${encodeURIComponent(fixture.paneId)}`,
         { method: 'DELETE' },
       );
+
+      const projectOriginRecord = await expectOk(apiBaseUrl, ownerToken, `/api/hub/projects/${fixture.projectId}/records`, {
+        method: 'POST',
+        body: JSON.stringify({
+          collection_id: fixture.collectionId,
+          title: 'Project Origin Record',
+        }),
+      });
+
+      await expectOk(apiBaseUrl, ownerToken, `/api/hub/records/${projectOriginRecord.record_id}/values`, {
+        method: 'POST',
+        body: JSON.stringify({
+          values: {},
+        }),
+      });
+
+      const projectUpload = await expectOk(apiBaseUrl, ownerToken, '/api/hub/files/upload', {
+        method: 'POST',
+        body: JSON.stringify({
+          project_id: fixture.projectId,
+          name: 'project-origin.txt',
+          mime_type: 'text/plain',
+          content_base64: Buffer.from('project-origin').toString('base64'),
+          metadata: {
+            attached_entity_type: 'record',
+            attached_entity_id: projectOriginRecord.record_id,
+          },
+        }),
+      });
+      assert.equal(projectUpload.file.metadata.scope, 'project', 'Project-origin uploads should remain project scoped');
+
+      const projectAttachment = await expectOk(apiBaseUrl, ownerToken, '/api/hub/attachments', {
+        method: 'POST',
+        body: JSON.stringify({
+          project_id: fixture.projectId,
+          entity_type: 'record',
+          entity_id: projectOriginRecord.record_id,
+          provider: projectUpload.file.provider,
+          asset_root_id: projectUpload.file.asset_root_id,
+          asset_path: projectUpload.file.asset_path,
+          name: projectUpload.file.name,
+          mime_type: projectUpload.file.mime_type,
+          size_bytes: projectUpload.file.size_bytes,
+          metadata: {},
+        }),
+      });
+
+      const projectRelation = await expectOk(apiBaseUrl, ownerToken, `/api/hub/records/${projectOriginRecord.record_id}/relations`, {
+        method: 'POST',
+        body: JSON.stringify({
+          to_record_id: fixture.targetRecordId,
+          via_field_id: fixture.relationFieldId,
+        }),
+      });
+
+      await expectOk(apiBaseUrl, ownerToken, `/api/hub/attachments/${projectAttachment.attachment_id}`, { method: 'DELETE' });
+      await expectOk(apiBaseUrl, ownerToken, `/api/hub/relations/${projectRelation.relation.relation_id}`, { method: 'DELETE' });
     });
 
     await t.test('hub personal tasks stay in hub and broadcast live task changes', async () => {
@@ -886,6 +943,11 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         409,
         { method: 'DELETE' },
       );
+
+      await expectStatus(apiBaseUrl, ownerToken, `/api/hub/projects/${membershipFixture.projectId}/members`, 409, {
+        method: 'POST',
+        body: JSON.stringify({ user_id: ownerId, role: 'member' }),
+      });
     });
 
     await t.test('provenance survives overview, hub, notifications, fallback routing, and large task loads', async () => {

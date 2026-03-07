@@ -995,6 +995,7 @@ const ProjectSpaceWorkspace = ({
     setRecordsError(null);
     setTableLoading(true);
     setKanbanLoading(true);
+    let loadedViews = false;
     try {
       const nextCollections = await listCollections(accessToken, project.project_id);
       setCollections(nextCollections);
@@ -1097,7 +1098,7 @@ const ProjectSpaceWorkspace = ({
 
       setTableViewDataById(Object.fromEntries(tableEntries));
       setKanbanRuntimeByViewId(Object.fromEntries(kanbanEntries));
-      await loadProjectTaskPage();
+      loadedViews = true;
     } catch (error) {
       setTableViewDataById({});
       setKanbanRuntimeByViewId({});
@@ -1105,6 +1106,16 @@ const ProjectSpaceWorkspace = ({
     } finally {
       setTableLoading(false);
       setKanbanLoading(false);
+    }
+
+    if (!loadedViews) {
+      return;
+    }
+
+    try {
+      await loadProjectTaskPage();
+    } catch (error) {
+      setRecordsError(error instanceof Error ? error.message : 'Failed to load project tasks.');
     }
   }, [accessToken, loadProjectTaskPage, project.project_id]);
 

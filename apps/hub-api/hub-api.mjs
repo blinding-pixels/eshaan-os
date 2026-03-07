@@ -951,18 +951,69 @@ const ensureRelationUniqueEdgeIndex = () => {
 ensureRelationUniqueEdgeIndex();
 
 const ensureRecordProvenanceSchema = () => {
-  db.exec(`
+  const recordProvenanceTableSql = `
     CREATE TABLE IF NOT EXISTS record_provenance (
       record_id TEXT PRIMARY KEY,
-      source_pane_id TEXT NOT NULL,
+      source_pane_id TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
-      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE CASCADE,
+      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
       FOREIGN KEY(created_by) REFERENCES users(user_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_record_provenance_source_pane ON record_provenance(source_pane_id, record_id);
-  `);
+  `;
+  const paneDeleteAction = () => {
+    try {
+      const foreignKeys = db.prepare('PRAGMA foreign_key_list(record_provenance)').all();
+      const paneForeignKey = foreignKeys.find(
+        (row) => asText(row.from) === 'source_pane_id' && asText(row.table) === 'panes',
+      );
+      return asText(paneForeignKey?.on_delete).toUpperCase();
+    } catch {
+      return '';
+    }
+  };
+  const sourcePaneAllowsNull = () => {
+    try {
+      const columns = db.prepare('PRAGMA table_info(record_provenance)').all();
+      const sourcePaneColumn = columns.find((row) => asText(row.name) === 'source_pane_id');
+      return Number(sourcePaneColumn?.notnull || 0) === 0;
+    } catch {
+      return false;
+    }
+  };
+
+  db.exec(recordProvenanceTableSql);
+  if (paneDeleteAction() !== 'SET NULL' || !sourcePaneAllowsNull()) {
+    db.exec('BEGIN;');
+    try {
+      db.exec(`
+        CREATE TABLE record_provenance_next (
+          record_id TEXT PRIMARY KEY,
+          source_pane_id TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+          FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
+          FOREIGN KEY(created_by) REFERENCES users(user_id)
+        );
+        INSERT INTO record_provenance_next (record_id, source_pane_id, created_by, created_at)
+        SELECT record_id, source_pane_id, created_by, created_at
+        FROM record_provenance;
+        DROP TABLE record_provenance;
+        ALTER TABLE record_provenance_next RENAME TO record_provenance;
+      `);
+      db.exec('COMMIT;');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // no-op
+      }
+      throw error;
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_record_provenance_source_pane ON record_provenance(source_pane_id, record_id);');
 };
 
 ensureRecordProvenanceSchema();
@@ -1439,10 +1490,7 @@ const eventRowsByParticipantStmt = db.prepare(`
   LEFT JOIN projects p ON p.project_id = r.project_id
   LEFT JOIN collections c ON c.collection_id = r.collection_id
   WHERE ep.user_id = ? AND r.archived_at IS NULL
-    AND (
-      COALESCE(julianday(es.end_dt), julianday(es.start_dt)) IS NULL
-      OR COALESCE(julianday(es.end_dt), julianday(es.start_dt)) >= julianday(?)
-    )
+    AND COALESCE(julianday(es.end_dt), julianday(es.start_dt)) >= julianday(?)
   ORDER BY
     CASE WHEN julianday(es.start_dt) IS NULL THEN 1 ELSE 0 END ASC,
     julianday(es.start_dt) ASC,
@@ -1874,14 +1922,59 @@ const requireEditablePaneInProject = (
   return paneGate;
 };
 
-const requireMutationContextPane = (projectId, paneId, userId) =>
-  requireEditablePaneInProject(projectId, paneId, userId, {
+const mutationContextPaneIdFromPayload = (payload) => asText(payload?.mutation_context_pane_id);
+
+const requirePaneOriginMutationContext = (projectId, sourcePaneId, mutationContextPaneId, userId) => {
+  const normalizedSourcePaneId = asText(sourcePaneId);
+  if (!normalizedSourcePaneId) {
+    return {
+      error: {
+        status: 409,
+        code: 'pane_edit_required',
+        message: 'This item no longer has an editable source pane.',
+      },
+    };
+  }
+
+  const normalizedMutationContextPaneId = asText(mutationContextPaneId);
+  if (!normalizedMutationContextPaneId) {
+    return {
+      error: {
+        status: 403,
+        code: 'pane_edit_required',
+        message: 'Open this item from its editable pane to make this change.',
+      },
+    };
+  }
+
+  if (normalizedMutationContextPaneId !== normalizedSourcePaneId) {
+    return {
+      error: {
+        status: 403,
+        code: 'pane_edit_required',
+        message: 'Open this item from its source pane to make this change.',
+      },
+    };
+  }
+
+  return requireEditablePaneInProject(projectId, normalizedSourcePaneId, userId, {
     fieldName: 'mutation_context_pane_id',
-    missingMessage: 'Open this item from an editable pane to make this change.',
     forbiddenMessage: 'Only editors of this pane can make this change.',
   });
+};
 
-const mutationContextPaneIdFromPayload = (payload) => asText(payload?.mutation_context_pane_id);
+const requireRecordMutationContext = (projectId, recordId, mutationContextPaneId, userId) => {
+  const origin = taskOriginRecord(recordId);
+  if (!origin || origin.origin_kind !== 'pane') {
+    return null;
+  }
+  return requirePaneOriginMutationContext(projectId, origin.source_pane_id, mutationContextPaneId, userId);
+};
+
+const isParsableDateTime = (value) => {
+  const normalized = asText(value);
+  return Boolean(normalized) && Number.isFinite(Date.parse(normalized));
+};
 
 const timelineRecord = (row) => ({
   timeline_event_id: row.timeline_event_id,
@@ -3387,6 +3480,12 @@ const server = createServer(async (request, response) => {
         }
       }
 
+      const currentRole = asText(projectMembershipRoleStmt.get(projectId, targetUserId)?.role);
+      if (currentRole === 'owner' && role !== 'owner' && Number(activeOwnerCountByProjectStmt.get(projectId)?.count || 0) <= 1) {
+        send(response, jsonResponse(409, errorEnvelope('last_owner_required', 'Projects must keep at least one active owner.')));
+        return;
+      }
+
       insertProjectMemberStmt.run(projectId, targetUserId, role, nowIso());
 
       send(
@@ -4070,6 +4169,9 @@ const server = createServer(async (request, response) => {
           if (!start || !end) {
             throw new Error('event_state requires start_dt and end_dt.');
           }
+          if (!isParsableDateTime(start) || !isParsableDateTime(end)) {
+            throw new Error('event_state requires parseable ISO datetimes.');
+          }
 
           insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
           upsertEventStateStmt.run(recordId, start, end, asText(eventState.timezone) || 'UTC', asNullableText(eventState.location), timestamp);
@@ -4281,12 +4383,13 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const mutationContextGate = requireMutationContextPane(
+      const mutationContextGate = requireRecordMutationContext(
         record.project_id,
+        recordId,
         mutationContextPaneIdFromPayload(body),
         auth.user.user_id,
       );
-      if (mutationContextGate.error) {
+      if (mutationContextGate?.error) {
         send(
           response,
           jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
@@ -4355,12 +4458,13 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const mutationContextGate = requireMutationContextPane(
+      const mutationContextGate = requireRecordMutationContext(
         fromRecord.project_id,
+        fromRecord.record_id,
         mutationContextPaneIdFromPayload(body),
         auth.user.user_id,
       );
-      if (mutationContextGate.error) {
+      if (mutationContextGate?.error) {
         send(
           response,
           jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
@@ -4483,12 +4587,13 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must match relation project.')));
         return;
       }
-      const mutationContextGate = requireMutationContextPane(
+      const mutationContextGate = requireRecordMutationContext(
         relation.project_id,
+        relation.from_record_id,
         requestUrl.searchParams.get('mutation_context_pane_id'),
         auth.user.user_id,
       );
-      if (mutationContextGate.error) {
+      if (mutationContextGate?.error) {
         send(
           response,
           jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
@@ -4812,6 +4917,10 @@ const server = createServer(async (request, response) => {
       const endDt = asText(body.end_dt || body.end || nlpFields.end_dt || nlpFields.end);
       if (!startDt || !endDt) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'start_dt and end_dt are required.')));
+        return;
+      }
+      if (!isParsableDateTime(startDt) || !isParsableDateTime(endDt)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'start_dt and end_dt must be parseable ISO datetimes.')));
         return;
       }
 
@@ -5713,8 +5822,11 @@ const server = createServer(async (request, response) => {
       }
 
       if (requestedScope !== 'pane' && asText(metadata.attached_entity_type) === 'record') {
-        const mutationContextGate = requireMutationContextPane(projectId, mutationContextPaneId, auth.user.user_id);
-        if (mutationContextGate.error) {
+        const attachedEntityId = asText(metadata.attached_entity_id);
+        const mutationContextGate = attachedEntityId
+          ? requireRecordMutationContext(projectId, attachedEntityId, mutationContextPaneId, auth.user.user_id)
+          : null;
+        if (mutationContextGate?.error) {
           send(
             response,
             jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
@@ -5886,13 +5998,20 @@ const server = createServer(async (request, response) => {
       const mimeType = asText(body.mime_type) || 'application/octet-stream';
       const sizeBytes = asInteger(body.size_bytes, 0, 0);
       const metadata = parseJsonObject(body.metadata, {});
-      const mutationContextGate = requireMutationContextPane(projectId, mutationContextPaneIdFromPayload(body), auth.user.user_id);
-      if (mutationContextGate.error) {
-        send(
-          response,
-          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+      if (entityType === 'record') {
+        const mutationContextGate = requireRecordMutationContext(
+          projectId,
+          entityId,
+          mutationContextPaneIdFromPayload(body),
+          auth.user.user_id,
         );
-        return;
+        if (mutationContextGate?.error) {
+          send(
+            response,
+            jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+          );
+          return;
+        }
       }
       const targetPaneId = asText(metadata.pane_id);
       if (targetPaneId) {
@@ -5985,19 +6104,6 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(404, errorEnvelope('not_found', 'Attachment not found.')));
         return;
       }
-      const mutationContextGate = requireMutationContextPane(
-        attachment.project_id,
-        requestUrl.searchParams.get('mutation_context_pane_id'),
-        auth.user.user_id,
-      );
-      if (mutationContextGate.error) {
-        send(
-          response,
-          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
-        );
-        return;
-      }
-
       const attachmentMetadata = parseJsonObject(attachment.metadata_json, {});
       const attachmentPaneId = asText(attachmentMetadata.pane_id);
       if (attachmentPaneId) {
@@ -6009,6 +6115,20 @@ const server = createServer(async (request, response) => {
           send(
             response,
             jsonResponse(attachmentPaneGate.error.status, errorEnvelope(attachmentPaneGate.error.code, attachmentPaneGate.error.message)),
+          );
+          return;
+        }
+      } else if (attachment.entity_type === 'record') {
+        const mutationContextGate = requireRecordMutationContext(
+          attachment.project_id,
+          attachment.entity_id,
+          requestUrl.searchParams.get('mutation_context_pane_id'),
+          auth.user.user_id,
+        );
+        if (mutationContextGate?.error) {
+          send(
+            response,
+            jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
           );
           return;
         }
