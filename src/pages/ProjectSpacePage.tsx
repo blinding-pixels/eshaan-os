@@ -29,6 +29,7 @@ import {
   listNotifications,
   listPanes,
   listProjectMembers,
+  listTrackedFiles,
   listTimeline,
   listViews,
   markNotificationRead,
@@ -53,6 +54,7 @@ import {
   type HubProjectMember,
   type HubRecordDetail,
   type HubRecordSummary,
+  type HubTrackedFile,
   type HubView,
 } from '../services/hubContractApi';
 import { useAuthz } from '../context/AuthzContext';
@@ -344,6 +346,28 @@ const fileExt = (name: string): string => {
     return '';
   }
   return parts[parts.length - 1]?.toLowerCase() || '';
+};
+
+const slugifyPathSegment = (value: string): string =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'project';
+
+const trackedFileToModuleItem = (file: HubTrackedFile): FilesModuleItem => {
+  const uploadedAtTimestamp = Number(new Date(file.created_at));
+  return {
+    id: file.file_id,
+    name: file.name,
+    ext: fileExt(file.name),
+    sizeLabel: formatFileSize(file.size_bytes),
+    uploadedAt: new Date(file.created_at).toLocaleString(),
+    uploadedAtTimestamp: Number.isFinite(uploadedAtTimestamp) ? uploadedAtTimestamp : undefined,
+    openUrl: file.proxy_url,
+    thumbnailUrl: file.proxy_url,
+    sizeBytes: file.size_bytes,
+  };
 };
 
 const readPlainComment = (bodyJson: Record<string, unknown>): string => {
@@ -786,7 +810,10 @@ const ProjectSpaceWorkspace = ({
     expiresAt: string;
   } | null>(null);
   const [collabSessionError, setCollabSessionError] = useState<string | null>(null);
-  const [paneFilesByPaneId, setPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
+  const [pendingProjectFiles, setPendingProjectFiles] = useState<FilesModuleItem[]>([]);
+  const [trackedProjectFiles, setTrackedProjectFiles] = useState<FilesModuleItem[]>([]);
+  const [pendingPaneFilesByPaneId, setPendingPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
+  const [trackedPaneFilesByPaneId, setTrackedPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
   const fileUploadTimersRef = useRef<Record<string, number>>({});
 
   const activePane = useMemo(
@@ -1689,16 +1716,21 @@ const ProjectSpaceWorkspace = ({
       return;
     }
 
-    const base64 = await toBase64(file);
-
     setUploadingAttachment(true);
     try {
+      const [base64, assetRootId] = await Promise.all([toBase64(file), ensureProjectAssetRoot()]);
       const uploaded = await uploadFile(accessToken, {
         project_id: project.project_id,
+        asset_root_id: assetRootId,
         name: file.name,
         mime_type: file.type || 'application/octet-stream',
         content_base64: base64,
         path: 'Uploads',
+        metadata: {
+          scope: 'project',
+          attached_entity_type: 'record',
+          attached_entity_id: recordId,
+        },
       });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
@@ -1725,6 +1757,7 @@ const ProjectSpaceWorkspace = ({
         return;
       }
       setInspectorRecord(refreshed);
+      await refreshTrackedProjectFiles();
       const nextTimeline = await listTimeline(accessToken, project.project_id);
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
@@ -1895,15 +1928,21 @@ const ProjectSpaceWorkspace = ({
       return;
     }
 
-    const base64 = await toBase64(file);
     setUploadingDocAsset(true);
     try {
+      const [base64, assetRootId] = await Promise.all([toBase64(file), ensureProjectAssetRoot()]);
       const uploaded = await uploadFile(accessToken, {
         project_id: project.project_id,
+        asset_root_id: assetRootId,
         name: file.name,
         mime_type: file.type || 'application/octet-stream',
         content_base64: base64,
         path: 'Uploads',
+        metadata: {
+          scope: 'project',
+          attached_entity_type: 'doc',
+          attached_entity_id: activePaneDocId,
+        },
       });
 
       setPendingDocAssetEmbed({
@@ -1911,6 +1950,7 @@ const ProjectSpaceWorkspace = ({
         label: uploaded.file.name,
         reference: uploaded.file.proxy_url,
       });
+      await refreshTrackedProjectFiles();
       const nextTimeline = await listTimeline(accessToken, project.project_id);
       setTimeline(nextTimeline);
     } finally {
@@ -2062,6 +2102,40 @@ const ProjectSpaceWorkspace = ({
     await refreshToolsData();
   };
 
+  const ensureProjectAssetRoot = useCallback(async () => {
+    const existing = assetRoots[0];
+    if (existing) {
+      return existing.asset_root_id;
+    }
+
+    const created = await createAssetRoot(accessToken, project.project_id, {
+      provider: 'nextcloud',
+      root_path: `/Projects/${slugifyPathSegment(project.name)}-${project.project_id.slice(-6)}`,
+    });
+    const nextRoots = await listAssetRoots(accessToken, project.project_id);
+    setAssetRoots(nextRoots);
+    return created.asset_root_id;
+  }, [accessToken, assetRoots, project.name, project.project_id]);
+
+  const refreshTrackedProjectFiles = useCallback(async () => {
+    const files = await listTrackedFiles(accessToken, project.project_id, { scope: 'all' });
+    setTrackedProjectFiles(files.map(trackedFileToModuleItem));
+  }, [accessToken, project.project_id]);
+
+  const refreshTrackedPaneFiles = useCallback(
+    async (paneIdToLoad: string) => {
+      const files = await listTrackedFiles(accessToken, project.project_id, {
+        scope: 'pane',
+        pane_id: paneIdToLoad,
+      });
+      setTrackedPaneFilesByPaneId((current) => ({
+        ...current,
+        [paneIdToLoad]: files.map(trackedFileToModuleItem),
+      }));
+    },
+    [accessToken, project.project_id],
+  );
+
   useEffect(() => {
     return () => {
       for (const timer of Object.values(fileUploadTimersRef.current)) {
@@ -2071,9 +2145,9 @@ const ProjectSpaceWorkspace = ({
     };
   }, []);
 
-  const updatePaneFile = useCallback(
+  const updatePendingPaneFile = useCallback(
     (paneIdToUpdate: string, fileId: string, mapFn: (current: FilesModuleItem) => FilesModuleItem) => {
-      setPaneFilesByPaneId((current) => {
+      setPendingPaneFilesByPaneId((current) => {
         const paneFiles = current[paneIdToUpdate] ?? [];
         const nextPaneFiles = paneFiles.map((item) => (item.id === fileId ? mapFn(item) : item));
         return {
@@ -2083,6 +2157,121 @@ const ProjectSpaceWorkspace = ({
       });
     },
     [],
+  );
+
+  const updatePendingProjectFile = useCallback((fileId: string, mapFn: (current: FilesModuleItem) => FilesModuleItem) => {
+    setPendingProjectFiles((current) => current.map((item) => (item.id === fileId ? mapFn(item) : item)));
+  }, []);
+
+  const removePendingPaneFile = useCallback((paneIdToUpdate: string, fileId: string) => {
+    setPendingPaneFilesByPaneId((current) => ({
+      ...current,
+      [paneIdToUpdate]: (current[paneIdToUpdate] ?? []).filter((item) => item.id !== fileId),
+    }));
+  }, []);
+
+  const removePendingProjectFile = useCallback((fileId: string) => {
+    setPendingProjectFiles((current) => current.filter((item) => item.id !== fileId));
+  }, []);
+
+  useEffect(() => {
+    void refreshTrackedProjectFiles();
+  }, [refreshTrackedProjectFiles]);
+
+  useEffect(() => {
+    if (!activePane) {
+      return;
+    }
+    void refreshTrackedPaneFiles(activePane.pane_id);
+  }, [activePane, refreshTrackedPaneFiles]);
+
+  const onUploadProjectFiles = useCallback(
+    (nextFiles: File[]) => {
+      if (nextFiles.length === 0) {
+        return;
+      }
+
+      const startedAt = new Date().toLocaleString();
+      const startedAtTimestamp = Date.now();
+      const queued = nextFiles.map((file) => ({
+        localFile: file,
+        item: {
+          id: `project-file-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+          name: file.name,
+          ext: fileExt(file.name),
+          sizeLabel: formatFileSize(file.size),
+          uploadedAt: startedAt,
+          uploadedAtTimestamp: startedAtTimestamp,
+          uploadProgress: 1,
+          sizeBytes: file.size,
+        } satisfies FilesModuleItem,
+      }));
+
+      setPendingProjectFiles((current) => [...queued.map((entry) => entry.item), ...current]);
+
+      for (const entry of queued) {
+        const timer = window.setInterval(() => {
+          updatePendingProjectFile(entry.item.id, (current) => {
+            if (current.uploadProgress === undefined || current.uploadProgress >= 90) {
+              return current;
+            }
+            return {
+              ...current,
+              uploadProgress: Math.min(90, current.uploadProgress + 4 + Math.floor(Math.random() * 8)),
+            };
+          });
+        }, 180);
+        fileUploadTimersRef.current[entry.item.id] = timer;
+
+        void (async () => {
+          try {
+            const [base64, assetRootId] = await Promise.all([toBase64(entry.localFile), ensureProjectAssetRoot()]);
+            const uploaded = await uploadFile(accessToken, {
+              project_id: project.project_id,
+              asset_root_id: assetRootId,
+              name: entry.localFile.name,
+              mime_type: entry.localFile.type || 'application/octet-stream',
+              content_base64: base64,
+              path: 'Project Files',
+              metadata: {
+                scope: 'project',
+              },
+            });
+
+            updatePendingProjectFile(entry.item.id, (current) => ({
+              ...current,
+              uploadProgress: 100,
+              uploadedAt: new Date().toLocaleString(),
+              uploadedAtTimestamp: Date.now(),
+              sizeLabel: formatFileSize(uploaded.file.size_bytes),
+              sizeBytes: uploaded.file.size_bytes,
+              openUrl: uploaded.file.proxy_url,
+              thumbnailUrl: uploaded.file.proxy_url,
+            }));
+
+            await refreshTrackedProjectFiles();
+            window.setTimeout(() => {
+              removePendingProjectFile(entry.item.id);
+            }, 450);
+          } catch (error) {
+            updatePendingProjectFile(entry.item.id, (current) => ({
+              ...current,
+              uploadProgress: undefined,
+              uploadedAt: 'Upload failed',
+              uploadedAtTimestamp: current.uploadedAtTimestamp ?? Date.now(),
+            }));
+            setRecordsError(error instanceof Error ? error.message : 'File upload failed.');
+          } finally {
+            const trackedTimer = fileUploadTimersRef.current[entry.item.id];
+            if (trackedTimer) {
+              window.clearInterval(trackedTimer);
+              delete fileUploadTimersRef.current[entry.item.id];
+            }
+          }
+        })();
+      }
+    },
+    [accessToken, ensureProjectAssetRoot, refreshTrackedProjectFiles, removePendingProjectFile, project.project_id, updatePendingProjectFile],
   );
 
   const onUploadPaneFiles = useCallback(
@@ -2109,14 +2298,14 @@ const ProjectSpaceWorkspace = ({
         } satisfies FilesModuleItem,
       }));
 
-      setPaneFilesByPaneId((current) => ({
+      setPendingPaneFilesByPaneId((current) => ({
         ...current,
         [paneIdForUpload]: [...queued.map((entry) => entry.item), ...(current[paneIdForUpload] ?? [])],
       }));
 
       for (const entry of queued) {
         const timer = window.setInterval(() => {
-          updatePaneFile(paneIdForUpload, entry.item.id, (current) => {
+          updatePendingPaneFile(paneIdForUpload, entry.item.id, (current) => {
             if (current.uploadProgress === undefined || current.uploadProgress >= 90) {
               return current;
             }
@@ -2130,16 +2319,22 @@ const ProjectSpaceWorkspace = ({
 
         void (async () => {
           try {
-            const base64 = await toBase64(entry.localFile);
+            const [base64, assetRootId] = await Promise.all([toBase64(entry.localFile), ensureProjectAssetRoot()]);
             const uploaded = await uploadFile(accessToken, {
               project_id: project.project_id,
+              asset_root_id: assetRootId,
               name: entry.localFile.name,
               mime_type: entry.localFile.type || 'application/octet-stream',
               content_base64: base64,
               path: panePath,
+              metadata: {
+                scope: 'pane',
+                pane_id: paneIdForUpload,
+                pane_name: activePane.name,
+              },
             });
 
-            updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
+            updatePendingPaneFile(paneIdForUpload, entry.item.id, (current) => ({
               ...current,
               uploadProgress: 100,
               uploadedAt: new Date().toLocaleString(),
@@ -2150,14 +2345,12 @@ const ProjectSpaceWorkspace = ({
               thumbnailUrl: uploaded.file.proxy_url,
             }));
 
+            await Promise.all([refreshTrackedProjectFiles(), refreshTrackedPaneFiles(paneIdForUpload)]);
             window.setTimeout(() => {
-              updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
-                ...current,
-                uploadProgress: undefined,
-              }));
-            }, 2200);
+              removePendingPaneFile(paneIdForUpload, entry.item.id);
+            }, 450);
           } catch (error) {
-            updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
+            updatePendingPaneFile(paneIdForUpload, entry.item.id, (current) => ({
               ...current,
               uploadProgress: undefined,
               uploadedAt: 'Upload failed',
@@ -2174,7 +2367,16 @@ const ProjectSpaceWorkspace = ({
         })();
       }
     },
-    [accessToken, activePane, project.project_id, updatePaneFile],
+    [
+      accessToken,
+      activePane,
+      ensureProjectAssetRoot,
+      project.project_id,
+      refreshTrackedPaneFiles,
+      refreshTrackedProjectFiles,
+      removePendingPaneFile,
+      updatePendingPaneFile,
+    ],
   );
 
   const onOpenPaneFile = useCallback(
@@ -2211,8 +2413,15 @@ const ProjectSpaceWorkspace = ({
     if (!activePane) {
       return [];
     }
-    return paneFilesByPaneId[activePane.pane_id] ?? [];
-  }, [activePane, paneFilesByPaneId]);
+    const combined = [...(pendingPaneFilesByPaneId[activePane.pane_id] ?? []), ...(trackedPaneFilesByPaneId[activePane.pane_id] ?? [])];
+    return combined.sort((left, right) => {
+      const leftTime = left.uploadedAtTimestamp ?? Number(new Date(left.uploadedAt));
+      const rightTime = right.uploadedAtTimestamp ?? Number(new Date(right.uploadedAt));
+      const safeLeft = Number.isFinite(leftTime) ? leftTime : Number.NEGATIVE_INFINITY;
+      const safeRight = Number.isFinite(rightTime) ? rightTime : Number.NEGATIVE_INFINITY;
+      return safeRight - safeLeft;
+    });
+  }, [activePane, pendingPaneFilesByPaneId, trackedPaneFilesByPaneId]);
   const modulesEnabled = useMemo(
     () => (activePane ? readLayoutBool(activePane.layout_config, 'modules_enabled', true) : true),
     [activePane],
@@ -2224,8 +2433,7 @@ const ProjectSpaceWorkspace = ({
 
   const projectFiles = useMemo(
     () =>
-      Object.values(paneFilesByPaneId)
-        .flat()
+      [...pendingProjectFiles, ...Object.values(pendingPaneFilesByPaneId).flat(), ...trackedProjectFiles]
         .sort((left, right) => {
           const leftTime = left.uploadedAtTimestamp ?? Number(new Date(left.uploadedAt));
           const rightTime = right.uploadedAtTimestamp ?? Number(new Date(right.uploadedAt));
@@ -2233,7 +2441,7 @@ const ProjectSpaceWorkspace = ({
           const safeRight = Number.isFinite(rightTime) ? rightTime : Number.NEGATIVE_INFINITY;
           return safeRight - safeLeft;
         }),
-    [paneFilesByPaneId],
+    [pendingPaneFilesByPaneId, pendingProjectFiles, trackedProjectFiles],
   );
 
   const timelineClusters = useMemo<TimelineCluster[]>(() => {
@@ -2343,7 +2551,8 @@ const ProjectSpaceWorkspace = ({
       files: {
         paneFiles,
         projectFiles,
-        onUpload: onUploadPaneFiles,
+        onUploadPaneFiles,
+        onUploadProjectFiles,
         onOpenFile: onOpenPaneFile,
       },
       quickThoughts: {
@@ -2373,6 +2582,7 @@ const ProjectSpaceWorkspace = ({
       onMoveKanbanRecord,
       onOpenPaneFile,
       onUploadPaneFiles,
+      onUploadProjectFiles,
       paneFiles,
       project.project_id,
       projectFiles,

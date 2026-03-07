@@ -1222,6 +1222,12 @@ const insertFileStmt = db.prepare(`
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 const insertFileBlobStmt = db.prepare('INSERT INTO file_blobs (file_id, storage_pointer, created_at) VALUES (?, ?, ?)');
+const filesByProjectStmt = db.prepare(`
+  SELECT *
+  FROM files
+  WHERE project_id = ?
+  ORDER BY created_at DESC, file_id DESC
+`);
 
 const insertAttachmentStmt = db.prepare(`
   INSERT INTO entity_attachments (
@@ -2118,6 +2124,43 @@ const resolveProjectAssetRoot = (projectId, requestedAssetRootId = '') => {
   }
 
   return { root };
+};
+
+const normalizeTrackedFileScope = (row, metadata) => {
+  const explicitScope = asText(metadata.scope);
+  if (explicitScope === 'pane' || explicitScope === 'project') {
+    return explicitScope;
+  }
+  const providerPath = asText(row.provider_path);
+  if (providerPath.startsWith('Pane Files/')) {
+    return 'pane';
+  }
+  return 'project';
+};
+
+const trackedFileRecord = (row) => {
+  const metadata = parseJsonObject(row.metadata_json, {});
+  return {
+    file_id: row.file_id,
+    project_id: row.project_id,
+    asset_root_id: row.asset_root_id,
+    provider: row.provider,
+    asset_path: row.provider_path,
+    provider_path: row.provider_path,
+    name: row.name,
+    mime_type: row.mime_type,
+    size_bytes: row.size_bytes,
+    created_by: row.created_by,
+    created_at: row.created_at,
+    scope: normalizeTrackedFileScope(row, metadata),
+    pane_id: asNullableText(metadata.pane_id),
+    metadata,
+    proxy_url: buildAssetProxyPath({
+      projectId: row.project_id,
+      assetRootId: row.asset_root_id,
+      assetPath: row.provider_path,
+    }),
+  };
 };
 
 const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) => {
@@ -4399,6 +4442,7 @@ const server = createServer(async (request, response) => {
       const name = asText(body.name);
       const mimeType = asText(body.mime_type) || 'application/octet-stream';
       const contentBase64 = asText(body.content_base64);
+      const metadata = parseJsonObject(body.metadata, {});
 
       if (!projectId || !name || !contentBase64) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id, name, content_base64 are required.')));
@@ -4462,7 +4506,7 @@ const server = createServer(async (request, response) => {
         mimeType,
         content.byteLength,
         null,
-        toJson({}),
+        toJson(metadata),
         auth.user.user_id,
         createdAt,
       );
@@ -4505,6 +4549,7 @@ const server = createServer(async (request, response) => {
               name,
               mime_type: mimeType,
               size_bytes: content.byteLength,
+              metadata,
               proxy_url: buildAssetProxyPath({
                 projectId,
                 assetRootId: root.asset_root_id,
@@ -4741,6 +4786,59 @@ const server = createServer(async (request, response) => {
       const timestamp = nowIso();
       insertAssetRootStmt.run(rootId, projectId, provider, rootPath, toJson(body.connection_ref ?? null), timestamp, timestamp);
       send(response, jsonResponse(201, okEnvelope({ asset_root_id: rootId })));
+      return;
+    }
+
+    const projectFilesMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/files$/);
+    if (projectFilesMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+      const projectId = decodeURIComponent(projectFilesMatch[1]);
+      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      if (accessError) {
+        send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const scope = asText(requestUrl.searchParams.get('scope')) || 'all';
+      const paneId = asText(requestUrl.searchParams.get('pane_id'));
+      if (!['all', 'project', 'pane'].includes(scope)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'scope must be all, project, or pane.')));
+        return;
+      }
+      if (scope === 'pane') {
+        if (!paneId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'pane_id is required when scope=pane.')));
+          return;
+        }
+        const paneGate = requirePaneMember(paneId, auth.user.user_id);
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+      }
+
+      const files = filesByProjectStmt
+        .all(projectId)
+        .map(trackedFileRecord)
+        .filter((file) => {
+          if (scope === 'all') {
+            return true;
+          }
+          if (scope === 'project') {
+            return file.scope !== 'pane';
+          }
+          return file.scope === 'pane' && file.pane_id === paneId;
+        });
+
+      send(response, jsonResponse(200, okEnvelope({ files })));
       return;
     }
 

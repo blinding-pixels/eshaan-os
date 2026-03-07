@@ -212,6 +212,24 @@ export interface HubRecordDetail {
   archived_at: string | null;
 }
 
+export interface HubTrackedFile {
+  file_id: string;
+  project_id: string;
+  asset_root_id: string;
+  provider: string;
+  asset_path: string;
+  provider_path: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_by: string;
+  created_at: string;
+  scope: 'project' | 'pane';
+  pane_id: string | null;
+  metadata: Record<string, unknown>;
+  proxy_url: string;
+}
+
 const authHeaders = (accessToken: string, hasBody = false): HeadersInit => {
   const headers: HeadersInit = {
     Authorization: `Bearer ${accessToken}`,
@@ -1023,6 +1041,7 @@ export const uploadFile = async (
     content_base64: string;
     asset_root_id?: string;
     path?: string;
+    metadata?: Record<string, unknown>;
   },
 ): Promise<{
   file: {
@@ -1034,6 +1053,7 @@ export const uploadFile = async (
     name: string;
     mime_type: string;
     size_bytes: number;
+    metadata?: Record<string, unknown>;
     proxy_url: string;
   };
 }> => {
@@ -1047,12 +1067,34 @@ export const uploadFile = async (
       name: string;
       mime_type: string;
       size_bytes: number;
+      metadata?: Record<string, unknown>;
       proxy_url: string;
     };
   }>(accessToken, '/api/hub/files/upload', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+};
+
+export const listTrackedFiles = async (
+  accessToken: string,
+  projectId: string,
+  options?: { scope?: 'all' | 'project' | 'pane'; pane_id?: string },
+): Promise<HubTrackedFile[]> => {
+  const params = new URLSearchParams();
+  if (options?.scope) {
+    params.set('scope', options.scope);
+  }
+  if (options?.pane_id) {
+    params.set('pane_id', options.pane_id);
+  }
+  const query = params.toString();
+  const data = await hubRequest<{ files: HubTrackedFile[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/files${query ? `?${query}` : ''}`,
+    { method: 'GET' },
+  );
+  return data.files;
 };
 
 export const attachFile = async (

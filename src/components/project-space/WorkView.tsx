@@ -85,7 +85,8 @@ export interface WorkViewCalendarRuntime {
 export interface WorkViewFilesRuntime {
   paneFiles: FilesModuleItem[];
   projectFiles: FilesModuleItem[];
-  onUpload: (files: File[]) => void;
+  onUploadPaneFiles: (files: File[]) => void;
+  onUploadProjectFiles: (files: File[]) => void;
   onOpenFile: (file: FilesModuleItem) => void;
 }
 
@@ -219,7 +220,8 @@ const EMPTY_RUNTIME: WorkViewModuleRuntime = {
   files: {
     paneFiles: [],
     projectFiles: [],
-    onUpload: () => undefined,
+    onUploadPaneFiles: () => undefined,
+    onUploadProjectFiles: () => undefined,
     onOpenFile: () => undefined,
   },
   quickThoughts: {
@@ -566,7 +568,7 @@ export const WorkView = ({
                 <FilesModuleSkin
                   sizeTier={module.size_tier}
                   files={module.lens === 'project' ? mergedRuntime.files.projectFiles : mergedRuntime.files.paneFiles}
-                  onUpload={mergedRuntime.files.onUpload}
+                  onUpload={module.lens === 'project' ? mergedRuntime.files.onUploadProjectFiles : mergedRuntime.files.onUploadPaneFiles}
                   onOpenFile={mergedRuntime.files.onOpenFile}
                 />
               </Suspense>
