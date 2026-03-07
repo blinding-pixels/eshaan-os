@@ -4759,7 +4759,7 @@ const server = createServer(async (request, response) => {
               name,
               mime_type: mimeType,
               size_bytes: content.byteLength,
-              metadata,
+              metadata: trackedMetadata,
               proxy_url: buildAssetProxyPath({
                 projectId,
                 assetRootId: root.asset_root_id,
