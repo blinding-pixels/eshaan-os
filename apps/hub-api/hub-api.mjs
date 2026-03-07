@@ -19,6 +19,10 @@ const HUB_COLLAB_TICKET_TTL_MS_RAW = Number.parseInt(String(process.env.HUB_COLL
 const HUB_COLLAB_TICKET_TTL_MS = Number.isInteger(HUB_COLLAB_TICKET_TTL_MS_RAW)
   ? Math.min(900_000, Math.max(10_000, HUB_COLLAB_TICKET_TTL_MS_RAW))
   : 120_000;
+const HUB_LIVE_TICKET_TTL_MS_RAW = Number.parseInt(String(process.env.HUB_LIVE_TICKET_TTL_MS || '120000'), 10);
+const HUB_LIVE_TICKET_TTL_MS = Number.isInteger(HUB_LIVE_TICKET_TTL_MS_RAW)
+  ? Math.min(900_000, Math.max(10_000, HUB_LIVE_TICKET_TTL_MS_RAW))
+  : 120_000;
 
 const nowIso = () => new Date().toISOString();
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -246,8 +250,7 @@ const parseBearerToken = (request) => {
   return token;
 };
 
-const parseAccessToken = (request, requestUrl = null) =>
-  parseBearerToken(request) || asText(requestUrl?.searchParams?.get('access_token'));
+const parseAccessToken = (request) => parseBearerToken(request);
 
 const roleSet = new Set(['owner', 'admin', 'member', 'guest']);
 const fieldTypeSet = new Set([
@@ -960,7 +963,7 @@ const ensureRecordProvenanceSchema = () => {
 ensureRecordProvenanceSchema();
 
 const ensureTaskOriginSchema = () => {
-  db.exec(`
+  const taskOriginsTableSql = `
     CREATE TABLE IF NOT EXISTS task_origins (
       record_id TEXT PRIMARY KEY,
       origin_kind TEXT NOT NULL CHECK (origin_kind IN ('pane', 'project', 'personal')),
@@ -969,23 +972,72 @@ const ensureTaskOriginSchema = () => {
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
-      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE CASCADE,
+      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
       FOREIGN KEY(created_by) REFERENCES users(user_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_task_origins_source_pane ON task_origins(source_pane_id, record_id);
-    CREATE INDEX IF NOT EXISTS idx_task_origins_origin_kind ON task_origins(origin_kind, record_id);
-    INSERT OR IGNORE INTO task_origins (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
-    SELECT
-      ts.record_id,
-      CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END,
-      rp.source_pane_id,
-      NULL,
-      r.created_by,
-      r.created_at
-    FROM task_state ts
-    JOIN records r ON r.record_id = ts.record_id
-    LEFT JOIN record_provenance rp ON rp.record_id = ts.record_id;
-  `);
+  `;
+  const ensureTaskOriginIndexesAndBackfill = () => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_task_origins_source_pane ON task_origins(source_pane_id, record_id);
+      CREATE INDEX IF NOT EXISTS idx_task_origins_origin_kind ON task_origins(origin_kind, record_id);
+      INSERT OR IGNORE INTO task_origins (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
+      SELECT
+        ts.record_id,
+        CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END,
+        rp.source_pane_id,
+        NULL,
+        r.created_by,
+        r.created_at
+      FROM task_state ts
+      JOIN records r ON r.record_id = ts.record_id
+      LEFT JOIN record_provenance rp ON rp.record_id = ts.record_id;
+    `);
+  };
+  const paneDeleteAction = () => {
+    try {
+      const foreignKeys = db.prepare('PRAGMA foreign_key_list(task_origins)').all();
+      const paneForeignKey = foreignKeys.find(
+        (row) => asText(row.from) === 'source_pane_id' && asText(row.table) === 'panes',
+      );
+      return asText(paneForeignKey?.on_delete).toUpperCase();
+    } catch {
+      return '';
+    }
+  };
+
+  db.exec(taskOriginsTableSql);
+  if (paneDeleteAction() !== 'SET NULL') {
+    db.exec('BEGIN;');
+    try {
+      db.exec(`
+        CREATE TABLE task_origins_next (
+          record_id TEXT PRIMARY KEY,
+          origin_kind TEXT NOT NULL CHECK (origin_kind IN ('pane', 'project', 'personal')),
+          source_pane_id TEXT,
+          source_view_id TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+          FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
+          FOREIGN KEY(created_by) REFERENCES users(user_id)
+        );
+        INSERT INTO task_origins_next (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
+        SELECT record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at
+        FROM task_origins;
+        DROP TABLE task_origins;
+        ALTER TABLE task_origins_next RENAME TO task_origins;
+      `);
+      db.exec('COMMIT;');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // no-op
+      }
+      throw error;
+    }
+  }
+  ensureTaskOriginIndexesAndBackfill();
 };
 
 ensureTaskOriginSchema();
@@ -1843,23 +1895,34 @@ const broadcastTaskChanged = (recordId) => {
     return;
   }
   const recipientUserIds = projectMembersByProjectStmt.all(row.project_id).map((member) => member.user_id);
+  const originKind = asText(row.task_origin_kind) || 'project';
   broadcastLiveMessage(recipientUserIds, {
     type: 'task.changed',
     task: {
       record_id: row.record_id,
-      project_id: row.project_id,
-      origin_kind: asText(row.task_origin_kind) || 'project',
+      project_id: originKind === 'personal' ? null : row.project_id,
+      origin_kind: originKind,
     },
   });
 };
 
 const collabTicketStore = new Map();
+const liveTicketStore = new Map();
 
 const cleanupExpiredCollabTickets = () => {
   const nowMs = Date.now();
   for (const [ticket, entry] of collabTicketStore.entries()) {
     if (entry.expires_at_ms <= nowMs) {
       collabTicketStore.delete(ticket);
+    }
+  }
+};
+
+const cleanupExpiredLiveTickets = () => {
+  const nowMs = Date.now();
+  for (const [ticket, entry] of liveTicketStore.entries()) {
+    if (entry.expires_at_ms <= nowMs) {
+      liveTicketStore.delete(ticket);
     }
   }
 };
@@ -1913,6 +1976,46 @@ const consumeCollabTicket = ({ wsTicket, docId }) => {
       display_name: entry.display_name,
       access_token: entry.access_token,
       can_edit: Boolean(entry.can_edit),
+      issued_at: new Date(entry.issued_at_ms).toISOString(),
+      expires_at: new Date(entry.expires_at_ms).toISOString(),
+    },
+  };
+};
+
+const issueLiveTicket = ({ userId }) => {
+  cleanupExpiredLiveTickets();
+  const ticket = `wst_${randomUUID().replace(/-/g, '')}`;
+  const issuedAtMs = Date.now();
+  const expiresAtMs = issuedAtMs + HUB_LIVE_TICKET_TTL_MS;
+  liveTicketStore.set(ticket, {
+    ticket,
+    user_id: userId,
+    issued_at_ms: issuedAtMs,
+    expires_at_ms: expiresAtMs,
+  });
+  return {
+    ws_ticket: ticket,
+    issued_at: new Date(issuedAtMs).toISOString(),
+    expires_at: new Date(expiresAtMs).toISOString(),
+    expires_in_ms: HUB_LIVE_TICKET_TTL_MS,
+  };
+};
+
+const consumeLiveTicket = (wsTicket) => {
+  cleanupExpiredLiveTickets();
+  const entry = liveTicketStore.get(wsTicket);
+  if (!entry) {
+    return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired live ticket.' } };
+  }
+
+  liveTicketStore.delete(wsTicket);
+  if (entry.expires_at_ms <= Date.now()) {
+    return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired live ticket.' } };
+  }
+
+  return {
+    ticket: {
+      user_id: entry.user_id,
       issued_at: new Date(entry.issued_at_ms).toISOString(),
       expires_at: new Date(entry.expires_at_ms).toISOString(),
     },
@@ -6451,6 +6554,32 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (request.method === 'GET' && pathname === '/api/hub/live/authorize') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const ticket = issueLiveTicket({ userId: auth.user.user_id });
+      send(
+        response,
+        jsonResponse(
+          200,
+          okEnvelope({
+            authorization: {
+              user_id: auth.user.user_id,
+              ws_ticket: ticket.ws_ticket,
+              ticket_issued_at: ticket.issued_at,
+              ticket_expires_at: ticket.expires_at,
+              ticket_expires_in_ms: ticket.expires_in_ms,
+            },
+          }),
+        ),
+      );
+      return;
+    }
+
     if (request.method === 'POST' && pathname === '/api/hub/collab/tickets/consume') {
       let body;
       try {
@@ -6534,12 +6663,20 @@ server.on('upgrade', async (request, socket, head) => {
     return;
   }
 
-  const identity = await ensureUserFromToken(parseAccessToken(request, requestUrl));
-  if (identity.status !== 200) {
+  const wsTicket = asText(requestUrl.searchParams.get('ws_ticket'));
+  const consumed = consumeLiveTicket(wsTicket);
+  if (consumed.error) {
     socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
   }
+  const user = userByIdStmt.get(consumed.ticket.user_id);
+  if (!user) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const identity = { user };
 
   liveWsServer.handleUpgrade(request, socket, head, (ws) => {
     liveWsServer.emit('connection', ws, request, identity);

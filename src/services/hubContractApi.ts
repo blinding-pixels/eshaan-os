@@ -64,6 +64,14 @@ export interface HubCollabAuthorization {
   ticket_expires_in_ms: number;
 }
 
+export interface HubLiveAuthorization {
+  user_id: string;
+  ws_ticket: string;
+  ticket_issued_at: string;
+  ticket_expires_at: string;
+  ticket_expires_in_ms: number;
+}
+
 export interface HubCollection {
   collection_id: string;
   project_id: string;
@@ -435,6 +443,13 @@ export const authorizeCollabDoc = async (accessToken: string, docId: string): Pr
       method: 'GET',
     },
   );
+  return data.authorization;
+};
+
+export const authorizeHubLive = async (accessToken: string): Promise<HubLiveAuthorization> => {
+  const data = await hubRequest<{ authorization: HubLiveAuthorization }>(accessToken, '/api/hub/live/authorize', {
+    method: 'GET',
+  });
   return data.authorization;
 };
 

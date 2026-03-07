@@ -1,10 +1,11 @@
 import { env } from '../lib/env';
+import { authorizeHubLive } from './hubContractApi';
 
 export interface HubLiveTaskChangedMessage {
   type: 'task.changed';
   task: {
     record_id: string;
-    project_id: string;
+    project_id: string | null;
     origin_kind: 'pane' | 'project' | 'personal';
   };
 }
@@ -16,10 +17,36 @@ export interface HubLiveReadyMessage {
 
 export type HubLiveMessage = HubLiveReadyMessage | HubLiveTaskChangedMessage;
 
-const wsUrlWithToken = (accessToken: string): string => {
+const wsUrlWithTicket = (wsTicket: string): string => {
   const url = new URL(env.hubLiveWsUrl, typeof window === 'undefined' ? 'http://localhost' : window.location.origin);
-  url.searchParams.set('access_token', accessToken);
+  url.searchParams.set('ws_ticket', wsTicket);
   return url.toString();
+};
+
+const isTaskOriginKind = (value: unknown): value is HubLiveTaskChangedMessage['task']['origin_kind'] =>
+  value === 'pane' || value === 'project' || value === 'personal';
+
+const isHubLiveMessage = (value: unknown): value is HubLiveMessage => {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate.type === 'ready') {
+    return typeof candidate.user_id === 'string';
+  }
+  if (candidate.type === 'task.changed') {
+    const task = candidate.task;
+    if (!task || typeof task !== 'object') {
+      return false;
+    }
+    const taskCandidate = task as Record<string, unknown>;
+    return (
+      typeof taskCandidate.record_id === 'string' &&
+      (typeof taskCandidate.project_id === 'string' || taskCandidate.project_id === null) &&
+      isTaskOriginKind(taskCandidate.origin_kind)
+    );
+  }
+  return false;
 };
 
 export const subscribeHubLive = (
@@ -29,6 +56,7 @@ export const subscribeHubLive = (
   let closed = false;
   let socket: WebSocket | null = null;
   let reconnectTimer: number | null = null;
+  let connectGeneration = 0;
 
   const cleanupReconnect = () => {
     if (reconnectTimer !== null) {
@@ -37,35 +65,58 @@ export const subscribeHubLive = (
     }
   };
 
-  const connect = () => {
-    cleanupReconnect();
-    socket = new WebSocket(wsUrlWithToken(accessToken));
-    socket.addEventListener('message', (event) => {
-      try {
-        const parsed = JSON.parse(String(event.data || '')) as HubLiveMessage;
-        if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') {
-          return;
-        }
-        onMessage(parsed);
-      } catch {
-        // ignore malformed frames
-      }
-    });
-    socket.addEventListener('close', () => {
-      socket = null;
-      if (closed) {
-        return;
-      }
-      reconnectTimer = window.setTimeout(() => {
-        connect();
-      }, 1_500);
-    });
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer !== null) {
+      return;
+    }
+    reconnectTimer = window.setTimeout(() => {
+      reconnectTimer = null;
+      void connect();
+    }, 1_500);
   };
 
-  connect();
+  const connect = async () => {
+    const generation = connectGeneration + 1;
+    connectGeneration = generation;
+    cleanupReconnect();
+    try {
+      const authorization = await authorizeHubLive(accessToken);
+      if (closed || generation !== connectGeneration) {
+        return;
+      }
+
+      const nextSocket = new WebSocket(wsUrlWithTicket(authorization.ws_ticket));
+      socket = nextSocket;
+      nextSocket.addEventListener('message', (event) => {
+        try {
+          const parsed = JSON.parse(String(event.data || '')) as unknown;
+          if (!isHubLiveMessage(parsed)) {
+            return;
+          }
+          onMessage(parsed);
+        } catch {
+          // ignore malformed frames
+        }
+      });
+      nextSocket.addEventListener('error', () => {
+        // close will handle reconnect
+      });
+      nextSocket.addEventListener('close', () => {
+        if (socket === nextSocket) {
+          socket = null;
+        }
+        scheduleReconnect();
+      });
+    } catch {
+      scheduleReconnect();
+    }
+  };
+
+  void connect();
 
   return () => {
     closed = true;
+    connectGeneration += 1;
     cleanupReconnect();
     if (socket) {
       socket.close();

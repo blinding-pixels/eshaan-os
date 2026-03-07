@@ -180,8 +180,14 @@ const applyCollabUpdate = async ({ collabBaseUrl, docId, wsTicket, updateValue }
   await new Promise((resolve) => socket.once('close', resolve));
 };
 
+const authorizeLiveSocket = async ({ apiBaseUrl, token }) => {
+  const data = await expectOk(apiBaseUrl, token, '/api/hub/live/authorize', { method: 'GET' });
+  return data.authorization;
+};
+
 const waitForTaskChangedMessage = async ({ apiBaseUrl, token, trigger }) => {
-  const wsUrl = `${apiBaseUrl.replace(/^http/, 'ws')}/api/hub/live?access_token=${encodeURIComponent(token)}`;
+  const authorization = await authorizeLiveSocket({ apiBaseUrl, token });
+  const wsUrl = `${apiBaseUrl.replace(/^http/, 'ws')}/api/hub/live?ws_ticket=${encodeURIComponent(authorization.ws_ticket)}`;
   const socket = new WebSocket(wsUrl);
   await new Promise((resolve, reject) => {
     socket.once('open', resolve);
@@ -666,6 +672,7 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         createdTask.record_id,
         'Hub live websocket should publish task.changed for the created personal task',
       );
+      assert.equal(liveMessage.task.project_id, null, 'Personal task live events should not leak hidden project ids');
 
       const ownerHome = await expectOk(apiBaseUrl, ownerToken, '/api/hub/home?tasks_limit=20&events_limit=8&notifications_limit=8&unread=1', {
         method: 'GET',
@@ -804,6 +811,25 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         false,
         'Hub home should prefer current/upcoming events over stale past ones',
       );
+
+      const deletedPane = await expectOk(apiBaseUrl, ownerToken, `/api/hub/projects/${fixture.projectId}/panes`, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Archived Pane' }),
+      });
+      const deletedPaneTaskId = await createTaskRecord({
+        apiBaseUrl,
+        ownerToken,
+        projectId: fixture.projectId,
+        collectionId: fixture.collectionId,
+        paneId: deletedPane.pane.pane_id,
+        assigneeUserIds: [readerId],
+        title: 'Deleted Pane Task',
+      });
+      await expectOk(apiBaseUrl, ownerToken, `/api/hub/panes/${deletedPane.pane.pane_id}`, { method: 'DELETE' });
+
+      const deletedPaneTask = await expectOk(apiBaseUrl, readerToken, `/api/hub/records/${deletedPaneTaskId}`, { method: 'GET' });
+      assert.equal(deletedPaneTask.record.origin_kind, 'pane', 'Pane-origin tasks should retain pane origin after pane deletion');
+      assert.equal(deletedPaneTask.record.source_pane, null, 'Deleted panes should clear source_pane_id instead of deleting task provenance');
 
       const notifications = await expectOk(apiBaseUrl, readerToken, '/api/hub/notifications?unread=1&limit=20', { method: 'GET' });
       const assignmentNotification = notifications.notifications.find(

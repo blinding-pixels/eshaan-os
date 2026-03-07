@@ -923,30 +923,6 @@ const ProjectSpaceWorkspace = ({
     previousOpenedFromPinnedRef.current = openedFromPinned;
   }, [openedFromPinned]);
 
-  useEffect(() => {
-    if (overviewView !== 'tasks' || !projectTasks.next_cursor || projectTasksLoading || projectTasksLoadingMore) {
-      return;
-    }
-    const sentinel = projectTasksSentinelRef.current;
-    if (!sentinel || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          void loadProjectTaskPage({ cursor: projectTasks.next_cursor || '', append: true });
-        }
-      },
-      { rootMargin: '240px 0px' },
-    );
-
-    observer.observe(sentinel);
-    return () => {
-      observer.disconnect();
-    };
-  }, [loadProjectTaskPage, overviewView, projectTasks.next_cursor, projectTasksLoading, projectTasksLoadingMore]);
-
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
@@ -990,6 +966,30 @@ const ProjectSpaceWorkspace = ({
     },
     [accessToken, project.project_id],
   );
+
+  useEffect(() => {
+    if (overviewView !== 'tasks' || !projectTasks.next_cursor || projectTasksLoading || projectTasksLoadingMore) {
+      return;
+    }
+    const sentinel = projectTasksSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadProjectTaskPage({ cursor: projectTasks.next_cursor || '', append: true });
+        }
+      },
+      { rootMargin: '240px 0px' },
+    );
+
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+    };
+  }, [loadProjectTaskPage, overviewView, projectTasks.next_cursor, projectTasksLoading, projectTasksLoadingMore]);
 
   const refreshViewsAndRecords = useCallback(async () => {
     setRecordsError(null);

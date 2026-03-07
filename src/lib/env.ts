@@ -26,6 +26,10 @@ const defaultHubLiveWsUrl = (): string => {
     return 'wss://api.eshaansood.org/api/hub/live';
   }
 
+  if (/\.eshaansood\.org$/i.test(window.location.hostname) || window.location.hostname === 'eshaansood.org') {
+    return 'wss://api.eshaansood.org/api/hub/live';
+  }
+
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/api/hub/live`;
 };
