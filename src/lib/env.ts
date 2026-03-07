@@ -13,7 +13,7 @@ const defaultCollabWsUrl = (): string => {
     return 'wss://collab.eshaansood.org';
   }
 
-  if (/\\.eshaansood\\.org$/i.test(window.location.hostname) || window.location.hostname === 'eshaansood.org') {
+  if (/\.eshaansood\.org$/i.test(window.location.hostname) || window.location.hostname === 'eshaansood.org') {
     return 'wss://collab.eshaansood.org';
   }
 

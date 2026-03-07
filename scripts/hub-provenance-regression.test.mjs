@@ -174,10 +174,47 @@ const applyCollabUpdate = async ({ collabBaseUrl, docId, wsTicket, updateValue }
     socket.once('open', resolve);
     socket.once('error', reject);
   });
-  socket.send(createSyncUpdateMessage(updateValue));
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await new Promise((resolve, reject) => {
+    socket.send(createSyncUpdateMessage(updateValue), (error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve();
+    });
+  });
   socket.close();
   await new Promise((resolve) => socket.once('close', resolve));
+};
+
+const waitForDocSnapshot = async ({ apiBaseUrl, token, docId, predicate, timeoutMs = 2_000, label }) => {
+  const deadline = Date.now() + timeoutMs;
+  let lastDoc = null;
+
+  while (Date.now() < deadline) {
+    const data = await expectOk(apiBaseUrl, token, `/api/hub/docs/${docId}`, { method: 'GET' });
+    lastDoc = data.doc;
+    if (predicate(lastDoc)) {
+      return lastDoc;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  throw new Error(`Timed out waiting for doc snapshot condition: ${label}. Last version: ${lastDoc?.snapshot_version ?? 'unknown'}`);
+};
+
+const assertDocSnapshotVersionStays = async ({ apiBaseUrl, token, docId, expectedVersion, durationMs = 300 }) => {
+  const deadline = Date.now() + durationMs;
+  let lastDoc = null;
+
+  while (Date.now() < deadline) {
+    const data = await expectOk(apiBaseUrl, token, `/api/hub/docs/${docId}`, { method: 'GET' });
+    lastDoc = data.doc;
+    assert.equal(lastDoc.snapshot_version, expectedVersion, `Doc snapshot version should stay at ${expectedVersion}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  return lastDoc;
 };
 
 const authorizeLiveSocket = async ({ apiBaseUrl, token }) => {
@@ -312,6 +349,9 @@ const createEventRecord = async ({ apiBaseUrl, ownerToken, projectId, paneId, pa
 };
 
 const addBulkAssignedTasks = ({ dbPath, projectId, collectionId, userId, count }) => {
+  // This intentionally bypasses the API to stress pagination with many assigned tasks.
+  // Keep it aligned with record/task schema changes: it inserts records, task capability rows,
+  // task_state rows, and assignments directly into SQLite.
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA foreign_keys = ON;');
   const insertRecord = db.prepare(`
@@ -464,9 +504,13 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         wsTicket: collabAuth.authorization.ws_ticket,
         updateValue: 'reader-change',
       });
-      await new Promise((resolve) => setTimeout(resolve, 80));
-      const afterReaderCollab = await expectOk(apiBaseUrl, ownerToken, `/api/hub/docs/${fixture.docId}`, { method: 'GET' });
-      assert.equal(afterReaderCollab.doc.snapshot_version, 0, 'Read-only collab updates should not persist');
+      const afterReaderCollab = await assertDocSnapshotVersionStays({
+        apiBaseUrl,
+        token: ownerToken,
+        docId: fixture.docId,
+        expectedVersion: 0,
+      });
+      assert.equal(afterReaderCollab.snapshot_version, 0, 'Read-only collab updates should not persist');
 
       const ownerCollabAuth = await expectOk(
         apiBaseUrl,
@@ -480,9 +524,14 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         wsTicket: ownerCollabAuth.authorization.ws_ticket,
         updateValue: 'owner-change',
       });
-      await new Promise((resolve) => setTimeout(resolve, 120));
-      const afterOwnerCollab = await expectOk(apiBaseUrl, ownerToken, `/api/hub/docs/${fixture.docId}`, { method: 'GET' });
-      assert.ok(afterOwnerCollab.doc.snapshot_version > 0, 'Editable collab updates should persist');
+      const afterOwnerCollab = await waitForDocSnapshot({
+        apiBaseUrl,
+        token: ownerToken,
+        docId: fixture.docId,
+        predicate: (doc) => Number(doc?.snapshot_version) > 0,
+        label: 'editable collab update persisted',
+      });
+      assert.ok(afterOwnerCollab.snapshot_version > 0, 'Editable collab updates should persist');
 
       const docComment = await expectOk(apiBaseUrl, readerToken, '/api/hub/comments/doc-anchor', {
         method: 'POST',

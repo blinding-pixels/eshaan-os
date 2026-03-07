@@ -929,9 +929,17 @@ const ProjectSpaceWorkspace = ({
   const lastDocSnapshotHashRef = useRef('');
   const inspectorRequestVersionRef = useRef(0);
   const quickCaptureInFlightRef = useRef(false);
+  const projectTasksInFlightCursorRef = useRef<string | null>(null);
 
   const loadProjectTaskPage = useCallback(
     async ({ cursor = '', append = false }: { cursor?: string; append?: boolean } = {}) => {
+      const requestedCursor = cursor || '';
+      if (append && requestedCursor && projectTasksInFlightCursorRef.current === requestedCursor) {
+        return;
+      }
+      if (append && requestedCursor) {
+        projectTasksInFlightCursorRef.current = requestedCursor;
+      }
       if (append) {
         setProjectTasksLoadingMore(true);
       } else {
@@ -941,7 +949,7 @@ const ProjectSpaceWorkspace = ({
       try {
         const page = await listProjectTasks(accessToken, project.project_id, {
           limit: PROJECT_TASK_PAGE_SIZE,
-          cursor: cursor || undefined,
+          cursor: requestedCursor || undefined,
         });
         setProjectTasks((current) => ({
           tasks: append ? [...current.tasks, ...page.tasks] : page.tasks,
@@ -957,6 +965,9 @@ const ProjectSpaceWorkspace = ({
           console.warn('[project-space] failed to load project tasks', error);
         }
       } finally {
+        if (append && projectTasksInFlightCursorRef.current === requestedCursor) {
+          projectTasksInFlightCursorRef.current = null;
+        }
         if (append) {
           setProjectTasksLoadingMore(false);
         } else {
@@ -1378,11 +1389,12 @@ const ProjectSpaceWorkspace = ({
       if (quickCaptureInFlightRef.current) {
         return false;
       }
-      if (!activePane) {
-        setPaneMutationError('Open a pane before creating structured work.');
+      const shouldUsePaneContext = activeTab === 'work';
+      if (shouldUsePaneContext && !activePane) {
+        setPaneMutationError('Open a pane before creating pane-local structured work.');
         return false;
       }
-      if (!activePaneCanEdit) {
+      if (shouldUsePaneContext && !activePaneCanEdit) {
         setPaneMutationError('Read-only pane. Only pane editors can create pane-originated structured work.');
         return false;
       }
@@ -1404,8 +1416,8 @@ const ProjectSpaceWorkspace = ({
         created = await createRecord(accessToken, project.project_id, {
           collection_id: targetCollection.collection_id,
           title: captureTitleFromSeed(seedText, intent),
-          source_pane_id: activePane.pane_id,
-          source_view_id: activeTab === 'work' ? focusedWorkViewId || undefined : undefined,
+          source_pane_id: shouldUsePaneContext ? activePane?.pane_id : undefined,
+          source_view_id: shouldUsePaneContext ? focusedWorkViewId || undefined : undefined,
           ...(intent === 'project-task'
             ? {
                 capability_types: ['task'],
@@ -2716,8 +2728,9 @@ const ProjectSpaceWorkspace = ({
   );
 
   const onMoveKanbanRecord = useCallback(
-    async (viewId: string, recordId: string, nextGroup: string) => {
-      if (!activePane?.pane_id) {
+    async (viewId: string, recordId: string, nextGroup: string, mutationPaneId: string | null) => {
+      const mutationPane = mutationPaneId ? panes.find((pane) => pane.pane_id === mutationPaneId) || null : null;
+      if (!mutationPane || !paneCanEditForUser(mutationPane, sessionUserId)) {
         setRecordsError('Open an editable pane before moving cards.');
         return;
       }
@@ -2729,7 +2742,7 @@ const ProjectSpaceWorkspace = ({
         const nextGroupValue = nextGroup === KANBAN_UNASSIGNED_ID ? null : nextGroup || null;
         await setRecordValues(accessToken, recordId, {
           [groupFieldId]: nextGroupValue,
-        }, { mutation_context_pane_id: activePane.pane_id });
+        }, { mutation_context_pane_id: mutationPane.pane_id });
         await refreshViewsAndRecords();
         const nextTimeline = await listTimeline(accessToken, project.project_id);
         setTimeline(nextTimeline);
@@ -2737,7 +2750,7 @@ const ProjectSpaceWorkspace = ({
         setRecordsError(error instanceof Error ? error.message : 'Failed to move kanban card.');
       }
     },
-    [accessToken, activePane?.pane_id, kanbanRuntimeByViewId, project.project_id, refreshViewsAndRecords, setTimeline],
+    [accessToken, kanbanRuntimeByViewId, panes, project.project_id, refreshViewsAndRecords, sessionUserId, setTimeline],
   );
 
   const paneFiles = useMemo(() => {
@@ -2900,7 +2913,7 @@ const ProjectSpaceWorkspace = ({
         defaultViewId: kanbanViews[0]?.view_id || null,
         dataByViewId: kanbanRuntimeDataByViewId,
         onMoveRecord: (viewId, recordId, nextGroup) => {
-          void onMoveKanbanRecord(viewId, recordId, nextGroup);
+          void onMoveKanbanRecord(viewId, recordId, nextGroup, activePane?.pane_id ?? null);
         },
       },
       calendar: {
@@ -2940,6 +2953,7 @@ const ProjectSpaceWorkspace = ({
       calendarMode,
       kanbanRuntimeDataByViewId,
       kanbanViews,
+      activePane?.pane_id,
       onMoveKanbanRecord,
       onOpenPaneFile,
       onUploadPaneFiles,
@@ -3238,16 +3252,13 @@ const ProjectSpaceWorkspace = ({
                       groupOptions={overviewKanbanRuntime?.groupOptions || []}
                       loading={overviewKanbanRuntime?.loading ?? false}
                       groupingConfigured={overviewKanbanRuntime?.groupingConfigured ?? false}
+                      readOnly
                       groupingMessage={overviewKanbanRuntime?.groupingMessage}
                       metadataFieldIds={overviewKanbanRuntime?.metadataFieldIds}
                       onOpenRecord={(recordId) => {
                         void openInspector(recordId);
                       }}
-                      onMoveRecord={(recordId, nextGroup) => {
-                        if (overviewKanbanViewId) {
-                          void onMoveKanbanRecord(overviewKanbanViewId, recordId, nextGroup);
-                        }
-                      }}
+                      onMoveRecord={() => {}}
                     />
                   </Suspense>
                 </div>
@@ -3493,7 +3504,7 @@ const ProjectSpaceWorkspace = ({
                           }}
                           onMoveRecord={(recordId, nextGroup) => {
                             if (activePaneCanEdit) {
-                              void onMoveKanbanRecord(focusedWorkView.view_id, recordId, nextGroup);
+                              void onMoveKanbanRecord(focusedWorkView.view_id, recordId, nextGroup, activePane?.pane_id ?? null);
                             }
                           }}
                         />

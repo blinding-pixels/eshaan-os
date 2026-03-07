@@ -23,6 +23,9 @@ const HUB_LIVE_TICKET_TTL_MS_RAW = Number.parseInt(String(process.env.HUB_LIVE_T
 const HUB_LIVE_TICKET_TTL_MS = Number.isInteger(HUB_LIVE_TICKET_TTL_MS_RAW)
   ? Math.min(900_000, Math.max(10_000, HUB_LIVE_TICKET_TTL_MS_RAW))
   : 120_000;
+const NEXTCLOUD_UPSTREAM_TIMEOUT_MS = Number.parseInt(String(process.env.NEXTCLOUD_UPSTREAM_TIMEOUT_MS || '15000'), 10) > 0
+  ? Number.parseInt(String(process.env.NEXTCLOUD_UPSTREAM_TIMEOUT_MS || '15000'), 10)
+  : 15_000;
 
 const nowIso = () => new Date().toISOString();
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -2665,9 +2668,8 @@ const loadAssignmentsByRecordId = (recordIds) => {
     return new Map();
   }
 
-  const byRecordId = new Map();
-
   const uniqueRecordIds = [...new Set(recordIds.map((recordId) => asText(recordId)).filter(Boolean))];
+  const byRecordId = new Map(uniqueRecordIds.map((recordId) => [recordId, []]));
   const chunkSize = 900;
 
   for (let index = 0; index < uniqueRecordIds.length; index += chunkSize) {
@@ -2757,11 +2759,12 @@ const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecord
     updated_at: row.task_updated_at,
   },
   assignments:
-    assignmentsByRecordId?.get(row.record_id) ||
-    assignmentsByRecordStmt.all(row.record_id).map((assignment) => ({
-      user_id: assignment.user_id,
-      assigned_at: assignment.assigned_at,
-    })),
+    assignmentsByRecordId && assignmentsByRecordId.has(row.record_id)
+      ? assignmentsByRecordId.get(row.record_id)
+      : assignmentsByRecordStmt.all(row.record_id).map((assignment) => ({
+          user_id: assignment.user_id,
+          assigned_at: assignment.assigned_at,
+        })),
   origin_kind: asText(row.task_origin_kind) || 'project',
   source_view_id: asNullableText(row.task_source_view_id),
   source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, row.record_id),
@@ -2890,6 +2893,30 @@ const loadTaskLensPage = ({ projectId = '', assignedUserId = '', sourcePaneId = 
   };
 };
 
+const fetchWithTimeout = async (url, init, timeoutMs = NEXTCLOUD_UPSTREAM_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return { response: await fetch(url, { ...init, signal: controller.signal }) };
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      return {
+        error: {
+          status: 504,
+          code: 'upstream_timeout',
+          message: `Nextcloud request timed out after ${timeoutMs}ms.`,
+        },
+      };
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
 const resolveSourcePaneContextForComment = (commentId) => {
   const comment = commentByIdStmt.get(commentId);
   if (!comment) {
@@ -2991,12 +3018,16 @@ const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) 
   for (const segment of directorySegments) {
     currentDir = buildAssetRelativePath(currentDir, segment);
     const mkcolUrl = nextcloudUrl('/', currentDir);
-    const mkcolResponse = await fetch(mkcolUrl, {
+    const mkcolResult = await fetchWithTimeout(mkcolUrl, {
       method: 'MKCOL',
       headers: {
         Authorization: nextcloudAuthHeader(),
       },
     });
+    if (mkcolResult.error) {
+      return { error: mkcolResult.error };
+    }
+    const mkcolResponse = mkcolResult.response;
 
     if (![201, 301, 302, 405].includes(mkcolResponse.status)) {
       return {
@@ -3010,7 +3041,7 @@ const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) 
   }
 
   const targetUrl = nextcloudUrl(rootPath, normalized);
-  const upstream = await fetch(targetUrl, {
+  const uploadResult = await fetchWithTimeout(targetUrl, {
     method: 'PUT',
     headers: {
       Authorization: nextcloudAuthHeader(),
@@ -3018,6 +3049,10 @@ const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) 
     },
     body: content,
   });
+  if (uploadResult.error) {
+    return { error: uploadResult.error };
+  }
+  const upstream = uploadResult.response;
 
   if (![200, 201, 204].includes(upstream.status)) {
     return { error: { status: 502, code: 'upstream_error', message: `Nextcloud upload failed (${upstream.status}).` } };
