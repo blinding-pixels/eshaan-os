@@ -294,6 +294,18 @@ export interface HubHomeEvent {
   source_pane: HubSourcePaneContext | null;
 }
 
+export interface HubNotification {
+  notification_id: string;
+  project_id: string | null;
+  user_id: string;
+  reason: string;
+  entity_type: string;
+  entity_id: string;
+  payload: Record<string, unknown>;
+  read_at: string | null;
+  created_at: string;
+}
+
 const authHeaders = (accessToken: string, hasBody = false): HeadersInit => {
   const headers: HeadersInit = {
     Authorization: `Bearer ${accessToken}`,
@@ -1084,34 +1096,14 @@ export const listTimeline = async (
 export const listNotifications = async (
   accessToken: string,
   unreadOnly = false,
-): Promise<
-  Array<{
-    notification_id: string;
-    project_id: string | null;
-    user_id: string;
-    reason: string;
-    entity_type: string;
-    entity_id: string;
-    payload: Record<string, unknown>;
-    read_at: string | null;
-    created_at: string;
-  }>
-> => {
-  const data = await hubRequest<{
-    notifications: Array<{
-      notification_id: string;
-      project_id: string | null;
-      user_id: string;
-      reason: string;
-      entity_type: string;
-      entity_id: string;
-      payload: Record<string, unknown>;
-      read_at: string | null;
-      created_at: string;
-    }>;
-  }>(accessToken, `/api/hub/notifications?unread=${unreadOnly ? '1' : '0'}`, {
-    method: 'GET',
-  });
+: Promise<HubNotification[]> => {
+  const data = await hubRequest<{ notifications: HubNotification[] }>(
+    accessToken,
+    `/api/hub/notifications?unread=${unreadOnly ? '1' : '0'}`,
+    {
+      method: 'GET',
+    },
+  );
   return data.notifications;
 };
 
@@ -1182,17 +1174,7 @@ export const getHubHome = async (
   tasks: HubTaskSummary[];
   tasks_next_cursor: string | null;
   events: HubHomeEvent[];
-  notifications: Array<{
-    notification_id: string;
-    project_id: string | null;
-    user_id: string;
-    reason: string;
-    entity_type: string;
-    entity_id: string;
-    payload: Record<string, unknown>;
-    read_at: string | null;
-    created_at: string;
-  }>;
+  notifications: HubNotification[];
 }> => {
   const params = new URLSearchParams();
   if (typeof options?.tasks_limit === 'number') {
@@ -1213,17 +1195,7 @@ export const getHubHome = async (
       tasks: HubTaskSummary[];
       tasks_next_cursor: string | null;
       events: HubHomeEvent[];
-      notifications: Array<{
-        notification_id: string;
-        project_id: string | null;
-        user_id: string;
-        reason: string;
-        entity_type: string;
-        entity_id: string;
-        payload: Record<string, unknown>;
-        read_at: string | null;
-        created_at: string;
-      }>;
+      notifications: HubNotification[];
     };
   }>(accessToken, `/api/hub/home${query ? `?${query}` : ''}`, {
     method: 'GET',

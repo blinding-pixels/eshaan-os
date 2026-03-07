@@ -382,6 +382,7 @@ const resetSchemaToContractV1 = () => {
         user_id TEXT NOT NULL,
         role TEXT CHECK (role IN ('owner', 'admin', 'member', 'guest')),
         joined_at TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
         PRIMARY KEY(project_id, user_id),
         FOREIGN KEY(project_id) REFERENCES projects(project_id) ON DELETE CASCADE,
         FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
@@ -734,6 +735,7 @@ const resetSchemaToContractV1 = () => {
               JOIN project_members pm ON pm.project_id = p.project_id
               WHERE p.pane_id = NEW.pane_id
                 AND pm.user_id = NEW.user_id
+                AND pm.active = 1
             )
             THEN RAISE(ABORT, 'pane_members must be a subset of project_members')
           END;
@@ -1063,6 +1065,37 @@ const ensurePersonalTaskSpaceSchema = () => {
 
 ensurePersonalTaskSpaceSchema();
 
+const ensureProjectMemberActiveSchema = () => {
+  const columns = db.prepare('PRAGMA table_info(project_members)').all();
+  if (!columns.some((column) => asText(column.name) === 'active')) {
+    db.exec('ALTER TABLE project_members ADD COLUMN active INTEGER NOT NULL DEFAULT 1;');
+  }
+  db.exec(`
+    UPDATE project_members
+    SET active = COALESCE(active, 1);
+    DROP TRIGGER IF EXISTS pane_members_must_be_project_members;
+    CREATE TRIGGER pane_members_must_be_project_members
+    BEFORE INSERT ON pane_members
+    FOR EACH ROW
+    BEGIN
+      SELECT
+        CASE
+          WHEN NOT EXISTS (
+            SELECT 1
+            FROM panes p
+            JOIN project_members pm ON pm.project_id = p.project_id
+            WHERE p.pane_id = NEW.pane_id
+              AND pm.user_id = NEW.user_id
+              AND pm.active = 1
+          )
+          THEN RAISE(ABORT, 'pane_members must be a subset of project_members')
+        END;
+    END;
+  `);
+};
+
+ensureProjectMemberActiveSchema();
+
 const newId = (prefix) => `${prefix}_${randomUUID()}`;
 
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
@@ -1081,6 +1114,7 @@ const projectMembershipsByUserStmt = db.prepare(`
   SELECT project_id, role, joined_at
   FROM project_members
   WHERE user_id = ?
+    AND active = 1
     AND project_id NOT IN (SELECT project_id FROM personal_task_spaces)
   ORDER BY joined_at ASC
 `);
@@ -1090,13 +1124,14 @@ const projectForMemberStmt = db.prepare(`
   SELECT p.*, pm.role AS membership_role, pm.joined_at
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.project_id
-  WHERE p.project_id = ? AND pm.user_id = ?
+  WHERE p.project_id = ? AND pm.user_id = ? AND pm.active = 1
 `);
 const listProjectsForUserStmt = db.prepare(`
   SELECT p.*, pm.role AS membership_role, pm.joined_at
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.project_id
   WHERE pm.user_id = ?
+    AND pm.active = 1
     AND p.project_id NOT IN (SELECT project_id FROM personal_task_spaces)
   ORDER BY p.updated_at DESC
 `);
@@ -1111,6 +1146,7 @@ const projectMembersByProjectStmt = db.prepare(`
   FROM project_members pm
   JOIN users u ON u.user_id = pm.user_id
   WHERE pm.project_id = ?
+    AND pm.active = 1
   ORDER BY pm.joined_at ASC
 `);
 const insertProjectStmt = db.prepare(`
@@ -1118,10 +1154,18 @@ const insertProjectStmt = db.prepare(`
   VALUES (?, ?, ?, ?, ?)
 `);
 const insertProjectMemberStmt = db.prepare(`
-  INSERT OR REPLACE INTO project_members (project_id, user_id, role, joined_at)
-  VALUES (?, ?, ?, ?)
+  INSERT INTO project_members (project_id, user_id, role, joined_at, active)
+  VALUES (?, ?, ?, ?, 1)
+  ON CONFLICT(project_id, user_id) DO UPDATE SET
+    role = excluded.role,
+    joined_at = excluded.joined_at,
+    active = 1
 `);
-const deleteProjectMemberStmt = db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?');
+const deactivateProjectMemberStmt = db.prepare(`
+  UPDATE project_members
+  SET active = 0
+  WHERE project_id = ? AND user_id = ?
+`);
 
 const paneByIdStmt = db.prepare('SELECT * FROM panes WHERE pane_id = ?');
 const paneDocByPaneStmt = db.prepare('SELECT * FROM docs WHERE pane_id = ?');
@@ -1133,8 +1177,18 @@ const paneMembersStmt = db.prepare(`
   ORDER BY pm.joined_at ASC
 `);
 const paneMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
-const projectMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
-const projectMembershipRoleStmt = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
+const projectMembershipExistsStmt = db.prepare(`
+  SELECT 1 AS ok
+  FROM project_members
+  WHERE project_id = ? AND user_id = ? AND active = 1
+  LIMIT 1
+`);
+const projectMembershipRoleStmt = db.prepare(`
+  SELECT role
+  FROM project_members
+  WHERE project_id = ? AND user_id = ? AND active = 1
+  LIMIT 1
+`);
 const paneListForProjectStmt = db.prepare(`
   SELECT p.*
   FROM panes p
@@ -1277,6 +1331,7 @@ const mentionSearchUsersStmt = db.prepare(`
   FROM project_members pm
   JOIN users u ON u.user_id = pm.user_id
   WHERE pm.project_id = ?
+    AND pm.active = 1
     AND (
       ? = ''
       OR LOWER(u.display_name) LIKE ?
@@ -1347,7 +1402,7 @@ const taskRowsByAssigneeStmt = db.prepare(`
   FROM assignments a
   JOIN records r ON r.record_id = a.record_id
   JOIN task_state ts ON ts.record_id = r.record_id
-  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = a.user_id
+  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = a.user_id AND pm.active = 1
   LEFT JOIN projects p ON p.project_id = r.project_id
   LEFT JOIN collections c ON c.collection_id = r.collection_id
   WHERE a.user_id = ? AND r.archived_at IS NULL
@@ -1375,7 +1430,7 @@ const eventRowsByParticipantStmt = db.prepare(`
   FROM event_participants ep
   JOIN records r ON r.record_id = ep.record_id
   JOIN event_state es ON es.record_id = r.record_id
-  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = ep.user_id
+  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = ep.user_id AND pm.active = 1
   LEFT JOIN projects p ON p.project_id = r.project_id
   LEFT JOIN collections c ON c.collection_id = r.collection_id
   WHERE ep.user_id = ? AND r.archived_at IS NULL
@@ -2830,6 +2885,7 @@ const loadTaskLensPage = ({ projectId = '', assignedUserId = '', sourcePaneId = 
 
   if (assignedUserId) {
     joins.push('JOIN assignments a_filter ON a_filter.record_id = r.record_id');
+    joins.push('JOIN project_members pm_filter ON pm_filter.project_id = r.project_id AND pm_filter.user_id = a_filter.user_id AND pm_filter.active = 1');
     conditions.push('a_filter.user_id = ?');
     params.push(assignedUserId);
   }
@@ -3347,7 +3403,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      deleteProjectMemberStmt.run(projectId, targetUserId);
+      deactivateProjectMemberStmt.run(projectId, targetUserId);
       db.prepare('DELETE FROM pane_members WHERE user_id = ? AND pane_id IN (SELECT pane_id FROM panes WHERE project_id = ?)').run(
         targetUserId,
         projectId,

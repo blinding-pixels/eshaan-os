@@ -50,6 +50,7 @@ import {
   type HubCollectionField,
   type HubCollection,
   type HubMentionTarget,
+  type HubNotification,
   type HubPaneSummary,
   type HubProject,
   type HubProjectMember,
@@ -811,19 +812,7 @@ const ProjectSpaceWorkspace = ({
   const [focusedWorkViewLoading, setFocusedWorkViewLoading] = useState(false);
   const [focusedWorkViewError, setFocusedWorkViewError] = useState<string | null>(null);
 
-  const [notifications, setNotifications] = useState<
-    Array<{
-      notification_id: string;
-      project_id: string;
-      user_id: string;
-      reason: string;
-      entity_type: string;
-      entity_id: string;
-      payload: Record<string, unknown>;
-      read_at: string | null;
-      created_at: string;
-    }>
-  >([]);
+  const [notifications, setNotifications] = useState<HubNotification[]>([]);
   const [assetRoots, setAssetRoots] = useState<
     Array<{
       asset_root_id: string;

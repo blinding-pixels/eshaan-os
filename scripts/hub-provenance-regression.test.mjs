@@ -167,6 +167,13 @@ const createSyncUpdateMessage = (value) => {
   return Buffer.from(encoding.toUint8Array(encoder));
 };
 
+const createSyncStep1Message = () => {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 0);
+  syncProtocol.writeSyncStep1(encoder, new Y.Doc());
+  return Buffer.from(encoding.toUint8Array(encoder));
+};
+
 const applyCollabUpdate = async ({ collabBaseUrl, docId, wsTicket, updateValue }) => {
   const wsUrl = `${collabBaseUrl.replace(/^http/, 'ws')}/?doc_id=${encodeURIComponent(docId)}&ws_ticket=${encodeURIComponent(wsTicket)}`;
   const socket = new WebSocket(wsUrl);
@@ -183,11 +190,34 @@ const applyCollabUpdate = async ({ collabBaseUrl, docId, wsTicket, updateValue }
       resolve();
     });
   });
+  const serverProcessedUpdate = new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      reject(new Error('Timed out waiting for collab sync acknowledgement.'));
+    }, 2_000);
+    socket.once('message', () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+    socket.once('error', (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    socket.send(createSyncStep1Message(), (error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve();
+    });
+  });
+  await serverProcessedUpdate;
   socket.close();
   await new Promise((resolve) => socket.once('close', resolve));
 };
 
-const waitForDocSnapshot = async ({ apiBaseUrl, token, docId, predicate, timeoutMs = 2_000, label }) => {
+const waitForDocSnapshot = async ({ apiBaseUrl, token, docId, predicate, timeoutMs = 5_000, label }) => {
   const deadline = Date.now() + timeoutMs;
   let lastDoc = null;
 
@@ -764,6 +794,64 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         }),
         `/projects?task_id=${createdTask.record_id}`,
         'Notification routing should send personal tasks back to Hub',
+      );
+    });
+
+    await t.test('inactive project memberships hide assigned tasks from hub lenses', async () => {
+      const membershipFixture = await setupFixture({
+        apiBaseUrl,
+        ownerToken,
+        readerToken,
+        ownerId,
+        readerId,
+        name: 'Inactive Membership',
+      });
+
+      const removedTaskId = await createTaskRecord({
+        apiBaseUrl,
+        ownerToken,
+        projectId: membershipFixture.projectId,
+        collectionId: membershipFixture.collectionId,
+        paneId: membershipFixture.paneId,
+        assigneeUserIds: [readerId],
+        title: 'Removed Member Task',
+      });
+
+      const assignedBeforeRemoval = await expectOk(apiBaseUrl, readerToken, '/api/hub/tasks?lens=assigned&limit=10', { method: 'GET' });
+      assert.equal(
+        assignedBeforeRemoval.tasks.some((task) => task.record_id === removedTaskId),
+        true,
+        'Assigned lens should include the task before membership is deactivated',
+      );
+
+      await expectOk(
+        apiBaseUrl,
+        ownerToken,
+        `/api/hub/projects/${membershipFixture.projectId}/members/${readerId}`,
+        { method: 'DELETE' },
+      );
+
+      const visibleProjects = await expectOk(apiBaseUrl, readerToken, '/api/hub/projects', { method: 'GET' });
+      assert.equal(
+        visibleProjects.projects.some((project) => project.project_id === membershipFixture.projectId),
+        false,
+        'Inactive memberships should hide the project from project lists',
+      );
+
+      const assignedAfterRemoval = await expectOk(apiBaseUrl, readerToken, '/api/hub/tasks?lens=assigned&limit=20', { method: 'GET' });
+      assert.equal(
+        assignedAfterRemoval.tasks.some((task) => task.record_id === removedTaskId),
+        false,
+        'Assigned lens should not leak tasks from inactive project memberships',
+      );
+
+      const homeAfterRemoval = await expectOk(apiBaseUrl, readerToken, '/api/hub/home?tasks_limit=20&events_limit=8&notifications_limit=8&unread=1', {
+        method: 'GET',
+      });
+      assert.equal(
+        homeAfterRemoval.home.tasks.some((task) => task.record_id === removedTaskId),
+        false,
+        'Hub home should not include tasks from inactive project memberships',
       );
     });
 
