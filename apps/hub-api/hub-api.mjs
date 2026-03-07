@@ -1002,11 +1002,10 @@ const paneMembersStmt = db.prepare(`
 const paneMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
 const projectMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
 const projectMembershipRoleStmt = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
-const paneListForUserByProjectStmt = db.prepare(`
+const paneListForProjectStmt = db.prepare(`
   SELECT p.*
   FROM panes p
-  JOIN pane_members pm ON pm.pane_id = p.pane_id
-  WHERE p.project_id = ? AND pm.user_id = ?
+  WHERE p.project_id = ?
   ORDER BY p.sort_order ASC, p.created_at ASC
 `);
 const paneNextSortStmt = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM panes WHERE project_id = ?');
@@ -1239,7 +1238,14 @@ const eventRowsByParticipantStmt = db.prepare(`
   LEFT JOIN projects p ON p.project_id = r.project_id
   LEFT JOIN collections c ON c.collection_id = r.collection_id
   WHERE ep.user_id = ? AND r.archived_at IS NULL
-  ORDER BY es.start_dt ASC, r.record_id ASC
+    AND (
+      COALESCE(es.end_dt, es.start_dt) IS NULL
+      OR COALESCE(es.end_dt, es.start_dt) >= ?
+    )
+  ORDER BY
+    CASE WHEN es.start_dt IS NULL THEN 1 ELSE 0 END ASC,
+    es.start_dt ASC,
+    r.record_id ASC
   LIMIT ?
 `);
 
@@ -1895,7 +1901,7 @@ const recordDetail = (record) => {
   };
 };
 
-const paneSummary = (pane) => {
+const paneSummary = (pane, viewerUserId = null) => {
   const doc = paneDocByPaneStmt.get(pane.pane_id);
   const members = paneMembersStmt.all(pane.pane_id).map((member) => ({
     user_id: member.user_id,
@@ -1911,6 +1917,7 @@ const paneSummary = (pane) => {
     layout_config: parseJsonObject(pane.layout_config, {}),
     doc_id: doc?.doc_id || null,
     members,
+    can_edit: viewerUserId ? !ensurePaneMembership(viewerUserId, pane.pane_id) : undefined,
   };
 };
 
@@ -2259,7 +2266,32 @@ const trackedFileRecord = (row) => {
   };
 };
 
-const taskSummaryRecord = (row) => ({
+const loadAssignmentsByRecordId = (recordIds) => {
+  if (!Array.isArray(recordIds) || recordIds.length === 0) {
+    return new Map();
+  }
+
+  const placeholders = recordIds.map(() => '?').join(', ');
+  const rows = db.prepare(`
+    SELECT record_id, user_id, assigned_at
+    FROM assignments
+    WHERE record_id IN (${placeholders})
+    ORDER BY assigned_at ASC
+  `).all(...recordIds);
+  const byRecordId = new Map();
+  for (const row of rows) {
+    if (!byRecordId.has(row.record_id)) {
+      byRecordId.set(row.record_id, []);
+    }
+    byRecordId.get(row.record_id).push({
+      user_id: row.user_id,
+      assigned_at: row.assigned_at,
+    });
+  }
+  return byRecordId;
+};
+
+const taskSummaryRecord = (row, assignmentsByRecordId = null) => ({
   record_id: row.record_id,
   project_id: row.project_id,
   project_name: asNullableText(row.project_name),
@@ -2273,10 +2305,12 @@ const taskSummaryRecord = (row) => ({
     completed_at: row.task_completed_at,
     updated_at: row.task_updated_at,
   },
-  assignments: assignmentsByRecordStmt.all(row.record_id).map((assignment) => ({
-    user_id: assignment.user_id,
-    assigned_at: assignment.assigned_at,
-  })),
+  assignments:
+    assignmentsByRecordId?.get(row.record_id) ||
+    assignmentsByRecordStmt.all(row.record_id).map((assignment) => ({
+      user_id: assignment.user_id,
+      assigned_at: assignment.assigned_at,
+    })),
 });
 
 const homeEventRecord = (row) => ({
@@ -2664,7 +2698,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const panes = paneListForUserByProjectStmt.all(projectId, auth.user.user_id).map(paneSummary);
+      const panes = paneListForProjectStmt.all(projectId).map((pane) => paneSummary(pane, auth.user.user_id));
       send(response, jsonResponse(200, okEnvelope({ panes })));
       return;
     }
@@ -2739,7 +2773,7 @@ const server = createServer(async (request, response) => {
       });
 
       const pane = paneByIdStmt.get(paneId);
-      send(response, jsonResponse(201, okEnvelope({ pane: paneSummary(pane) })));
+      send(response, jsonResponse(201, okEnvelope({ pane: paneSummary(pane, auth.user.user_id) })));
       return;
     }
 
@@ -2783,7 +2817,7 @@ const server = createServer(async (request, response) => {
         summary: { message: `Pane updated: ${name}` },
       });
 
-      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(updated) })));
+      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(updated, auth.user.user_id) })));
       return;
     }
 
@@ -2865,7 +2899,7 @@ const server = createServer(async (request, response) => {
         summary: { message: 'Pane member added' },
       });
 
-      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(paneByIdStmt.get(paneId)) })));
+      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(paneByIdStmt.get(paneId), auth.user.user_id) })));
       return;
     }
 
@@ -4538,7 +4572,9 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const tasks = taskRowsByProjectStmt.all(projectId).map(taskSummaryRecord);
+      const rows = taskRowsByProjectStmt.all(projectId);
+      const assignmentsByRecordId = loadAssignmentsByRecordId(rows.map((row) => row.record_id));
+      const tasks = rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId));
       send(response, jsonResponse(200, okEnvelope({ tasks })));
       return;
     }
@@ -4555,8 +4591,10 @@ const server = createServer(async (request, response) => {
       const notificationsLimit = asInteger(requestUrl.searchParams.get('notifications_limit'), 10, 1, 100);
       const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
 
-      const tasks = taskRowsByAssigneeStmt.all(auth.user.user_id, tasksLimit).map(taskSummaryRecord);
-      const events = eventRowsByParticipantStmt.all(auth.user.user_id, eventsLimit).map(homeEventRecord);
+      const taskRows = taskRowsByAssigneeStmt.all(auth.user.user_id, tasksLimit);
+      const taskAssignmentsByRecordId = loadAssignmentsByRecordId(taskRows.map((row) => row.record_id));
+      const tasks = taskRows.map((row) => taskSummaryRecord(row, taskAssignmentsByRecordId));
+      const events = eventRowsByParticipantStmt.all(auth.user.user_id, nowIso(), eventsLimit).map(homeEventRecord);
       const notificationRows = unreadOnly
         ? unreadNotificationsByUserStmt.all(auth.user.user_id, notificationsLimit)
         : notificationsByUserStmt.all(auth.user.user_id, notificationsLimit);

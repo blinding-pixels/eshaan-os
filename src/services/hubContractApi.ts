@@ -42,6 +42,7 @@ export interface HubPaneSummary {
   layout_config: Record<string, unknown>;
   doc_id: string | null;
   members: Array<{ user_id: string; display_name: string }>;
+  can_edit?: boolean;
 }
 
 export interface HubCollabAuthorization {

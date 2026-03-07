@@ -850,11 +850,11 @@ const ProjectSpaceWorkspace = ({
     [paneId, panes],
   );
   const editablePanes = useMemo(
-    () => panes.filter((pane) => pane.members.some((member) => member.user_id === sessionUserId)),
+    () => panes.filter((pane) => pane.can_edit ?? pane.members.some((member) => member.user_id === sessionUserId)),
     [panes, sessionUserId],
   );
   const readOnlyPanes = useMemo(
-    () => panes.filter((pane) => !pane.members.some((member) => member.user_id === sessionUserId)),
+    () => panes.filter((pane) => !(pane.can_edit ?? pane.members.some((member) => member.user_id === sessionUserId))),
     [panes, sessionUserId],
   );
   const filteredReadOnlyPanes = useMemo(() => {
@@ -865,7 +865,7 @@ const ProjectSpaceWorkspace = ({
     return readOnlyPanes.filter((pane) => pane.name.toLowerCase().includes(query));
   }, [otherPaneQuery, readOnlyPanes]);
   const activePaneCanEdit = useMemo(
-    () => (activePane ? activePane.members.some((member) => member.user_id === sessionUserId) : false),
+    () => (activePane ? (activePane.can_edit ?? activePane.members.some((member) => member.user_id === sessionUserId)) : false),
     [activePane, sessionUserId],
   );
 
