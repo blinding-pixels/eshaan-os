@@ -2149,7 +2149,7 @@ const ProjectSpaceWorkspace = ({
     const destination = buildNotificationDestinationHref({
       projectId: notification.project_id || null,
       payload: notification.payload || {},
-      fallbackHref: notification.project_id ? `/projects/${notification.project_id}/work` : '/projects',
+      fallbackHref: notification.project_id ? `/projects/${encodeURIComponent(notification.project_id)}/work` : '/projects',
     });
     const hasPaneDestination = destination.includes('/work/');
     if (notification.entity_type === 'record' && !hasPaneDestination) {
@@ -3758,7 +3758,7 @@ const ProjectSpaceWorkspace = ({
                           buildPaneContextHref({
                             projectId: project.project_id,
                             sourcePane: inspectorRecord.source_pane,
-                            fallbackHref: `/projects/${project.project_id}/work`,
+                            fallbackHref: `/projects/${encodeURIComponent(project.project_id)}/work`,
                           }),
                         );
                       }}

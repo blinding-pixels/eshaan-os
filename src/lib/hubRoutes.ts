@@ -1,6 +1,7 @@
 import type { HubHomeEvent, HubSourcePaneContext, HubTaskSummary } from '../services/hubContractApi';
 
 const asText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+const encodePathSegment = (value: string): string => encodeURIComponent(value);
 
 const paneContextFromPayload = (payload: Record<string, unknown> | null | undefined): HubSourcePaneContext | null => {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -42,21 +43,21 @@ export const buildPaneContextHref = ({
     params.set('focus_node_key', focusNodeKey);
   }
   const query = params.toString();
-  return `/projects/${projectId}/work/${sourcePane.pane_id}${query ? `?${query}` : ''}`;
+  return `/projects/${encodePathSegment(projectId)}/work/${encodePathSegment(sourcePane.pane_id)}${query ? `?${query}` : ''}`;
 };
 
 export const buildTaskDestinationHref = (task: HubTaskSummary): string =>
   buildPaneContextHref({
     projectId: task.project_id,
     sourcePane: task.source_pane,
-    fallbackHref: `/projects/${task.project_id}/work`,
+    fallbackHref: `/projects/${encodePathSegment(task.project_id)}/work`,
   });
 
 export const buildEventDestinationHref = (event: HubHomeEvent): string =>
   buildPaneContextHref({
     projectId: event.project_id,
     sourcePane: event.source_pane,
-    fallbackHref: `/projects/${event.project_id}/overview?view=calendar`,
+    fallbackHref: `/projects/${encodePathSegment(event.project_id)}/overview?view=calendar`,
   });
 
 export const buildNotificationDestinationHref = ({
@@ -78,4 +79,3 @@ export const buildNotificationDestinationHref = ({
     focusNodeKey: sourceNodeKeyFromPayload(payload),
   });
 };
-

@@ -1865,13 +1865,20 @@ const recordValuesMap = (recordId) => {
   return map;
 };
 
+const sourcePaneFromPrefetch = (sourcePaneByRecordId, recordId) => {
+  if (sourcePaneByRecordId && sourcePaneByRecordId.has(recordId)) {
+    return sourcePaneByRecordId.get(recordId) ?? null;
+  }
+  return recordSourcePane(recordId);
+};
+
 const recordSummary = (record, sourcePaneByRecordId = null) => ({
   record_id: record.record_id,
   collection_id: record.collection_id,
   title: record.title,
   fields: recordValuesMap(record.record_id),
   updated_at: record.updated_at,
-  source_pane: sourcePaneByRecordId?.get(record.record_id) || recordSourcePane(record.record_id),
+  source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, record.record_id),
 });
 
 const recordDetail = (record) => {
@@ -2425,7 +2432,7 @@ const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecord
       user_id: assignment.user_id,
       assigned_at: assignment.assigned_at,
     })),
-  source_pane: sourcePaneByRecordId?.get(row.record_id) || recordSourcePane(row.record_id),
+  source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, row.record_id),
 });
 
 const sourcePaneRecord = (row) =>
@@ -2442,8 +2449,8 @@ const loadSourcePaneByRecordId = (recordIds) => {
     return new Map();
   }
 
-  const byRecordId = new Map();
   const uniqueRecordIds = [...new Set(recordIds.map((recordId) => asText(recordId)).filter(Boolean))];
+  const byRecordId = new Map(uniqueRecordIds.map((recordId) => [recordId, null]));
   const chunkSize = 900;
 
   for (let index = 0; index < uniqueRecordIds.length; index += chunkSize) {
@@ -2537,7 +2544,7 @@ const homeEventRecord = (row, sourcePaneByRecordId = null) => ({
     role: participant.role,
     added_at: participant.added_at,
   })),
-  source_pane: sourcePaneByRecordId?.get(row.record_id) || recordSourcePane(row.record_id),
+  source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, row.record_id),
 });
 
 const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) => {

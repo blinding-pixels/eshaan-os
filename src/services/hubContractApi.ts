@@ -588,14 +588,14 @@ export const setRecordValues = async (
   accessToken: string,
   recordId: string,
   values: Record<string, unknown>,
-  options?: { mutation_context_pane_id?: string },
+  options: { mutation_context_pane_id: string },
 ): Promise<Record<string, unknown>> => {
   const data = await hubRequest<{ values: Record<string, unknown> }>(
     accessToken,
     `/api/hub/records/${encodeURIComponent(recordId)}/values`,
     {
       method: 'POST',
-      body: JSON.stringify({ values, mutation_context_pane_id: options?.mutation_context_pane_id }),
+      body: JSON.stringify({ values, mutation_context_pane_id: options.mutation_context_pane_id }),
     },
   );
   return data.values;
@@ -609,7 +609,7 @@ export const addRelation = async (
     from_record_id?: string;
     to_record_id: string;
     via_field_id: string;
-    mutation_context_pane_id?: string;
+    mutation_context_pane_id: string;
   },
 ): Promise<{
   relation: {
@@ -641,12 +641,10 @@ export const addRelation = async (
 export const removeRelation = async (
   accessToken: string,
   relationId: string,
-  options?: { mutation_context_pane_id?: string },
+  options: { mutation_context_pane_id: string },
 ): Promise<void> => {
   const params = new URLSearchParams();
-  if (options?.mutation_context_pane_id) {
-    params.set('mutation_context_pane_id', options.mutation_context_pane_id);
-  }
+  params.set('mutation_context_pane_id', options.mutation_context_pane_id);
   const query = params.toString();
   await hubRequest<{ deleted: boolean }>(
     accessToken,
@@ -1244,7 +1242,7 @@ export const attachFile = async (
     name: string;
     mime_type: string;
     size_bytes: number;
-    mutation_context_pane_id?: string;
+    mutation_context_pane_id: string;
     metadata?: Record<string, unknown>;
   },
 ): Promise<{ attachment_id: string }> => {
@@ -1260,12 +1258,10 @@ export const attachFile = async (
 export const detachFile = async (
   accessToken: string,
   attachmentId: string,
-  options?: { mutation_context_pane_id?: string },
+  options: { mutation_context_pane_id: string },
 ): Promise<void> => {
   const params = new URLSearchParams();
-  if (options?.mutation_context_pane_id) {
-    params.set('mutation_context_pane_id', options.mutation_context_pane_id);
-  }
+  params.set('mutation_context_pane_id', options.mutation_context_pane_id);
   const query = params.toString();
   await hubRequest<{ deleted: boolean }>(
     accessToken,

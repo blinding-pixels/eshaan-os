@@ -348,7 +348,7 @@ export const ProjectsPage = () => {
                       to={buildNotificationDestinationHref({
                         projectId: notification.project_id || null,
                         payload: notification.payload || {},
-                        fallbackHref: notification.project_id ? `/projects/${notification.project_id}/work` : '/projects',
+                        fallbackHref: notification.project_id ? `/projects/${encodeURIComponent(notification.project_id)}/work` : '/projects',
                       })}
                       className="block"
                     >
