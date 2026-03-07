@@ -1388,15 +1388,8 @@ const mentionsByTargetStmt = db.prepare(`
   LEFT JOIN comments c ON m.source_entity_type = 'comment' AND c.comment_id = m.source_entity_id
   LEFT JOIN docs cdoc ON c.target_entity_type = 'doc' AND cdoc.doc_id = c.target_entity_id
   LEFT JOIN panes cp ON cp.pane_id = cdoc.pane_id
-  LEFT JOIN pane_members spm ON spm.pane_id = d.pane_id AND spm.user_id = ?
-  LEFT JOIN pane_members cpm ON cpm.pane_id = cdoc.pane_id AND cpm.user_id = ?
   LEFT JOIN comment_anchors ca ON ca.comment_id = c.comment_id
   WHERE m.project_id = ? AND m.target_entity_type = ? AND m.target_entity_id = ?
-    AND (
-      (m.source_entity_type = 'doc' AND spm.user_id IS NOT NULL)
-      OR (m.source_entity_type = 'comment' AND (c.target_entity_type IS NULL OR c.target_entity_type != 'doc' OR cpm.user_id IS NOT NULL))
-      OR (m.source_entity_type != 'doc' AND m.source_entity_type != 'comment')
-    )
   ORDER BY m.created_at DESC
 `);
 
@@ -1513,7 +1506,25 @@ const requirePaneMember = (paneId, userId) => {
   };
 };
 
-const requireDocAccess = (docId, userId) => {
+const requirePaneReadable = (paneId, userId) => {
+  const pane = paneByIdStmt.get(paneId);
+  if (!pane) {
+    return { error: { status: 404, code: 'not_found', message: 'Pane not found.' } };
+  }
+
+  const projectGate = requireProjectMember(pane.project_id, userId);
+  if (projectGate.error) {
+    return projectGate;
+  }
+
+  return {
+    pane_id: paneId,
+    project_id: pane.project_id,
+    can_edit: !ensurePaneMembership(userId, paneId),
+  };
+};
+
+const requireDocReadable = (docId, userId) => {
   const doc = paneForDocStmt.get(docId);
   if (!doc) {
     return { error: { status: 404, code: 'not_found', message: 'Doc not found.' } };
@@ -1524,16 +1535,26 @@ const requireDocAccess = (docId, userId) => {
     return projectGate;
   }
 
-  const paneGate = ensurePaneMembership(userId, doc.pane_id);
-  if (paneGate) {
-    return { error: paneGate };
-  }
-
   return {
     doc_id: doc.doc_id,
     pane_id: doc.pane_id,
     project_id: doc.project_id,
+    can_edit: !ensurePaneMembership(userId, doc.pane_id),
   };
+};
+
+const requireDocEditable = (docId, userId) => {
+  const docGate = requireDocReadable(docId, userId);
+  if (docGate.error) {
+    return docGate;
+  }
+
+  const paneGate = ensurePaneMembership(userId, docGate.pane_id);
+  if (paneGate) {
+    return { error: paneGate };
+  }
+
+  return docGate;
 };
 
 const timelineRecord = (row) => ({
@@ -2880,7 +2901,7 @@ const server = createServer(async (request, response) => {
       }
 
       const docId = decodeURIComponent(docItemMatch[1]);
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -2913,7 +2934,7 @@ const server = createServer(async (request, response) => {
       }
 
       const docId = decodeURIComponent(docItemMatch[1]);
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocEditable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -2973,7 +2994,7 @@ const server = createServer(async (request, response) => {
       }
 
       const docId = decodeURIComponent(docPresenceMatch[1]);
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -3720,7 +3741,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        const docGate = requireDocReadable(targetEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -3732,7 +3753,7 @@ const server = createServer(async (request, response) => {
       }
 
       const backlinks = mentionsByTargetStmt
-        .all(auth.user.user_id, auth.user.user_id, projectId, targetEntityType, targetEntityId)
+        .all(projectId, targetEntityType, targetEntityId)
         .map(mapMentionRowToBacklink);
 
       send(response, jsonResponse(200, okEnvelope({ backlinks })));
@@ -4083,7 +4104,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        const docGate = requireDocReadable(targetEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4174,7 +4195,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -4235,7 +4256,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (comment.target_entity_type === 'doc') {
-        const docGate = requireDocAccess(comment.target_entity_id, auth.user.user_id);
+        const docGate = requireDocReadable(comment.target_entity_id, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4305,7 +4326,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (docId) {
-        const docGate = requireDocAccess(docId, auth.user.user_id);
+        const docGate = requireDocReadable(docId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4362,7 +4383,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        const docGate = requireDocReadable(targetEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4422,7 +4443,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (sourceEntityType === 'doc') {
-        const docGate = requireDocAccess(sourceEntityId, auth.user.user_id);
+        const docGate = requireDocReadable(sourceEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4447,7 +4468,7 @@ const server = createServer(async (request, response) => {
           return;
         }
         if (comment.target_entity_type === 'doc') {
-          const docGate = requireDocAccess(comment.target_entity_id, auth.user.user_id);
+          const docGate = requireDocReadable(comment.target_entity_id, auth.user.user_id);
           if (docGate.error) {
             send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
             return;
@@ -4963,7 +4984,7 @@ const server = createServer(async (request, response) => {
           send(response, jsonResponse(400, errorEnvelope('invalid_input', 'pane_id is required when scope=pane.')));
           return;
         }
-        const paneGate = requirePaneMember(paneId, auth.user.user_id);
+        const paneGate = requirePaneReadable(paneId, auth.user.user_id);
         if (paneGate.error) {
           send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
           return;
@@ -5459,7 +5480,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;

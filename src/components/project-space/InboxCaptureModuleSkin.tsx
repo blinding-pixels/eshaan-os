@@ -12,6 +12,7 @@ interface QuickThoughtsModuleSkinProps {
   sizeTier: 'S' | 'M' | 'L';
   storageKey: string;
   legacyStorageKey?: string;
+  readOnly?: boolean;
 }
 
 const parseEntries = (raw: string | null): QuickThoughtEntry[] => {
@@ -226,6 +227,7 @@ export const QuickThoughtsModuleSkin = ({
   sizeTier,
   storageKey,
   legacyStorageKey,
+  readOnly = false,
 }: QuickThoughtsModuleSkinProps) => {
   const [entries, setEntries] = useState<QuickThoughtEntry[]>(() => {
     if (typeof window === 'undefined') {
@@ -264,6 +266,9 @@ export const QuickThoughtsModuleSkin = ({
   const archivedEntries = useMemo(() => entries.filter((entry) => entry.archived), [entries]);
 
   const addEntry = () => {
+    if (readOnly) {
+      return;
+    }
     const text = draftText.trim();
     if (!text) {
       return;
@@ -285,11 +290,17 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const startEditing = (entry: QuickThoughtEntry) => {
+    if (readOnly) {
+      return;
+    }
     setEditingEntryId(entry.id);
     setDraftText(entry.text);
   };
 
   const saveEdit = (entryId: string) => {
+    if (readOnly) {
+      return;
+    }
     const nextText = draftText.trim();
     if (!nextText) {
       return;
@@ -313,11 +324,17 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const cancelEditing = () => {
+    if (readOnly) {
+      return;
+    }
     setEditingEntryId(null);
     setDraftText('');
   };
 
   const archiveEntry = (entryId: string) => {
+    if (readOnly) {
+      return;
+    }
     setEntries((current) => current.map((entry) => (entry.id === entryId ? { ...entry, archived: true } : entry)));
     if (editingEntryId === entryId) {
       cancelEditing();
@@ -326,11 +343,17 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const restoreEntry = (entryId: string) => {
+    if (readOnly) {
+      return;
+    }
     setEntries((current) => current.map((entry) => (entry.id === entryId ? { ...entry, archived: false } : entry)));
     setAnnouncement('Quick Thought restored.');
   };
 
   const deleteEntry = (entryId: string) => {
+    if (readOnly) {
+      return;
+    }
     setEntries((current) => current.filter((entry) => entry.id !== entryId));
     if (editingEntryId === entryId) {
       cancelEditing();
@@ -355,6 +378,7 @@ export const QuickThoughtsModuleSkin = ({
         </div>
         <button
           type="button"
+          disabled={readOnly}
           onClick={() => {
             setEditingEntryId(null);
             setDraftText('');
@@ -368,14 +392,20 @@ export const QuickThoughtsModuleSkin = ({
       </div>
 
       {showComposer ? (
-        <QuickThoughtEditor
-          value={editingEntryId ? '' : draftText}
-          rows={sizeTier === 'L' ? 6 : 4}
-          placeholder="Capture a thought for this pane..."
-          saveLabel="Save Thought"
-          onChange={setDraftText}
-          onSave={addEntry}
-        />
+        readOnly ? (
+          <div className="rounded-control border border-border-muted bg-surface px-sm py-sm text-sm text-muted">
+            Quick Thoughts are read-only for you in this pane.
+          </div>
+        ) : (
+          <QuickThoughtEditor
+            value={editingEntryId ? '' : draftText}
+            rows={sizeTier === 'L' ? 6 : 4}
+            placeholder="Capture a thought for this pane..."
+            saveLabel="Save Thought"
+            onChange={setDraftText}
+            onSave={addEntry}
+          />
+        )
       ) : null}
 
       <div className={showComposer ? 'mt-sm' : ''}>
@@ -396,7 +426,7 @@ export const QuickThoughtsModuleSkin = ({
                 onRestore={() => restoreEntry(entry.id)}
                 onDelete={() => deleteEntry(entry.id)}
                 onCancelEdit={cancelEditing}
-                showDelete={false}
+                showDelete={!readOnly && false}
               />
             ))}
           </div>
@@ -429,19 +459,21 @@ export const QuickThoughtsModuleSkin = ({
                   onRestore={() => restoreEntry(entry.id)}
                   onDelete={() => deleteEntry(entry.id)}
                   onCancelEdit={() => undefined}
-                  showDelete
+                  showDelete={!readOnly}
                 />
               ))}
-              <button
-                type="button"
-                onClick={() => {
-                  setEntries((current) => current.filter((entry) => !entry.archived));
-                  setAnnouncement('Archived Quick Thoughts cleared.');
-                }}
-                className="text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-              >
-                Clear all archived
-              </button>
+              {!readOnly ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEntries((current) => current.filter((entry) => !entry.archived));
+                    setAnnouncement('Archived Quick Thoughts cleared.');
+                  }}
+                  className="text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  Clear all archived
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>

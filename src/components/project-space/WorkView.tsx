@@ -10,6 +10,7 @@ import { TimelineFeed, type TimelineCluster, type TimelineEventType } from './Ti
 interface WorkViewProps {
   pane: HubPaneSummary | null;
   accessDenied?: boolean;
+  canEditPane?: boolean;
   modulesEnabled?: boolean;
   workspaceEnabled?: boolean;
   showWorkspaceDocPlaceholder?: boolean;
@@ -241,6 +242,7 @@ const EMPTY_RUNTIME: WorkViewModuleRuntime = {
 export const WorkView = ({
   pane,
   accessDenied = false,
+  canEditPane = true,
   modulesEnabled = true,
   workspaceEnabled = true,
   showWorkspaceDocPlaceholder = true,
@@ -254,7 +256,7 @@ export const WorkView = ({
   const [moduleError, setModuleError] = useState<string | null>(null);
 
   if (accessDenied) {
-    return <AccessDeniedView message="Pane membership is required for this workspace." />;
+    return <AccessDeniedView message="Project membership is required for this workspace." />;
   }
 
   if (!pane) {
@@ -412,6 +414,7 @@ export const WorkView = ({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              disabled={!canEditPane}
               className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
               onClick={() => runPaneUpdate({ pinned: !pane.pinned })}
             >
@@ -434,7 +437,11 @@ export const WorkView = ({
               key={pane.pane_id}
               id="pane-name-input"
               defaultValue={pane.name}
+              disabled={!canEditPane}
               onBlur={(event) => {
+                if (!canEditPane) {
+                  return;
+                }
                 const nextName = event.target.value.trim();
                 if (nextName && nextName !== pane.name) {
                   runPaneUpdate({ name: nextName });
@@ -444,22 +451,26 @@ export const WorkView = ({
             />
           </label>
         </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-            onClick={() => handleTogglePaneRegion('modules_enabled')}
-          >
-            {modulesEnabled ? 'Hide modules' : 'Show modules'}
-          </button>
-          <button
-            type="button"
-            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-            onClick={() => handleTogglePaneRegion('workspace_enabled')}
-          >
-            {workspaceEnabled ? 'Hide workspace doc' : 'Show workspace doc'}
-          </button>
-        </div>
+        {canEditPane ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+              onClick={() => handleTogglePaneRegion('modules_enabled')}
+            >
+              {modulesEnabled ? 'Hide modules' : 'Show modules'}
+            </button>
+            <button
+              type="button"
+              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+              onClick={() => handleTogglePaneRegion('workspace_enabled')}
+            >
+              {workspaceEnabled ? 'Hide workspace doc' : 'Show workspace doc'}
+            </button>
+          </div>
+        ) : (
+          <p className="mt-3 text-xs text-muted">Read-only mode. You can review and comment, but only pane editors can change this workspace.</p>
+        )}
         {moduleError ? <p className="mt-2 text-xs text-danger">{moduleError}</p> : null}
       </header>
 
@@ -469,8 +480,8 @@ export const WorkView = ({
           onAddModule={handleAddModule}
           onRemoveModule={handleRemoveModule}
           onSetModuleLens={handleSetModuleLens}
-          disableAdd={modules.length >= MAX_MODULES_PER_PANE || isSavingModules}
-          disableMutations={isSavingModules}
+          disableAdd={!canEditPane || modules.length >= MAX_MODULES_PER_PANE || isSavingModules}
+          disableMutations={!canEditPane || isSavingModules}
           renderModuleBody={(module) => {
           if (module.module_type === 'table') {
             const selectedViewId = resolveBoundViewId(module, mergedRuntime.table.views, mergedRuntime.table.defaultViewId);
@@ -482,6 +493,7 @@ export const WorkView = ({
                     Source view
                     <select
                       value={selectedViewId || ''}
+                      disabled={!canEditPane}
                       onChange={(event) => handleSetModuleBinding(module.module_instance_id, event.target.value)}
                       className="mt-1 w-full rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
                     >
@@ -516,6 +528,7 @@ export const WorkView = ({
                     Source view
                     <select
                       value={selectedViewId || ''}
+                      disabled={!canEditPane}
                       onChange={(event) => handleSetModuleBinding(module.module_instance_id, event.target.value)}
                       className="mt-1 w-full rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
                     >
@@ -538,10 +551,11 @@ export const WorkView = ({
                     metadataFieldIds={viewData?.metadataFieldIds}
                     onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
                     onMoveRecord={(recordId, nextGroup) => {
-                      if (selectedViewId) {
+                      if (canEditPane && selectedViewId) {
                         mergedRuntime.kanban.onMoveRecord(selectedViewId, recordId, nextGroup);
                       }
                     }}
+                    readOnly={!canEditPane}
                   />
                 </Suspense>
               </div>
@@ -568,8 +582,9 @@ export const WorkView = ({
                 <FilesModuleSkin
                   sizeTier={module.size_tier}
                   files={module.lens === 'project' ? mergedRuntime.files.projectFiles : mergedRuntime.files.paneFiles}
-                  onUpload={module.lens === 'project' ? mergedRuntime.files.onUploadProjectFiles : mergedRuntime.files.onUploadPaneFiles}
+                  onUpload={canEditPane ? (module.lens === 'project' ? mergedRuntime.files.onUploadProjectFiles : mergedRuntime.files.onUploadPaneFiles) : () => undefined}
                   onOpenFile={mergedRuntime.files.onOpenFile}
+                  readOnly={!canEditPane}
                 />
               </Suspense>
             );
@@ -587,6 +602,7 @@ export const WorkView = ({
                       ? `${mergedRuntime.quickThoughts.legacyStorageKeyBase}:${pane.pane_id}:${module.module_instance_id}`
                       : undefined
                   }
+                  readOnly={!canEditPane}
                 />
               </Suspense>
             );
@@ -621,7 +637,7 @@ export const WorkView = ({
           <h3 className="heading-4 text-primary">Workspace Doc</h3>
           <p className="mt-1 text-sm text-muted">Doc ID: {pane.doc_id || 'missing'}</p>
           <p className="mt-1 text-xs text-muted">
-            Collab room identity must be doc_id, and access checks must enforce project + pane membership.
+            Collab room identity must be doc_id, with project-wide visibility and pane-scoped edit rights.
           </p>
         </section>
       ) : null}

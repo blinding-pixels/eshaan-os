@@ -708,6 +708,8 @@ const ProjectSpaceWorkspace = ({
 
   const [creatingPaneName, setCreatingPaneName] = useState('');
   const [showPaneSwitcher, setShowPaneSwitcher] = useState(searchParams.get('pinned') !== '1');
+  const [showOtherPanes, setShowOtherPanes] = useState(false);
+  const [otherPaneQuery, setOtherPaneQuery] = useState('');
   const [paneMutationError, setPaneMutationError] = useState<string | null>(null);
 
   const [collections, setCollections] = useState<HubCollection[]>([]);
@@ -845,6 +847,25 @@ const ProjectSpaceWorkspace = ({
   const hasRequestedPane = useMemo(
     () => (paneId ? panes.some((pane) => pane.pane_id === paneId) : false),
     [paneId, panes],
+  );
+  const editablePanes = useMemo(
+    () => panes.filter((pane) => pane.members.some((member) => member.user_id === sessionUserId)),
+    [panes, sessionUserId],
+  );
+  const readOnlyPanes = useMemo(
+    () => panes.filter((pane) => !pane.members.some((member) => member.user_id === sessionUserId)),
+    [panes, sessionUserId],
+  );
+  const filteredReadOnlyPanes = useMemo(() => {
+    const query = otherPaneQuery.trim().toLowerCase();
+    if (!query) {
+      return readOnlyPanes;
+    }
+    return readOnlyPanes.filter((pane) => pane.name.toLowerCase().includes(query));
+  }, [otherPaneQuery, readOnlyPanes]);
+  const activePaneCanEdit = useMemo(
+    () => (activePane ? activePane.members.some((member) => member.user_id === sessionUserId) : false),
+    [activePane, sessionUserId],
   );
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
@@ -2989,23 +3010,37 @@ const ProjectSpaceWorkspace = ({
         <section className="space-y-4">
           <div className="rounded-panel border border-subtle bg-elevated p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="heading-3 text-primary">Work Panes</h2>
-              {openedFromPinned ? (
-                <button
-                  type="button"
-                  className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                  onClick={() => setShowPaneSwitcher((current) => !current)}
-                  aria-label={showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
-                >
-                  {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
-                </button>
-              ) : null}
+              <div>
+                <h2 className="heading-3 text-primary">Work Panes</h2>
+                <p className="mt-1 text-sm text-muted">Editable panes stay in the main list. Read-only panes stay available behind Other panes.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {openedFromPinned ? (
+                  <button
+                    type="button"
+                    className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    onClick={() => setShowPaneSwitcher((current) => !current)}
+                    aria-label={showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
+                  >
+                    {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
+                  </button>
+                ) : null}
+                {readOnlyPanes.length > 0 ? (
+                  <button
+                    type="button"
+                    className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    onClick={() => setShowOtherPanes((current) => !current)}
+                  >
+                    {showOtherPanes ? 'Hide other panes' : `Other panes (${readOnlyPanes.length})`}
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             {showPaneSwitcher ? (
               <div className="mt-3 space-y-3">
                 <PaneSwitcher
-                  panes={panes.map((pane, index) => ({
+                  panes={editablePanes.map((pane, index) => ({
                     id: pane.pane_id,
                     label: pane.name,
                     shortcutNumber: index + 1,
@@ -3022,10 +3057,42 @@ const ProjectSpaceWorkspace = ({
                   }}
                 />
 
+                {showOtherPanes ? (
+                  <div className="rounded-panel border border-border-muted bg-surface p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Other panes</h3>
+                      <input
+                        value={otherPaneQuery}
+                        onChange={(event) => setOtherPaneQuery(event.target.value)}
+                        className="rounded-panel border border-border-muted bg-surface-elevated px-2 py-1 text-xs text-text"
+                        placeholder="Search panes"
+                        aria-label="Search read-only panes"
+                      />
+                    </div>
+                    <div className="mt-3 space-y-2">
+                      {filteredReadOnlyPanes.length === 0 ? (
+                        <p className="text-sm text-muted">No matching read-only panes.</p>
+                      ) : (
+                        filteredReadOnlyPanes.map((pane) => (
+                          <button
+                            key={pane.pane_id}
+                            type="button"
+                            onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}`)}
+                            className="flex w-full items-center justify-between rounded-panel border border-border-muted px-3 py-2 text-left"
+                          >
+                            <span className="text-sm font-medium text-text">{pane.name}</span>
+                            <span className="text-xs text-muted">Read only</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
                 <details className="rounded-panel border border-border-muted bg-surface p-3">
-                  <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted">Pane management</summary>
+                  <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted">Editable pane management</summary>
                   <div className="mt-3 space-y-2">
-                    {panes.map((pane) => (
+                    {editablePanes.map((pane) => (
                       <article key={pane.pane_id} className="rounded-panel border border-border-muted p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <button
@@ -3069,7 +3136,7 @@ const ProjectSpaceWorkspace = ({
                             >
                               Rename
                             </button>
-                            {panes.length > 1 ? (
+                            {editablePanes.length > 1 ? (
                               <button
                                 type="button"
                                 className="rounded-panel border border-danger px-2 py-1 text-xs font-semibold text-danger"
@@ -3134,7 +3201,7 @@ const ProjectSpaceWorkspace = ({
           </div>
 
           {paneId && !hasRequestedPane ? (
-            <AccessDeniedView message="Pane membership is required for this workspace." />
+            <AccessDeniedView message="Pane not found in this project." />
           ) : (
             <>
               {focusedWorkView ? (
@@ -3167,13 +3234,16 @@ const ProjectSpaceWorkspace = ({
                           groupOptions={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupOptions || []}
                           loading={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.loading ?? false}
                           groupingConfigured={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupingConfigured ?? false}
+                          readOnly={!activePaneCanEdit}
                           groupingMessage={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupingMessage}
                           metadataFieldIds={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.metadataFieldIds}
                           onOpenRecord={(recordId) => {
                             void openInspector(recordId);
                           }}
                           onMoveRecord={(recordId, nextGroup) => {
-                            void onMoveKanbanRecord(focusedWorkView.view_id, recordId, nextGroup);
+                            if (activePaneCanEdit) {
+                              void onMoveKanbanRecord(focusedWorkView.view_id, recordId, nextGroup);
+                            }
                           }}
                         />
                       </Suspense>
@@ -3198,6 +3268,7 @@ const ProjectSpaceWorkspace = ({
 
               <WorkView
                 pane={activePane ?? null}
+                canEditPane={activePaneCanEdit}
                 modulesEnabled={modulesEnabled}
                 workspaceEnabled={workspaceEnabled}
                 showWorkspaceDocPlaceholder={false}
@@ -3228,7 +3299,7 @@ const ProjectSpaceWorkspace = ({
                         initialLexicalState={defaultLexicalState}
                         collaborationSession={collabSession}
                         userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
-                        editable
+                        editable={activePaneCanEdit}
                         onDocumentChange={onDocEditorChange}
                         onSelectedNodeChange={setSelectedDocNodeKey}
                         focusNodeKey={pendingDocFocusNodeKey}
@@ -3279,51 +3350,57 @@ const ProjectSpaceWorkspace = ({
                         }}
                       />
                     </Suspense>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <MentionPicker
-                        accessToken={accessToken}
-                        projectId={project.project_id}
-                        onSelect={onInsertDocMention}
-                        buttonLabel="Insert mention"
-                        ariaLabel="Insert mention into doc"
-                      />
-                      <label className="text-xs text-muted" htmlFor="embed-view-picker">
-                        View
-                      </label>
-                      <select
-                        id="embed-view-picker"
-                        value={selectedEmbedViewId}
-                        onChange={(event) => setSelectedEmbedViewId(event.target.value)}
-                        className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
-                        aria-label="View embed picker"
-                      >
-                        <option value="">Select a view</option>
-                        {views.map((view) => (
-                          <option key={view.view_id} value={view.view_id}>
-                            {view.name} ({view.type})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={onInsertViewEmbed}
-                        disabled={!selectedEmbedViewId}
-                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:opacity-60"
-                        aria-label="Insert selected view embed"
-                      >
-                        Insert view block
-                      </button>
-                    </div>
-                    <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={onUploadDocAsset}>
-                      <input name="doc-asset-file" type="file" className="text-xs text-muted" aria-label="Upload doc asset" />
-                      <button
-                        type="submit"
-                        disabled={uploadingDocAsset}
-                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {uploadingDocAsset ? 'Uploading...' : 'Upload + embed'}
-                      </button>
-                    </form>
+                    {activePaneCanEdit ? (
+                      <>
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <MentionPicker
+                            accessToken={accessToken}
+                            projectId={project.project_id}
+                            onSelect={onInsertDocMention}
+                            buttonLabel="Insert mention"
+                            ariaLabel="Insert mention into doc"
+                          />
+                          <label className="text-xs text-muted" htmlFor="embed-view-picker">
+                            View
+                          </label>
+                          <select
+                            id="embed-view-picker"
+                            value={selectedEmbedViewId}
+                            onChange={(event) => setSelectedEmbedViewId(event.target.value)}
+                            className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                            aria-label="View embed picker"
+                          >
+                            <option value="">Select a view</option>
+                            {views.map((view) => (
+                              <option key={view.view_id} value={view.view_id}>
+                                {view.name} ({view.type})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={onInsertViewEmbed}
+                            disabled={!selectedEmbedViewId}
+                            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:opacity-60"
+                            aria-label="Insert selected view embed"
+                          >
+                            Insert view block
+                          </button>
+                        </div>
+                        <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={onUploadDocAsset}>
+                          <input name="doc-asset-file" type="file" className="text-xs text-muted" aria-label="Upload doc asset" />
+                          <button
+                            type="submit"
+                            disabled={uploadingDocAsset}
+                            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {uploadingDocAsset ? 'Uploading...' : 'Upload + embed'}
+                          </button>
+                        </form>
+                      </>
+                    ) : (
+                      <p className="mt-3 text-xs text-muted">Read-only doc mode. You can review the pane and leave comments below.</p>
+                    )}
                   </>
                 ) : collabSessionError ? (
                   <InlineNotice variant="danger" className="mt-2" title="Collaboration unavailable">

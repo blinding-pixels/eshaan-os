@@ -38,6 +38,7 @@ interface KanbanModuleSkinProps {
   groupOptions: KanbanGroupOption[];
   loading: boolean;
   groupingConfigured: boolean;
+  readOnly?: boolean;
   groupingMessage?: string;
   metadataFieldIds?: {
     priority?: string | null;
@@ -244,12 +245,13 @@ export const KanbanModuleSkin = ({
   groupOptions,
   loading,
   groupingConfigured,
+  readOnly = false,
   groupingMessage,
   metadataFieldIds,
   onOpenRecord,
   onMoveRecord,
 }: KanbanModuleSkinProps) => {
-  const canMove = groupingConfigured;
+  const canMove = groupingConfigured && !readOnly;
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -307,7 +309,7 @@ export const KanbanModuleSkin = ({
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 px-1">
         <p className="text-xs text-muted">
-          {canMove ? 'Drag cards between columns or use each card’s Move control.' : 'Showing ungrouped cards.'}
+          {canMove ? 'Drag cards between columns or use each card’s Move control.' : readOnly ? 'Read-only kanban view.' : 'Showing ungrouped cards.'}
         </p>
       </div>
       {!groupingConfigured ? (
