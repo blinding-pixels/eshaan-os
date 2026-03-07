@@ -7,6 +7,9 @@ export interface ContractModuleConfig {
   module_type: string;
   size_tier: 'S' | 'M' | 'L';
   lens: ContractModuleLens;
+  binding?: {
+    view_id?: string;
+  };
 }
 
 interface ModuleGridProps {
@@ -25,7 +28,20 @@ const sizeClass: Record<ContractModuleConfig['size_tier'], string> = {
   L: 'md:col-span-12',
 };
 
-const moduleTypes = ['table', 'kanban', 'calendar', 'timeline', 'files', 'inbox'];
+const MODULE_CATALOG = [
+  { type: 'table', label: 'Table', lensConfigurable: true },
+  { type: 'kanban', label: 'Kanban', lensConfigurable: true },
+  { type: 'calendar', label: 'Calendar', lensConfigurable: true },
+  { type: 'timeline', label: 'Timeline', lensConfigurable: true },
+  { type: 'files', label: 'Files', lensConfigurable: true },
+  { type: 'quick_thoughts', label: 'Quick Thoughts', lensConfigurable: false },
+] as const;
+
+const moduleLabel = (moduleType: string): string =>
+  MODULE_CATALOG.find((entry) => entry.type === moduleType)?.label || moduleType.replace(/_/g, ' ');
+
+const isLensConfigurable = (moduleType: string): boolean =>
+  MODULE_CATALOG.find((entry) => entry.type === moduleType)?.lensConfigurable ?? true;
 
 export const ModuleGrid = ({
   modules,
@@ -46,26 +62,34 @@ export const ModuleGrid = ({
             className={`rounded-panel border border-subtle bg-elevated p-3 ${sizeClass[module.size_tier]}`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-semibold text-primary">{module.module_type}</p>
+              <p className="text-sm font-semibold text-primary">{moduleLabel(module.module_type)}</p>
               <div className="flex flex-wrap items-center gap-2">
-                <label className="text-xs text-muted" htmlFor={`module-lens-${module.module_instance_id}`}>
-                  Lens
-                </label>
-                <select
-                  id={`module-lens-${module.module_instance_id}`}
-                  value={module.lens}
-                  disabled={disableMutations}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    if (value === 'project' || value === 'pane_scratch') {
-                      onSetModuleLens(module.module_instance_id, value);
-                    }
-                  }}
-                  className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
-                >
-                  <option value="project">project</option>
-                  <option value="pane_scratch">pane_scratch</option>
-                </select>
+                {isLensConfigurable(module.module_type) ? (
+                  <>
+                    <label className="text-xs text-muted" htmlFor={`module-lens-${module.module_instance_id}`}>
+                      Lens
+                    </label>
+                    <select
+                      id={`module-lens-${module.module_instance_id}`}
+                      value={module.lens}
+                      disabled={disableMutations}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        if (value === 'project' || value === 'pane_scratch') {
+                          onSetModuleLens(module.module_instance_id, value);
+                        }
+                      }}
+                      className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                    >
+                      <option value="project">project</option>
+                      <option value="pane_scratch">pane_scratch</option>
+                    </select>
+                  </>
+                ) : (
+                  <span className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-muted">
+                    local only
+                  </span>
+                )}
                 <button
                   type="button"
                   disabled={disableMutations}
@@ -84,17 +108,17 @@ export const ModuleGrid = ({
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {moduleTypes.map((moduleType) => (
+        {MODULE_CATALOG.map((moduleType) => (
           <button
-            key={moduleType}
+            key={moduleType.type}
             type="button"
-            aria-label={`Add module: ${moduleType}`}
-            data-testid={`add-module-${moduleType}`}
+            aria-label={`Add module: ${moduleType.label}`}
+            data-testid={`add-module-${moduleType.type}`}
             disabled={disableAdd}
-            onClick={() => onAddModule(moduleType)}
+            onClick={() => onAddModule(moduleType.type)}
             className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Add module: {moduleType}
+            Add module: {moduleType.label}
           </button>
         ))}
       </div>

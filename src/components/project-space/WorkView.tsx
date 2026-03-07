@@ -10,6 +10,8 @@ import { TimelineFeed, type TimelineCluster, type TimelineEventType } from './Ti
 interface WorkViewProps {
   pane: HubPaneSummary | null;
   accessDenied?: boolean;
+  modulesEnabled?: boolean;
+  workspaceEnabled?: boolean;
   showWorkspaceDocPlaceholder?: boolean;
   onSelectPane: (paneId: string) => void;
   onUpdatePane: (paneId: string, payload: { name?: string; pinned?: boolean; sort_order?: number; layout_config?: Record<string, unknown> }) => Promise<void>;
@@ -17,7 +19,12 @@ interface WorkViewProps {
   moduleRuntime?: Partial<WorkViewModuleRuntime>;
 }
 
-export interface WorkViewTableRuntime {
+interface WorkViewBoundViewSummary {
+  view_id: string;
+  name: string;
+}
+
+interface WorkViewTableViewData {
   schema: {
     collection_id: string;
     name: string;
@@ -25,20 +32,36 @@ export interface WorkViewTableRuntime {
   } | null;
   records: HubRecordSummary[];
   loading: boolean;
+  error?: string;
+}
+
+export interface WorkViewTableRuntime {
+  views: WorkViewBoundViewSummary[];
+  defaultViewId: string | null;
+  dataByViewId: Record<string, WorkViewTableViewData>;
 }
 
 export interface WorkViewKanbanRuntime {
-  groups: Array<{ id: string; label: string; records: HubRecordSummary[] }>;
-  groupOptions: Array<{ id: string; label: string }>;
-  loading: boolean;
-  groupingConfigured: boolean;
-  groupingMessage?: string;
-  metadataFieldIds?: {
-    priority?: string | null;
-    assignee?: string | null;
-    dueDate?: string | null;
-  };
-  onMoveRecord: (recordId: string, nextGroup: string) => void;
+  views: WorkViewBoundViewSummary[];
+  defaultViewId: string | null;
+  dataByViewId: Record<
+    string,
+    {
+      groups: Array<{ id: string; label: string; records: HubRecordSummary[] }>;
+      groupOptions: Array<{ id: string; label: string }>;
+      loading: boolean;
+      groupingConfigured: boolean;
+      groupingMessage?: string;
+      groupFieldId: string | null;
+      metadataFieldIds?: {
+        priority?: string | null;
+        assignee?: string | null;
+        dueDate?: string | null;
+      };
+      error?: string;
+    }
+  >;
+  onMoveRecord: (viewId: string, recordId: string, nextGroup: string) => void;
 }
 
 export interface WorkViewCalendarRuntime {
@@ -66,9 +89,9 @@ export interface WorkViewFilesRuntime {
   onOpenFile: (file: FilesModuleItem) => void;
 }
 
-export interface WorkViewInboxRuntime {
-  storageKey: string;
-  onCreateCapture: (intent: 'inbox' | 'project-task' | 'reminder' | 'event', seedText?: string) => void;
+export interface WorkViewQuickThoughtsRuntime {
+  storageKeyBase: string;
+  legacyStorageKeyBase?: string;
 }
 
 export interface WorkViewTimelineRuntime {
@@ -86,7 +109,7 @@ export interface WorkViewModuleRuntime {
   kanban: WorkViewKanbanRuntime;
   calendar: WorkViewCalendarRuntime;
   files: WorkViewFilesRuntime;
-  inbox: WorkViewInboxRuntime;
+  quickThoughts: WorkViewQuickThoughtsRuntime;
   timeline: WorkViewTimelineRuntime;
 }
 
@@ -110,10 +133,17 @@ const FilesModuleSkin = lazy(async () => {
   return { default: module.FilesModuleSkin };
 });
 
-const InboxCaptureModuleSkin = lazy(async () => {
+const QuickThoughtsModuleSkin = lazy(async () => {
   const module = await import('./InboxCaptureModuleSkin');
-  return { default: module.InboxCaptureModuleSkin };
+  return { default: module.QuickThoughtsModuleSkin };
 });
+
+const normalizeModuleType = (moduleType: unknown): string => {
+  if (moduleType === 'inbox') {
+    return 'quick_thoughts';
+  }
+  return typeof moduleType === 'string' && moduleType ? moduleType : 'unknown';
+};
 
 const parseModules = (layoutConfig: Record<string, unknown> | null | undefined): ContractModuleConfig[] => {
   if (!layoutConfig || typeof layoutConfig !== 'object' || Array.isArray(layoutConfig)) {
@@ -128,17 +158,29 @@ const parseModules = (layoutConfig: Record<string, unknown> | null | undefined):
     }
 
     const value = candidate as Record<string, unknown>;
+    const moduleType = normalizeModuleType(value.module_type);
     const sizeTier = value.size_tier;
     const lens = value.lens;
+    const rawBinding = value.binding;
+    const binding =
+      rawBinding && typeof rawBinding === 'object' && !Array.isArray(rawBinding)
+        ? {
+            view_id:
+              typeof (rawBinding as { view_id?: unknown }).view_id === 'string'
+                ? (rawBinding as { view_id: string }).view_id
+                : undefined,
+          }
+        : undefined;
 
     modules.push({
       module_instance_id:
         typeof value.module_instance_id === 'string' && value.module_instance_id
           ? value.module_instance_id
           : `module-${index + 1}`,
-      module_type: typeof value.module_type === 'string' ? value.module_type : 'unknown',
+      module_type: moduleType,
       size_tier: sizeTier === 'S' || sizeTier === 'M' || sizeTier === 'L' ? sizeTier : 'M',
-      lens: lens === 'pane_scratch' ? 'pane_scratch' : 'project',
+      lens: moduleType === 'quick_thoughts' ? 'pane_scratch' : lens === 'pane_scratch' ? 'pane_scratch' : 'project',
+      binding,
     });
   }
 
@@ -148,25 +190,24 @@ const parseModules = (layoutConfig: Record<string, unknown> | null | undefined):
 const serializeModules = (modules: ContractModuleConfig[]): Array<Record<string, unknown>> =>
   modules.map((module) => ({
     module_instance_id: module.module_instance_id,
-    module_type: module.module_type,
+    module_type: normalizeModuleType(module.module_type),
     size_tier: module.size_tier,
-    lens: module.lens,
+    lens: normalizeModuleType(module.module_type) === 'quick_thoughts' ? 'pane_scratch' : module.lens,
+    ...(module.binding?.view_id ? { binding: { view_id: module.binding.view_id } } : {}),
   }));
 
 const MAX_MODULES_PER_PANE = 6;
 
 const EMPTY_RUNTIME: WorkViewModuleRuntime = {
   table: {
-    schema: null,
-    records: [],
-    loading: false,
+    views: [],
+    defaultViewId: null,
+    dataByViewId: {},
   },
   kanban: {
-    groups: [],
-    groupOptions: [],
-    loading: false,
-    groupingConfigured: false,
-    groupingMessage: 'No kanban view found yet.',
+    views: [],
+    defaultViewId: null,
+    dataByViewId: {},
     onMoveRecord: () => undefined,
   },
   calendar: {
@@ -181,9 +222,8 @@ const EMPTY_RUNTIME: WorkViewModuleRuntime = {
     onUpload: () => undefined,
     onOpenFile: () => undefined,
   },
-  inbox: {
-    storageKey: 'hub:capture:default',
-    onCreateCapture: () => undefined,
+  quickThoughts: {
+    storageKeyBase: 'hub:quick-thoughts:default',
   },
   timeline: {
     clusters: [],
@@ -199,6 +239,8 @@ const EMPTY_RUNTIME: WorkViewModuleRuntime = {
 export const WorkView = ({
   pane,
   accessDenied = false,
+  modulesEnabled = true,
+  workspaceEnabled = true,
   showWorkspaceDocPlaceholder = true,
   onSelectPane,
   onUpdatePane,
@@ -240,9 +282,9 @@ export const WorkView = ({
       ...EMPTY_RUNTIME.files,
       ...moduleRuntime?.files,
     },
-    inbox: {
-      ...EMPTY_RUNTIME.inbox,
-      ...moduleRuntime?.inbox,
+    quickThoughts: {
+      ...EMPTY_RUNTIME.quickThoughts,
+      ...moduleRuntime?.quickThoughts,
     },
     timeline: {
       ...EMPTY_RUNTIME.timeline,
@@ -291,9 +333,9 @@ export const WorkView = ({
       ...modules,
       {
         module_instance_id: `${moduleType}-${Date.now()}`,
-        module_type: moduleType,
+        module_type: normalizeModuleType(moduleType),
         size_tier: 'M',
-        lens: 'project',
+        lens: normalizeModuleType(moduleType) === 'quick_thoughts' ? 'pane_scratch' : 'project',
       },
     ];
     void saveModules(nextModules);
@@ -309,11 +351,52 @@ export const WorkView = ({
       module.module_instance_id === moduleInstanceId
         ? {
             ...module,
-            lens,
+            lens: module.module_type === 'quick_thoughts' ? 'pane_scratch' : lens,
           }
         : module,
     );
     void saveModules(nextModules);
+  };
+
+  const handleSetModuleBinding = (moduleInstanceId: string, viewId: string) => {
+    const nextModules = modules.map((module) =>
+      module.module_instance_id === moduleInstanceId
+        ? {
+            ...module,
+            binding: viewId ? { view_id: viewId } : undefined,
+          }
+        : module,
+    );
+    void saveModules(nextModules);
+  };
+
+  const handleTogglePaneRegion = (region: 'modules_enabled' | 'workspace_enabled') => {
+    const nextModulesEnabled = region === 'modules_enabled' ? !modulesEnabled : modulesEnabled;
+    const nextWorkspaceEnabled = region === 'workspace_enabled' ? !workspaceEnabled : workspaceEnabled;
+    if (!nextModulesEnabled && !nextWorkspaceEnabled) {
+      setModuleError('A pane must keep at least one region enabled.');
+      return;
+    }
+
+    runPaneUpdate({
+      layout_config: {
+        ...pane.layout_config,
+        modules_enabled: nextModulesEnabled,
+        workspace_enabled: nextWorkspaceEnabled,
+      },
+    });
+  };
+
+  const resolveBoundViewId = (
+    module: ContractModuleConfig,
+    availableViews: WorkViewBoundViewSummary[],
+    defaultViewId: string | null,
+  ): string | null => {
+    const requested = module.binding?.view_id;
+    if (requested && availableViews.some((view) => view.view_id === requested)) {
+      return requested;
+    }
+    return defaultViewId;
   };
 
   return (
@@ -359,44 +442,107 @@ export const WorkView = ({
             />
           </label>
         </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+            onClick={() => handleTogglePaneRegion('modules_enabled')}
+          >
+            {modulesEnabled ? 'Hide modules' : 'Show modules'}
+          </button>
+          <button
+            type="button"
+            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+            onClick={() => handleTogglePaneRegion('workspace_enabled')}
+          >
+            {workspaceEnabled ? 'Hide workspace doc' : 'Show workspace doc'}
+          </button>
+        </div>
         {moduleError ? <p className="mt-2 text-xs text-danger">{moduleError}</p> : null}
       </header>
 
-      <ModuleGrid
-        modules={modules}
-        onAddModule={handleAddModule}
-        onRemoveModule={handleRemoveModule}
-        onSetModuleLens={handleSetModuleLens}
-        disableAdd={modules.length >= MAX_MODULES_PER_PANE || isSavingModules}
-        disableMutations={isSavingModules}
-        renderModuleBody={(module) => {
+      {modulesEnabled ? (
+        <ModuleGrid
+          modules={modules}
+          onAddModule={handleAddModule}
+          onRemoveModule={handleRemoveModule}
+          onSetModuleLens={handleSetModuleLens}
+          disableAdd={modules.length >= MAX_MODULES_PER_PANE || isSavingModules}
+          disableMutations={isSavingModules}
+          renderModuleBody={(module) => {
           if (module.module_type === 'table') {
+            const selectedViewId = resolveBoundViewId(module, mergedRuntime.table.views, mergedRuntime.table.defaultViewId);
+            const viewData = selectedViewId ? mergedRuntime.table.dataByViewId[selectedViewId] : undefined;
             return (
-              <Suspense fallback={<ModuleLoadingState label="Loading table module" rows={6} />}>
-                <TableModuleSkin
-                  schema={mergedRuntime.table.schema}
-                  records={mergedRuntime.table.records}
-                  loading={mergedRuntime.table.loading}
-                  onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
-                />
-              </Suspense>
+              <div className="space-y-3">
+                {mergedRuntime.table.views.length > 0 ? (
+                  <label className="block text-xs text-muted">
+                    Source view
+                    <select
+                      value={selectedViewId || ''}
+                      onChange={(event) => handleSetModuleBinding(module.module_instance_id, event.target.value)}
+                      className="mt-1 w-full rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                    >
+                      {mergedRuntime.table.views.map((view) => (
+                        <option key={view.view_id} value={view.view_id}>
+                          {view.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+                {viewData?.error ? <p className="text-xs text-danger">{viewData.error}</p> : null}
+                <Suspense fallback={<ModuleLoadingState label="Loading table module" rows={6} />}>
+                  <TableModuleSkin
+                    schema={viewData?.schema || null}
+                    records={viewData?.records || []}
+                    loading={viewData?.loading ?? false}
+                    onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
+                  />
+                </Suspense>
+              </div>
             );
           }
 
           if (module.module_type === 'kanban') {
+            const selectedViewId = resolveBoundViewId(module, mergedRuntime.kanban.views, mergedRuntime.kanban.defaultViewId);
+            const viewData = selectedViewId ? mergedRuntime.kanban.dataByViewId[selectedViewId] : undefined;
             return (
-              <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
-                <KanbanModuleSkin
-                  groups={mergedRuntime.kanban.groups}
-                  groupOptions={mergedRuntime.kanban.groupOptions}
-                  loading={mergedRuntime.kanban.loading}
-                  groupingConfigured={mergedRuntime.kanban.groupingConfigured}
-                  groupingMessage={mergedRuntime.kanban.groupingMessage}
-                  metadataFieldIds={mergedRuntime.kanban.metadataFieldIds}
-                  onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
-                  onMoveRecord={mergedRuntime.kanban.onMoveRecord}
-                />
-              </Suspense>
+              <div className="space-y-3">
+                {mergedRuntime.kanban.views.length > 0 ? (
+                  <label className="block text-xs text-muted">
+                    Source view
+                    <select
+                      value={selectedViewId || ''}
+                      onChange={(event) => handleSetModuleBinding(module.module_instance_id, event.target.value)}
+                      className="mt-1 w-full rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                    >
+                      {mergedRuntime.kanban.views.map((view) => (
+                        <option key={view.view_id} value={view.view_id}>
+                          {view.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+                {viewData?.error ? <p className="text-xs text-danger">{viewData.error}</p> : null}
+                <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
+                  <KanbanModuleSkin
+                    groups={viewData?.groups || []}
+                    groupOptions={viewData?.groupOptions || []}
+                    loading={viewData?.loading ?? false}
+                    groupingConfigured={viewData?.groupingConfigured ?? false}
+                    groupingMessage={viewData?.groupingMessage}
+                    metadataFieldIds={viewData?.metadataFieldIds}
+                    onOpenRecord={(recordId) => onOpenRecord?.(recordId)}
+                    onMoveRecord={(recordId, nextGroup) => {
+                      if (selectedViewId) {
+                        mergedRuntime.kanban.onMoveRecord(selectedViewId, recordId, nextGroup);
+                      }
+                    }}
+                  />
+                </Suspense>
+              </div>
             );
           }
 
@@ -427,14 +573,18 @@ export const WorkView = ({
             );
           }
 
-          if (module.module_type === 'inbox') {
+          if (module.module_type === 'quick_thoughts') {
             return (
-              <Suspense fallback={<ModuleLoadingState label="Loading inbox module" rows={5} />}>
-                <InboxCaptureModuleSkin
-                  key={`${mergedRuntime.inbox.storageKey}:${pane.pane_id}:${module.module_instance_id}`}
+              <Suspense fallback={<ModuleLoadingState label="Loading Quick Thoughts module" rows={5} />}>
+                <QuickThoughtsModuleSkin
+                  key={`${mergedRuntime.quickThoughts.storageKeyBase}:${pane.pane_id}:${module.module_instance_id}`}
                   sizeTier={module.size_tier}
-                  storageKey={`${mergedRuntime.inbox.storageKey}:${pane.pane_id}:${module.module_instance_id}`}
-                  onCreateCapture={mergedRuntime.inbox.onCreateCapture}
+                  storageKey={`${mergedRuntime.quickThoughts.storageKeyBase}:${pane.pane_id}:${module.module_instance_id}`}
+                  legacyStorageKey={
+                    mergedRuntime.quickThoughts.legacyStorageKeyBase
+                      ? `${mergedRuntime.quickThoughts.legacyStorageKeyBase}:${pane.pane_id}:${module.module_instance_id}`
+                      : undefined
+                  }
                 />
               </Suspense>
             );
@@ -455,8 +605,14 @@ export const WorkView = ({
           }
 
           return <p className="text-xs text-muted">{module.module_type} module</p>;
-        }}
-      />
+          }}
+        />
+      ) : (
+        <section className="rounded-panel border border-subtle bg-elevated p-4">
+          <h3 className="heading-4 text-primary">Structured Modules Off</h3>
+          <p className="mt-1 text-sm text-muted">This pane is set to workspace-only mode. Structured modules are hidden here.</p>
+        </section>
+      )}
 
       {showWorkspaceDocPlaceholder ? (
         <section className="rounded-panel border border-subtle bg-elevated p-4">

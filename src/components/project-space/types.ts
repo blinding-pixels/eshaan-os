@@ -13,6 +13,7 @@ export type ModuleType =
   | 'calendar'
   | 'timeline'
   | 'files'
+  | 'quick_thoughts'
   | 'workspaces'
   | 'people'
   | 'notifications';

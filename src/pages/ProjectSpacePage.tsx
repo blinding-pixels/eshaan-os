@@ -145,6 +145,13 @@ interface TableSchema {
   fields: HubCollectionField[];
 }
 
+interface TableViewRuntimeState {
+  schema: TableSchema | null;
+  records: HubRecordSummary[];
+  loading: boolean;
+  error?: string;
+}
+
 interface KanbanRuntimeState {
   groups: Array<{ id: string; label: string; records: HubRecordSummary[] }>;
   groupOptions: Array<{ id: string; label: string }>;
@@ -156,6 +163,8 @@ interface KanbanRuntimeState {
     assignee?: string | null;
     dueDate?: string | null;
   };
+  loading?: boolean;
+  error?: string;
 }
 
 const KANBAN_UNASSIGNED_ID = '__unassigned__';
@@ -510,6 +519,14 @@ const captureTitleFromSeed = (seedText: string | undefined, intent: string | nul
 
 const PENDING_CAPTURE_DRAFT_KEY = 'hub:pending-project-capture';
 
+const readLayoutBool = (config: Record<string, unknown> | null | undefined, key: string, fallback: boolean): boolean => {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return fallback;
+  }
+  const value = config[key];
+  return typeof value === 'boolean' ? value : fallback;
+};
+
 const selectCaptureCollection = (allCollections: HubCollection[], intent: string | null): HubCollection | null => {
   if (allCollections.length === 0) {
     return null;
@@ -658,10 +675,9 @@ const ProjectSpaceWorkspace = ({
 
   const [collections, setCollections] = useState<HubCollection[]>([]);
   const [views, setViews] = useState<HubView[]>([]);
-  const [tableSchema, setTableSchema] = useState<TableSchema | null>(null);
-  const [tableRecords, setTableRecords] = useState<HubRecordSummary[]>([]);
+  const [tableViewDataById, setTableViewDataById] = useState<Record<string, TableViewRuntimeState>>({});
   const [tableLoading, setTableLoading] = useState(false);
-  const [kanbanRuntime, setKanbanRuntime] = useState<KanbanRuntimeState>(EMPTY_KANBAN_RUNTIME);
+  const [kanbanRuntimeByViewId, setKanbanRuntimeByViewId] = useState<Record<string, KanbanRuntimeState>>({});
   const [kanbanLoading, setKanbanLoading] = useState(false);
   const [recordsError, setRecordsError] = useState<string | null>(null);
 
@@ -823,8 +839,8 @@ const ProjectSpaceWorkspace = ({
         return nextViews[0]?.view_id || '';
       });
 
-      const nextTableView = nextViews.find((view) => view.type === 'table');
-      const nextKanbanView = nextViews.find((view) => view.type === 'kanban');
+      const nextTableViews = nextViews.filter((view) => view.type === 'table');
+      const nextKanbanViews = nextViews.filter((view) => view.type === 'kanban');
 
       const loadFullViewQuery = async (viewId: string) => {
         let cursor: string | null = null;
@@ -857,28 +873,62 @@ const ProjectSpaceWorkspace = ({
         };
       };
 
-      const [tableQuery, kanbanQuery] = await Promise.all([
-        nextTableView ? loadFullViewQuery(nextTableView.view_id) : Promise.resolve(null),
-        nextKanbanView ? loadFullViewQuery(nextKanbanView.view_id) : Promise.resolve(null),
+      const [tableEntries, kanbanEntries] = await Promise.all([
+        Promise.all(
+          nextTableViews.map(async (view) => {
+            try {
+              const query = await loadFullViewQuery(view.view_id);
+              return [
+                view.view_id,
+                {
+                  schema: query?.schema || null,
+                  records: query?.records || [],
+                  loading: false,
+                } satisfies TableViewRuntimeState,
+              ] as const;
+            } catch (error) {
+              return [
+                view.view_id,
+                {
+                  schema: null,
+                  records: [],
+                  loading: false,
+                  error: error instanceof Error ? error.message : `Failed to load table view ${view.name}.`,
+                } satisfies TableViewRuntimeState,
+              ] as const;
+            }
+          }),
+        ),
+        Promise.all(
+          nextKanbanViews.map(async (view) => {
+            try {
+              const query = await loadFullViewQuery(view.view_id);
+              return [
+                view.view_id,
+                {
+                  ...buildKanbanRuntime(query || { schema: null, records: [], next_cursor: null, view }),
+                  loading: false,
+                } satisfies KanbanRuntimeState,
+              ] as const;
+            } catch (error) {
+              return [
+                view.view_id,
+                {
+                  ...EMPTY_KANBAN_RUNTIME,
+                  loading: false,
+                  error: error instanceof Error ? error.message : `Failed to load kanban view ${view.name}.`,
+                } satisfies KanbanRuntimeState,
+              ] as const;
+            }
+          }),
+        ),
       ]);
 
-      if (tableQuery) {
-        setTableSchema(tableQuery.schema);
-        setTableRecords(tableQuery.records);
-      } else {
-        setTableSchema(null);
-        setTableRecords([]);
-      }
-
-      if (kanbanQuery) {
-        setKanbanRuntime(buildKanbanRuntime(kanbanQuery));
-      } else {
-        setKanbanRuntime(EMPTY_KANBAN_RUNTIME);
-      }
+      setTableViewDataById(Object.fromEntries(tableEntries));
+      setKanbanRuntimeByViewId(Object.fromEntries(kanbanEntries));
     } catch (error) {
-      setTableSchema(null);
-      setTableRecords([]);
-      setKanbanRuntime(EMPTY_KANBAN_RUNTIME);
+      setTableViewDataById({});
+      setKanbanRuntimeByViewId({});
       setRecordsError(error instanceof Error ? error.message : 'Failed to load collections, views, and records.');
     } finally {
       setTableLoading(false);
@@ -2138,13 +2188,14 @@ const ProjectSpaceWorkspace = ({
 
   const onMoveKanbanRecord = useCallback(
     async (recordId: string, nextGroup: string) => {
-      if (!kanbanRuntime.groupFieldId) {
+      const groupFieldId = kanbanRuntimeByViewId[viewId]?.groupFieldId;
+      if (!groupFieldId) {
         return;
       }
       try {
         const nextGroupValue = nextGroup === KANBAN_UNASSIGNED_ID ? null : nextGroup || null;
         await setRecordValues(accessToken, recordId, {
-          [kanbanRuntime.groupFieldId]: nextGroupValue,
+          [groupFieldId]: nextGroupValue,
         });
         await refreshViewsAndRecords();
         const nextTimeline = await listTimeline(accessToken, project.project_id);
@@ -2153,7 +2204,7 @@ const ProjectSpaceWorkspace = ({
         setRecordsError(error instanceof Error ? error.message : 'Failed to move kanban card.');
       }
     },
-    [accessToken, kanbanRuntime.groupFieldId, project.project_id, refreshViewsAndRecords, setTimeline],
+    [accessToken, kanbanRuntimeByViewId, project.project_id, refreshViewsAndRecords, setTimeline],
   );
 
   const paneFiles = useMemo(() => {
@@ -2162,6 +2213,14 @@ const ProjectSpaceWorkspace = ({
     }
     return paneFilesByPaneId[activePane.pane_id] ?? [];
   }, [activePane, paneFilesByPaneId]);
+  const modulesEnabled = useMemo(
+    () => (activePane ? readLayoutBool(activePane.layout_config, 'modules_enabled', true) : true),
+    [activePane],
+  );
+  const workspaceEnabled = useMemo(
+    () => (activePane ? readLayoutBool(activePane.layout_config, 'workspace_enabled', true) : true),
+    [activePane],
+  );
 
   const projectFiles = useMemo(
     () =>
@@ -2216,22 +2275,63 @@ const ProjectSpaceWorkspace = ({
     setTimelineFilters((current) => (current.includes(type) ? current.filter((item) => item !== type) : [...current, type]));
   }, []);
 
+  const tableViews = useMemo(
+    () => views.filter((view) => view.type === 'table').map((view) => ({ view_id: view.view_id, name: view.name })),
+    [views],
+  );
+  const kanbanViews = useMemo(
+    () => views.filter((view) => view.type === 'kanban').map((view) => ({ view_id: view.view_id, name: view.name })),
+    [views],
+  );
+  const tableViewRuntimeDataById = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(tableViewDataById).map(([viewId, data]) => [
+          viewId,
+          {
+            ...data,
+            loading: tableLoading || data.loading,
+          },
+        ]),
+      ),
+    [tableLoading, tableViewDataById],
+  );
+  const kanbanRuntimeDataByViewId = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(kanbanRuntimeByViewId).map(([viewId, data]) => [
+          viewId,
+          {
+            ...data,
+            loading: kanbanLoading || data.loading,
+          },
+        ]),
+      ),
+    [kanbanLoading, kanbanRuntimeByViewId],
+  );
+  const allTableRecords = useMemo(() => {
+    const byId = new Map<string, HubRecordSummary>();
+    for (const data of Object.values(tableViewRuntimeDataById)) {
+      for (const record of data.records) {
+        byId.set(record.record_id, record);
+      }
+    }
+    return [...byId.values()];
+  }, [tableViewRuntimeDataById]);
+
   const workViewModuleRuntime = useMemo<WorkViewModuleRuntime>(
     () => ({
       table: {
-        schema: tableSchema,
-        records: tableRecords,
-        loading: tableLoading,
+        views: tableViews,
+        defaultViewId: tableViews[0]?.view_id || null,
+        dataByViewId: tableViewRuntimeDataById,
       },
       kanban: {
-        groups: kanbanRuntime.groups,
-        groupOptions: kanbanRuntime.groupOptions,
-        loading: kanbanLoading,
-        groupingConfigured: kanbanRuntime.groupingConfigured,
-        groupingMessage: kanbanRuntime.groupingMessage,
-        metadataFieldIds: kanbanRuntime.metadataFieldIds,
-        onMoveRecord: (recordId, nextGroup) => {
-          void onMoveKanbanRecord(recordId, nextGroup);
+        views: kanbanViews,
+        defaultViewId: kanbanViews[0]?.view_id || null,
+        dataByViewId: kanbanRuntimeDataByViewId,
+        onMoveRecord: (viewId, recordId, nextGroup) => {
+          void onMoveKanbanRecord(viewId, recordId, nextGroup);
         },
       },
       calendar: {
@@ -2246,11 +2346,9 @@ const ProjectSpaceWorkspace = ({
         onUpload: onUploadPaneFiles,
         onOpenFile: onOpenPaneFile,
       },
-      inbox: {
-        storageKey: `hub:capture:${project.project_id}`,
-        onCreateCapture: (intent, seedText) => {
-          void createAndOpenCaptureRecord(intent === 'inbox' ? null : intent, seedText);
-        },
+      quickThoughts: {
+        storageKeyBase: `hub:quick-thoughts:${project.project_id}`,
+        legacyStorageKeyBase: `hub:capture:${project.project_id}`,
       },
       timeline: {
         clusters: timelineClusters,
@@ -2270,22 +2368,16 @@ const ProjectSpaceWorkspace = ({
       calendarEvents,
       calendarLoading,
       calendarMode,
-      createAndOpenCaptureRecord,
-      kanbanLoading,
-      kanbanRuntime.groupOptions,
-      kanbanRuntime.groupingConfigured,
-      kanbanRuntime.groupingMessage,
-      kanbanRuntime.groups,
-      kanbanRuntime.metadataFieldIds,
+      kanbanRuntimeDataByViewId,
+      kanbanViews,
       onMoveKanbanRecord,
       onOpenPaneFile,
       onUploadPaneFiles,
       paneFiles,
       project.project_id,
       projectFiles,
-      tableLoading,
-      tableRecords,
-      tableSchema,
+      tableViewRuntimeDataById,
+      tableViews,
       timelineClusters,
       timelineFilters,
       toggleTimelineFilter,
@@ -2299,8 +2391,8 @@ const ProjectSpaceWorkspace = ({
       .filter((collection) => collection.name.toLowerCase().includes('task'))
       .map((collection) => collection.collection_id);
 
-    return tableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
-  }, [collections, tableRecords]);
+    return allTableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
+  }, [allTableRecords, collections]);
 
   const availableRecordTypes = useMemo(() => {
     const names = collections.map((collection) => collection.name.trim()).filter((name) => name.length > 0);
@@ -2673,6 +2765,8 @@ const ProjectSpaceWorkspace = ({
             <>
               <WorkView
                 pane={activePane ?? null}
+                modulesEnabled={modulesEnabled}
+                workspaceEnabled={workspaceEnabled}
                 showWorkspaceDocPlaceholder={false}
                 onSelectPane={(nextPaneId) => {
                   navigate(`/projects/${project.project_id}/work/${nextPaneId}`);
@@ -2683,7 +2777,7 @@ const ProjectSpaceWorkspace = ({
                 }}
                 moduleRuntime={workViewModuleRuntime}
               />
-              {activePane ? (
+              {activePane && workspaceEnabled ? (
                 <>
                   {recordsError ? (
                     <InlineNotice variant="danger" title="Views and records unavailable">
@@ -2844,6 +2938,11 @@ const ProjectSpaceWorkspace = ({
                 </DialogContent>
               </Dialog>
                 </>
+              ) : activePane ? (
+                <section className="rounded-panel border border-subtle bg-elevated p-4">
+                  <h3 className="heading-3 text-primary">Workspace Doc</h3>
+                  <p className="mt-2 text-sm text-muted">This pane is set to modules-only mode. The workspace doc is hidden here.</p>
+                </section>
               ) : null}
             </>
           )}
