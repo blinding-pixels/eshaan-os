@@ -407,7 +407,7 @@ export const WorkView = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="heading-3 text-primary">{pane.name}</h2>
-            <p className="text-sm text-muted">Pane and doc access are server-gated by pane membership.</p>
+            <p className="text-sm text-muted">Pane docs and local modules are pane-gated. Project-bound modules still reflect project data.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button

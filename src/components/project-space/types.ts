@@ -1,6 +1,6 @@
 export type TopLevelProjectTab = 'overview' | 'work' | 'tools';
 
-export type OverviewViewId = 'timeline' | 'calendar' | 'tasks';
+export type OverviewViewId = 'timeline' | 'calendar' | 'tasks' | 'kanban';
 
 export type AudienceMode = 'project' | 'personal' | 'custom';
 

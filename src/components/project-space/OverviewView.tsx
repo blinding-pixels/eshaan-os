@@ -20,6 +20,7 @@ const overviewViews: Array<{ id: OverviewViewId; label: string }> = [
   { id: 'timeline', label: 'Timeline' },
   { id: 'calendar', label: 'Calendar' },
   { id: 'tasks', label: 'Tasks' },
+  { id: 'kanban', label: 'Kanban' },
 ];
 
 const timelineDemo: TimelineCluster[] = [

@@ -102,6 +102,11 @@ const KanbanModuleSkin = lazy(async () => {
   return { default: module.KanbanModuleSkin };
 });
 
+const TableModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/TableModuleSkin');
+  return { default: module.TableModuleSkin };
+});
+
 const CollaborativeLexicalEditor = lazy(async () => {
   const module = await import('../features/notes/CollaborativeLexicalEditor');
   return { default: module.CollaborativeLexicalEditor };
@@ -777,6 +782,9 @@ const ProjectSpaceWorkspace = ({
   const [pendingViewEmbedInsert, setPendingViewEmbedInsert] = useState<{ insert_id: string; view_id: string } | null>(null);
   const [pendingDocFocusNodeKey, setPendingDocFocusNodeKey] = useState<string | null>(null);
   const [selectedEmbedViewId, setSelectedEmbedViewId] = useState('');
+  const [focusedWorkViewData, setFocusedWorkViewData] = useState<Awaited<ReturnType<typeof queryView>> | null>(null);
+  const [focusedWorkViewLoading, setFocusedWorkViewLoading] = useState(false);
+  const [focusedWorkViewError, setFocusedWorkViewError] = useState<string | null>(null);
 
   const [notifications, setNotifications] = useState<
     Array<{
@@ -828,6 +836,11 @@ const ProjectSpaceWorkspace = ({
   const activePane = useMemo(
     () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
     [paneId, panes],
+  );
+  const focusedWorkViewId = activeTab === 'work' ? searchParams.get('view_id') || '' : '';
+  const focusedWorkView = useMemo(
+    () => (focusedWorkViewId ? views.find((view) => view.view_id === focusedWorkViewId) || null : null),
+    [focusedWorkViewId, views],
   );
   const hasRequestedPane = useMemo(
     () => (paneId ? panes.some((pane) => pane.pane_id === paneId) : false),
@@ -1058,10 +1071,15 @@ const ProjectSpaceWorkspace = ({
       setSearchParams((current) => {
         const next = new URLSearchParams(current);
         next.set('view', overviewView);
+        if (overviewView === 'kanban' && overviewKanbanViewId) {
+          next.set('kanban_view_id', overviewKanbanViewId);
+        } else {
+          next.delete('kanban_view_id');
+        }
         return next;
       }, { replace: true });
     }
-  }, [activeTab, overviewView, setSearchParams]);
+  }, [activeTab, overviewKanbanViewId, overviewView, setSearchParams]);
 
   useEffect(() => {
     lastDocSnapshotHashRef.current = '';
@@ -2214,6 +2232,51 @@ const ProjectSpaceWorkspace = ({
     void refreshTrackedPaneFiles(activePane.pane_id);
   }, [activePane, refreshTrackedPaneFiles]);
 
+  useEffect(() => {
+    if (activeTab !== 'work' || !focusedWorkViewId || !focusedWorkView) {
+      setFocusedWorkViewData(null);
+      setFocusedWorkViewError(null);
+      setFocusedWorkViewLoading(false);
+      return;
+    }
+    if (focusedWorkView.type === 'kanban') {
+      setFocusedWorkViewData(null);
+      setFocusedWorkViewError(null);
+      setFocusedWorkViewLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setFocusedWorkViewLoading(true);
+    setFocusedWorkViewError(null);
+    void queryView(accessToken, {
+      view_id: focusedWorkViewId,
+      pagination: {
+        limit: 200,
+      },
+    })
+      .then((result) => {
+        if (!cancelled) {
+          setFocusedWorkViewData(result);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setFocusedWorkViewData(null);
+          setFocusedWorkViewError(error instanceof Error ? error.message : 'Failed to load the selected view.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setFocusedWorkViewLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, activeTab, focusedWorkView, focusedWorkViewId]);
+
   const onUploadProjectFiles = useCallback(
     (nextFiles: File[]) => {
       if (nextFiles.length === 0) {
@@ -2418,7 +2481,7 @@ const ProjectSpaceWorkspace = ({
   );
 
   const onMoveKanbanRecord = useCallback(
-    async (recordId: string, nextGroup: string) => {
+    async (viewId: string, recordId: string, nextGroup: string) => {
       const groupFieldId = kanbanRuntimeByViewId[viewId]?.groupFieldId;
       if (!groupFieldId) {
         return;
@@ -2520,6 +2583,12 @@ const ProjectSpaceWorkspace = ({
     () => views.filter((view) => view.type === 'kanban').map((view) => ({ view_id: view.view_id, name: view.name })),
     [views],
   );
+  useEffect(() => {
+    const requestedKanbanViewId = searchParams.get('kanban_view_id') || '';
+    if (requestedKanbanViewId && kanbanViews.some((view) => view.view_id === requestedKanbanViewId)) {
+      setSelectedOverviewKanbanViewId(requestedKanbanViewId);
+    }
+  }, [kanbanViews, searchParams]);
   useEffect(() => {
     setSelectedOverviewKanbanViewId((current) => {
       if (current && kanbanViews.some((view) => view.view_id === current)) {
@@ -3068,6 +3137,65 @@ const ProjectSpaceWorkspace = ({
             <AccessDeniedView message="Pane membership is required for this workspace." />
           ) : (
             <>
+              {focusedWorkView ? (
+                <section className="rounded-panel border border-subtle bg-elevated p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="heading-3 text-primary">Focused View: {focusedWorkView.name}</h3>
+                      <p className="text-sm text-muted">Opened from an embedded doc view.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => {
+                        setSearchParams((current) => {
+                          const next = new URLSearchParams(current);
+                          next.delete('view_id');
+                          return next;
+                        }, { replace: true });
+                      }}
+                    >
+                      Close focused view
+                    </button>
+                  </div>
+
+                  {focusedWorkView.type === 'kanban' ? (
+                    <div className="mt-3">
+                      <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
+                        <KanbanModuleSkin
+                          groups={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groups || []}
+                          groupOptions={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupOptions || []}
+                          loading={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.loading ?? false}
+                          groupingConfigured={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupingConfigured ?? false}
+                          groupingMessage={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupingMessage}
+                          metadataFieldIds={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.metadataFieldIds}
+                          onOpenRecord={(recordId) => {
+                            void openInspector(recordId);
+                          }}
+                          onMoveRecord={(recordId, nextGroup) => {
+                            void onMoveKanbanRecord(focusedWorkView.view_id, recordId, nextGroup);
+                          }}
+                        />
+                      </Suspense>
+                    </div>
+                  ) : (
+                    <div className="mt-3">
+                      {focusedWorkViewError ? <InlineNotice variant="danger" title="Focused view unavailable">{focusedWorkViewError}</InlineNotice> : null}
+                      <Suspense fallback={<ModuleLoadingState label="Loading table module" rows={6} />}>
+                        <TableModuleSkin
+                          schema={focusedWorkViewData?.schema || null}
+                          records={focusedWorkViewData?.records || []}
+                          loading={focusedWorkViewLoading}
+                          onOpenRecord={(recordId) => {
+                            void openInspector(recordId);
+                          }}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                </section>
+              ) : null}
+
               <WorkView
                 pane={activePane ?? null}
                 modulesEnabled={modulesEnabled}
@@ -3128,8 +3256,25 @@ const ProjectSpaceWorkspace = ({
                           onOpenRecord: (recordId) => {
                             void openInspector(recordId);
                           },
-                          onOpenView: () => {
-                            navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
+                          onOpenView: (viewId) => {
+                            const targetView = views.find((view) => view.view_id === viewId);
+                            if (!targetView) {
+                              navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
+                              return;
+                            }
+                            if (targetView.type === 'kanban') {
+                              navigate(`/projects/${project.project_id}/overview?view=kanban&kanban_view_id=${encodeURIComponent(viewId)}`);
+                              return;
+                            }
+                            if (targetView.type === 'calendar') {
+                              navigate(`/projects/${project.project_id}/overview?view=calendar`);
+                              return;
+                            }
+                            if (targetView.type === 'timeline') {
+                              navigate(`/projects/${project.project_id}/overview?view=timeline`);
+                              return;
+                            }
+                            navigate(`/projects/${project.project_id}/work/${activePane.pane_id}?view_id=${encodeURIComponent(viewId)}`);
                           },
                         }}
                       />
