@@ -871,6 +871,7 @@ const ProjectSpaceWorkspace = ({
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
+  const previousOpenedFromPinnedRef = useRef(openedFromPinned);
   const inspectorRelationFields = useMemo<RelationFieldOption[]>(() => {
     if (!inspectorRecord?.schema?.fields) {
       return [];
@@ -883,6 +884,13 @@ const ProjectSpaceWorkspace = ({
         target_collection_id: relationFieldTargetCollectionId(field.config),
       }));
   }, [inspectorRecord?.schema?.fields]);
+
+  useEffect(() => {
+    if (previousOpenedFromPinnedRef.current && !openedFromPinned) {
+      setShowPaneSwitcher(true);
+    }
+    previousOpenedFromPinnedRef.current = openedFromPinned;
+  }, [openedFromPinned]);
 
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
@@ -944,7 +952,7 @@ const ProjectSpaceWorkspace = ({
         };
       };
 
-      const [tableEntries, kanbanEntries, nextTasks] = await Promise.all([
+      const [tableEntries, kanbanEntries] = await Promise.all([
         Promise.all(
           nextTableViews.map(async (view) => {
             try {
@@ -993,12 +1001,16 @@ const ProjectSpaceWorkspace = ({
             }
           }),
         ),
-        listProjectTasks(accessToken, project.project_id),
       ]);
 
       setTableViewDataById(Object.fromEntries(tableEntries));
       setKanbanRuntimeByViewId(Object.fromEntries(kanbanEntries));
-      setProjectTasks(nextTasks);
+      try {
+        const nextTasks = await listProjectTasks(accessToken, project.project_id);
+        setProjectTasks(nextTasks);
+      } catch (error) {
+        console.warn('[project-space] failed to load project tasks', error);
+      }
     } catch (error) {
       setTableViewDataById({});
       setKanbanRuntimeByViewId({});
@@ -1620,6 +1632,10 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!activePaneCanEdit) {
+      setInspectorError('Read-only pane. Only pane editors can change record fields.');
+      return;
+    }
 
     setSavingValues(true);
     try {
@@ -1678,6 +1694,10 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!activePaneCanEdit) {
+      setRelationMutationError('Read-only pane. Only pane editors can change relations.');
+      return;
+    }
     const requestVersion = inspectorRequestVersionRef.current;
     const recordId = inspectorRecord.record_id;
     setRelationMutationError(null);
@@ -1719,6 +1739,10 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!activePaneCanEdit) {
+      setRelationMutationError('Read-only pane. Only pane editors can change relations.');
+      return;
+    }
     const requestVersion = inspectorRequestVersionRef.current;
     const recordId = inspectorRecord.record_id;
     setRelationMutationError(null);
@@ -1758,6 +1782,10 @@ const ProjectSpaceWorkspace = ({
   const onAttachFile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!inspectorRecord) {
+      return;
+    }
+    if (!activePaneCanEdit) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
     const requestVersion = inspectorRequestVersionRef.current;
@@ -1832,6 +1860,10 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!activePaneCanEdit) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
+      return;
+    }
     const requestVersion = inspectorRequestVersionRef.current;
     const recordId = inspectorRecord.record_id;
     setInspectorError(null);
@@ -1866,6 +1898,10 @@ const ProjectSpaceWorkspace = ({
     options?: { name?: string; metadata?: Record<string, unknown> },
   ): Promise<void> => {
     if (!inspectorRecord) {
+      return;
+    }
+    if (!activePaneCanEdit) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
 
@@ -1930,6 +1966,10 @@ const ProjectSpaceWorkspace = ({
     if (!trimmed || !inspectorRecord) {
       return;
     }
+    if (!activePaneCanEdit) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
+      return;
+    }
     const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
     if (!attachment || attachment.name === trimmed) {
       return;
@@ -1947,6 +1987,10 @@ const ProjectSpaceWorkspace = ({
   const onMoveInspectorAttachment = async (attachmentId: string, paneIdToMove: string) => {
     const requestVersion = inspectorRequestVersionRef.current;
     if (!inspectorRecord) {
+      return;
+    }
+    if (!activePaneCanEdit) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
     const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
@@ -2271,15 +2315,54 @@ const ProjectSpaceWorkspace = ({
       return;
     }
 
+    const cachedTableView = tableViewDataById[focusedWorkViewId];
+    if (focusedWorkView.type === 'table' && cachedTableView) {
+      setFocusedWorkViewData({
+        view: focusedWorkView,
+        schema: cachedTableView.schema,
+        records: cachedTableView.records,
+        next_cursor: null,
+      });
+      setFocusedWorkViewError(cachedTableView.error ?? null);
+      setFocusedWorkViewLoading(false);
+      return;
+    }
+
     let cancelled = false;
     setFocusedWorkViewLoading(true);
     setFocusedWorkViewError(null);
-    void queryView(accessToken, {
-      view_id: focusedWorkViewId,
-      pagination: {
-        limit: 200,
-      },
-    })
+    const loadFocusedView = async () => {
+      let cursor: string | null = null;
+      let remainingPages = 20;
+      let latestResult: Awaited<ReturnType<typeof queryView>> | null = null;
+      const records: HubRecordSummary[] = [];
+
+      do {
+        const result = await queryView(accessToken, {
+          view_id: focusedWorkViewId,
+          pagination: {
+            cursor,
+            limit: 200,
+          },
+        });
+        latestResult = result;
+        records.push(...result.records);
+        cursor = result.next_cursor;
+        remainingPages -= 1;
+      } while (cursor && remainingPages > 0);
+
+      if (!latestResult) {
+        return null;
+      }
+
+      return {
+        ...latestResult,
+        records,
+        next_cursor: cursor,
+      };
+    };
+
+    void loadFocusedView()
       .then((result) => {
         if (!cancelled) {
           setFocusedWorkViewData(result);
@@ -2300,7 +2383,7 @@ const ProjectSpaceWorkspace = ({
     return () => {
       cancelled = true;
     };
-  }, [accessToken, activeTab, focusedWorkView, focusedWorkViewId]);
+  }, [accessToken, activeTab, focusedWorkView, focusedWorkViewId, tableViewDataById]);
 
   const onUploadProjectFiles = useCallback(
     (nextFiles: File[]) => {
@@ -2398,7 +2481,7 @@ const ProjectSpaceWorkspace = ({
       }
 
       const paneIdForUpload = activePane.pane_id;
-      const panePath = `Pane Files/${activePane.name}`;
+      const panePath = `Pane Files/${paneIdForUpload}`;
       const startedAt = new Date().toLocaleString();
       const startedAtTimestamp = Date.now();
       const queued = nextFiles.map((file) => ({
@@ -3611,15 +3694,21 @@ const ProjectSpaceWorkspace = ({
               <section className="rounded-panel border border-border-muted p-3">
                 <h3 className="text-sm font-semibold text-primary">{inspectorRecord.title}</h3>
                 <p className="mt-1 text-xs text-muted">Collection: {inspectorRecord.schema?.name || inspectorRecord.collection_id}</p>
+                {!activePaneCanEdit ? (
+                  <p className="mt-2 text-xs text-muted">Read-only pane. You can review this record and add comments, but only pane editors can change fields, attachments, or relations.</p>
+                ) : null}
                 <div className="mt-2 space-y-2">
                   {inspectorRecord.schema?.fields.map((field) => (
                     <label key={field.field_id} className="flex flex-col gap-1 text-xs text-muted">
                       {field.name}
                       <input
                         defaultValue={String(inspectorRecord.values[field.field_id] || '')}
+                        disabled={!activePaneCanEdit}
                         className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-sm text-text"
                         onBlur={(event) => {
-                          void onSaveRecordField(field.field_id, event.target.value);
+                          if (activePaneCanEdit) {
+                            void onSaveRecordField(field.field_id, event.target.value);
+                          }
                         }}
                       />
                     </label>
@@ -3667,6 +3756,7 @@ const ProjectSpaceWorkspace = ({
                           inspectorRecord.attachments.find((attachment) => attachment.attachment_id === selectedAttachmentId)?.proxy_url || ''
                         }
                         panes={panes.map((pane) => ({ id: pane.pane_id, name: pane.name }))}
+                        readOnly={!activePaneCanEdit}
                         onRename={(nextName) => {
                           void onRenameInspectorAttachment(selectedAttachmentId, nextName);
                         }}
@@ -3690,16 +3780,20 @@ const ProjectSpaceWorkspace = ({
                 ) : (
                   <p className="mt-2 text-sm text-muted">No attachments yet.</p>
                 )}
-                <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={onAttachFile}>
-                  <input name="attachment-file" type="file" className="text-xs text-muted" aria-label="Attach file" />
-                  <button
-                    type="submit"
-                    disabled={uploadingAttachment}
-                    className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {uploadingAttachment ? 'Uploading...' : 'Attach'}
-                  </button>
-                </form>
+                {activePaneCanEdit ? (
+                  <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={onAttachFile}>
+                    <input name="attachment-file" type="file" className="text-xs text-muted" aria-label="Attach file" />
+                    <button
+                      type="submit"
+                      disabled={uploadingAttachment}
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {uploadingAttachment ? 'Uploading...' : 'Attach'}
+                    </button>
+                  </form>
+                ) : (
+                  <p className="mt-2 text-xs text-muted">Attachments are read-only in this pane.</p>
+                )}
               </section>
 
               <RelationsSection
@@ -3711,6 +3805,7 @@ const ProjectSpaceWorkspace = ({
                 incoming={inspectorRecord.relations.incoming}
                 removingRelationId={removingRelationId}
                 mutationError={relationMutationError}
+                readOnly={!activePaneCanEdit}
                 onAddRelation={onAddRelation}
                 onRemoveRelation={onRemoveRelation}
               />

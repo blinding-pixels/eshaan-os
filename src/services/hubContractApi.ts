@@ -1179,7 +1179,7 @@ export const uploadFile = async (
 export const listTrackedFiles = async (
   accessToken: string,
   projectId: string,
-  options?: { scope?: 'all' | 'project' | 'pane'; pane_id?: string },
+  options?: { scope?: 'all' | 'project' } | { scope: 'pane'; pane_id: string },
 ): Promise<HubTrackedFile[]> => {
   const params = new URLSearchParams();
   if (options?.scope) {

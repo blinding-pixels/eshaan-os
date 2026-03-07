@@ -1239,12 +1239,12 @@ const eventRowsByParticipantStmt = db.prepare(`
   LEFT JOIN collections c ON c.collection_id = r.collection_id
   WHERE ep.user_id = ? AND r.archived_at IS NULL
     AND (
-      COALESCE(es.end_dt, es.start_dt) IS NULL
-      OR COALESCE(es.end_dt, es.start_dt) >= ?
+      COALESCE(julianday(es.end_dt), julianday(es.start_dt)) IS NULL
+      OR COALESCE(julianday(es.end_dt), julianday(es.start_dt)) >= julianday(?)
     )
   ORDER BY
-    CASE WHEN es.start_dt IS NULL THEN 1 ELSE 0 END ASC,
-    es.start_dt ASC,
+    CASE WHEN julianday(es.start_dt) IS NULL THEN 1 ELSE 0 END ASC,
+    julianday(es.start_dt) ASC,
     r.record_id ASC
   LIMIT ?
 `);
