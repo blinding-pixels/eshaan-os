@@ -50,6 +50,7 @@ export interface HubCollabAuthorization {
   project_id: string;
   user_id: string;
   display_name: string;
+  can_edit?: boolean;
   ws_ticket: string;
   ticket_issued_at: string;
   ticket_expires_at: string;

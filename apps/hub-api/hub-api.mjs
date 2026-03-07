@@ -1615,7 +1615,7 @@ const cleanupExpiredCollabTickets = () => {
   }
 };
 
-const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, accessToken }) => {
+const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, accessToken, canEdit }) => {
   cleanupExpiredCollabTickets();
   const ticket = `wst_${randomUUID().replace(/-/g, '')}`;
   const issuedAtMs = Date.now();
@@ -1628,6 +1628,7 @@ const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, acce
     user_id: userId,
     display_name: displayName,
     access_token: accessToken,
+    can_edit: Boolean(canEdit),
     issued_at_ms: issuedAtMs,
     expires_at_ms: expiresAtMs,
   });
@@ -1662,6 +1663,7 @@ const consumeCollabTicket = ({ wsTicket, docId }) => {
       user_id: entry.user_id,
       display_name: entry.display_name,
       access_token: entry.access_token,
+      can_edit: Boolean(entry.can_edit),
       issued_at: new Date(entry.issued_at_ms).toISOString(),
       expires_at: new Date(entry.expires_at_ms).toISOString(),
     },
@@ -5493,6 +5495,7 @@ const server = createServer(async (request, response) => {
         userId: auth.user.user_id,
         displayName: auth.user.display_name,
         accessToken: auth.token,
+        canEdit: docGate.can_edit,
       });
 
       send(
@@ -5506,6 +5509,7 @@ const server = createServer(async (request, response) => {
               project_id: docGate.project_id,
               user_id: auth.user.user_id,
               display_name: auth.user.display_name,
+              can_edit: docGate.can_edit,
               ws_ticket: ticket.ws_ticket,
               ticket_issued_at: ticket.issued_at,
               ticket_expires_at: ticket.expires_at,
