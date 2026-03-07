@@ -186,6 +186,7 @@ interface KanbanRuntimeState {
 
 const KANBAN_UNASSIGNED_ID = '__unassigned__';
 const PROJECT_TASK_PAGE_SIZE = 50;
+const MAX_VIEW_QUERY_PAGES = 250;
 
 const EMPTY_KANBAN_RUNTIME: KanbanRuntimeState = {
   groups: [],
@@ -421,6 +422,49 @@ const readFocusNodeKeyFromSearchParams = (params: URLSearchParams): string | nul
 
 const paneCanEditForUser = (pane: HubPaneSummary | null | undefined, userId: string): boolean =>
   Boolean(pane && (pane.can_edit ?? pane.members.some((member) => member.user_id === userId)));
+
+function readOverviewView(searchParams: URLSearchParams): OverviewView {
+  const value = searchParams.get('view');
+  if (value === 'calendar' || value === 'tasks' || value === 'kanban') {
+    return value;
+  }
+  return 'timeline';
+}
+
+async function loadCompleteViewQuery(accessToken: string, viewId: string): Promise<Awaited<ReturnType<typeof queryView>> | null> {
+  let cursor: string | null = null;
+  let pageCount = 0;
+  let latestResult: Awaited<ReturnType<typeof queryView>> | null = null;
+  const records: HubRecordSummary[] = [];
+
+  do {
+    if (pageCount >= MAX_VIEW_QUERY_PAGES) {
+      throw new Error(`View ${viewId} exceeded ${MAX_VIEW_QUERY_PAGES} pages while loading records.`);
+    }
+
+    const result = await queryView(accessToken, {
+      view_id: viewId,
+      pagination: {
+        cursor,
+        limit: 200,
+      },
+    });
+    latestResult = result;
+    records.push(...result.records);
+    cursor = result.next_cursor;
+    pageCount += 1;
+  } while (cursor);
+
+  if (!latestResult) {
+    return null;
+  }
+
+  return {
+    ...latestResult,
+    records,
+    next_cursor: null,
+  };
+}
 
 const relationFieldTargetCollectionId = (config: Record<string, unknown>): string | null => {
   const directTarget = config.target_collection_id;
@@ -706,13 +750,7 @@ const ProjectSpaceWorkspace = ({
   const location = useLocation();
   const navigate = useNavigate();
 
-  const [overviewView, setOverviewView] = useState<OverviewView>(() => {
-    const value = searchParams.get('view');
-    if (value === 'calendar' || value === 'tasks' || value === 'kanban') {
-      return value;
-    }
-    return 'timeline';
-  });
+  const [overviewView, setOverviewView] = useState<OverviewView>(() => readOverviewView(searchParams));
   const [selectedOverviewKanbanViewId, setSelectedOverviewKanbanViewId] = useState('');
   const [timelineFilters, setTimelineFilters] = useState<TimelineEventType[]>([
     'task',
@@ -906,11 +944,15 @@ const ProjectSpaceWorkspace = ({
   }, [inspectorRecord?.schema?.fields]);
 
   useEffect(() => {
-    if (previousOpenedFromPinnedRef.current && !openedFromPinned) {
-      setShowPaneSwitcher(true);
+    if (previousOpenedFromPinnedRef.current !== openedFromPinned) {
+      setShowPaneSwitcher(!openedFromPinned);
     }
     previousOpenedFromPinnedRef.current = openedFromPinned;
   }, [openedFromPinned]);
+
+  useEffect(() => {
+    setOverviewView(readOverviewView(searchParams));
+  }, [searchParams]);
 
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
@@ -1014,42 +1056,11 @@ const ProjectSpaceWorkspace = ({
       const nextTableViews = nextViews.filter((view) => view.type === 'table');
       const nextKanbanViews = nextViews.filter((view) => view.type === 'kanban');
 
-      const loadFullViewQuery = async (viewId: string) => {
-        let cursor: string | null = null;
-        let remainingPages = 20;
-        let latestResult: Awaited<ReturnType<typeof queryView>> | null = null;
-        const records: HubRecordSummary[] = [];
-
-        do {
-          const result = await queryView(accessToken, {
-            view_id: viewId,
-            pagination: {
-              cursor,
-              limit: 200,
-            },
-          });
-          latestResult = result;
-          records.push(...result.records);
-          cursor = result.next_cursor;
-          remainingPages -= 1;
-        } while (cursor && remainingPages > 0);
-
-        if (!latestResult) {
-          return null;
-        }
-
-        return {
-          ...latestResult,
-          records,
-          next_cursor: cursor,
-        };
-      };
-
       const [tableEntries, kanbanEntries] = await Promise.all([
         Promise.all(
           nextTableViews.map(async (view) => {
             try {
-              const query = await loadFullViewQuery(view.view_id);
+              const query = await loadCompleteViewQuery(accessToken, view.view_id);
               return [
                 view.view_id,
                 {
@@ -1757,6 +1768,7 @@ const ProjectSpaceWorkspace = ({
 
     setSavingValues(true);
     try {
+      setInspectorError(null);
       await setRecordValues(accessToken, inspectorRecord.record_id, {
         [fieldId]: rawValue,
       }, { mutation_context_pane_id: inspectorMutationPaneId });
@@ -1765,6 +1777,8 @@ const ProjectSpaceWorkspace = ({
       await refreshViewsAndRecords();
       const nextTimeline = await listTimeline(accessToken, project.project_id);
       setTimeline(nextTimeline);
+    } catch (error) {
+      setInspectorError(error instanceof Error ? error.message : 'Failed to save field.');
     } finally {
       setSavingValues(false);
     }
@@ -2471,38 +2485,7 @@ const ProjectSpaceWorkspace = ({
     let cancelled = false;
     setFocusedWorkViewLoading(true);
     setFocusedWorkViewError(null);
-    const loadFocusedView = async () => {
-      let cursor: string | null = null;
-      let remainingPages = 20;
-      let latestResult: Awaited<ReturnType<typeof queryView>> | null = null;
-      const records: HubRecordSummary[] = [];
-
-      do {
-        const result = await queryView(accessToken, {
-          view_id: focusedWorkViewId,
-          pagination: {
-            cursor,
-            limit: 200,
-          },
-        });
-        latestResult = result;
-        records.push(...result.records);
-        cursor = result.next_cursor;
-        remainingPages -= 1;
-      } while (cursor && remainingPages > 0);
-
-      if (!latestResult) {
-        return null;
-      }
-
-      return {
-        ...latestResult,
-        records,
-        next_cursor: cursor,
-      };
-    };
-
-    void loadFocusedView()
+    void loadCompleteViewQuery(accessToken, focusedWorkViewId)
       .then((result) => {
         if (!cancelled) {
           setFocusedWorkViewData(result);

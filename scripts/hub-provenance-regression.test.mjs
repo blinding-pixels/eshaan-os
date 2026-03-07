@@ -639,6 +639,14 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         }),
       });
 
+      await expectStatus(apiBaseUrl, readerToken, `/api/hub/records/${fixture.sourceRecordId}`, 403, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: 'Reader renamed pane record',
+          mutation_context_pane_id: fixture.paneId,
+        }),
+      });
+
       const attachDenied = await expectStatus(apiBaseUrl, readerToken, '/api/hub/attachments', 403, {
         method: 'POST',
         body: JSON.stringify({
@@ -686,6 +694,15 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
           values: {},
         }),
       });
+
+      const renamedPaneRecord = await expectOk(apiBaseUrl, ownerToken, `/api/hub/records/${fixture.sourceRecordId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: 'Owner Renamed Pane Record',
+          mutation_context_pane_id: fixture.paneId,
+        }),
+      });
+      assert.equal(renamedPaneRecord.record.title, 'Owner Renamed Pane Record', 'Pane editors should be able to rename pane-origin records');
 
       const ownerAttachment = await expectOk(apiBaseUrl, ownerToken, '/api/hub/attachments', {
         method: 'POST',
@@ -742,6 +759,18 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
           values: {},
         }),
       });
+
+      const renamedProjectOriginRecord = await expectOk(apiBaseUrl, ownerToken, `/api/hub/records/${projectOriginRecord.record_id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: 'Renamed Project Origin Record',
+        }),
+      });
+      assert.equal(
+        renamedProjectOriginRecord.record.title,
+        'Renamed Project Origin Record',
+        'Project-origin records should still update without pane mutation context',
+      );
 
       const projectUpload = await expectOk(apiBaseUrl, ownerToken, '/api/hub/files/upload', {
         method: 'POST',
@@ -955,6 +984,30 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
       const currentEnd = new Date(Date.now() + 20 * 60 * 1000).toISOString();
       const staleStart = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
       const staleEnd = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+      await expectStatus(apiBaseUrl, ownerToken, `/api/hub/projects/${fixture.projectId}/records`, 400, {
+        method: 'POST',
+        body: JSON.stringify({
+          collection_id: fixture.collectionId,
+          title: 'Invalid Structured Event',
+          source_pane_id: fixture.paneId,
+          event_state: {
+            start_dt: currentStart,
+            end_dt: currentStart,
+          },
+        }),
+      });
+
+      await expectStatus(apiBaseUrl, ownerToken, `/api/hub/projects/${fixture.projectId}/events/from-nlp`, 400, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Invalid NLP Event',
+          start_dt: currentEnd,
+          end_dt: currentStart,
+          source_pane_id: fixture.paneId,
+          participants_user_ids: [readerId],
+        }),
+      });
 
       const taskRecordId = await createTaskRecord({
         apiBaseUrl,

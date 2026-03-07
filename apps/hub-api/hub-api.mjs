@@ -1971,9 +1971,21 @@ const requireRecordMutationContext = (projectId, recordId, mutationContextPaneId
   return requirePaneOriginMutationContext(projectId, origin.source_pane_id, mutationContextPaneId, userId);
 };
 
-const isParsableDateTime = (value) => {
+const parseDateTimeMs = (value) => {
   const normalized = asText(value);
-  return Boolean(normalized) && Number.isFinite(Date.parse(normalized));
+  if (!normalized) {
+    return null;
+  }
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+const isParsableDateTime = (value) => parseDateTimeMs(value) !== null;
+
+const hasChronologicalDateTimeRange = (startValue, endValue) => {
+  const startMs = parseDateTimeMs(startValue);
+  const endMs = parseDateTimeMs(endValue);
+  return startMs !== null && endMs !== null && endMs > startMs;
 };
 
 const timelineRecord = (row) => ({
@@ -4172,6 +4184,9 @@ const server = createServer(async (request, response) => {
           if (!isParsableDateTime(start) || !isParsableDateTime(end)) {
             throw new Error('event_state requires parseable ISO datetimes.');
           }
+          if (!hasChronologicalDateTimeRange(start, end)) {
+            throw new Error('event_state requires end_dt to be after start_dt.');
+          }
 
           insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
           upsertEventStateStmt.run(recordId, start, end, asText(eventState.timezone) || 'UTC', asNullableText(eventState.location), timestamp);
@@ -4309,6 +4324,20 @@ const server = createServer(async (request, response) => {
         body = await parseBody(request);
       } catch {
         send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+        return;
+      }
+
+      const mutationContextGate = requireRecordMutationContext(
+        record.project_id,
+        recordId,
+        mutationContextPaneIdFromPayload(body),
+        auth.user.user_id,
+      );
+      if (mutationContextGate?.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
         return;
       }
 
@@ -4921,6 +4950,10 @@ const server = createServer(async (request, response) => {
       }
       if (!isParsableDateTime(startDt) || !isParsableDateTime(endDt)) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'start_dt and end_dt must be parseable ISO datetimes.')));
+        return;
+      }
+      if (!hasChronologicalDateTimeRange(startDt, endDt)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'end_dt must be after start_dt.')));
         return;
       }
 
