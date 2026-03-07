@@ -71,7 +71,7 @@ const startProcess = ({ cwd, scriptPath, env }) => {
       ...process.env,
       ...env,
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
 
   let stderr = '';
@@ -745,6 +745,7 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
 
       assert.ok(createdTask, 'Expected personal task creation response');
       assert.equal(createdTask.origin_kind, 'personal', 'Hub-created task should be personal');
+      assert.equal(createdTask.project_id, null, 'Hub-created task summaries should not expose hidden project ids');
       assert.equal(createdTask.project_name, null, 'Personal task should not expose hidden project name');
       assert.equal(
         liveMessage.task.record_id,
@@ -767,14 +768,14 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
 
       const visibleProjects = await expectOk(apiBaseUrl, ownerToken, '/api/hub/projects', { method: 'GET' });
       assert.equal(
-        visibleProjects.projects.some((project) => project.project_id === createdTask.project_id),
+        visibleProjects.projects.some((project) => project.name === 'Hub'),
         false,
         'Hidden personal task space should stay out of the visible project list',
       );
 
       const ownerMe = await expectOk(apiBaseUrl, ownerToken, '/api/hub/me', { method: 'GET' });
       assert.equal(
-        ownerMe.memberships.some((membership) => membership.project_id === createdTask.project_id),
+        ownerMe.memberships.some((membership) => membership.name === 'Hub'),
         false,
         'Hidden personal task space should stay out of session membership rollups',
       );
@@ -852,6 +853,38 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         homeAfterRemoval.home.tasks.some((task) => task.record_id === removedTaskId),
         false,
         'Hub home should not include tasks from inactive project memberships',
+      );
+    });
+
+    await t.test('member management requires admin access and preserves an active owner', async () => {
+      const membershipFixture = await setupFixture({
+        apiBaseUrl,
+        ownerToken,
+        readerToken,
+        ownerId,
+        readerId,
+        name: 'Member Admin Guard',
+      });
+
+      await expectStatus(apiBaseUrl, readerToken, `/api/hub/projects/${membershipFixture.projectId}/members`, 403, {
+        method: 'POST',
+        body: JSON.stringify({ user_id: ownerId, role: 'member' }),
+      });
+
+      await expectStatus(
+        apiBaseUrl,
+        readerToken,
+        `/api/hub/projects/${membershipFixture.projectId}/members/${ownerId}`,
+        403,
+        { method: 'DELETE' },
+      );
+
+      await expectStatus(
+        apiBaseUrl,
+        ownerToken,
+        `/api/hub/projects/${membershipFixture.projectId}/members/${ownerId}`,
+        409,
+        { method: 'DELETE' },
       );
     });
 

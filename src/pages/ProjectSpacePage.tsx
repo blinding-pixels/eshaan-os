@@ -2233,7 +2233,8 @@ const ProjectSpaceWorkspace = ({
     });
     const hasPaneDestination = destination.includes('/work/');
     const routesToHubTask = destination.startsWith('/projects?task_id=');
-    if (notification.entity_type === 'record' && !hasPaneDestination && !routesToHubTask) {
+    const matchesCurrentProject = notification.project_id === project.project_id;
+    if (notification.entity_type === 'record' && matchesCurrentProject && !hasPaneDestination && !routesToHubTask) {
       void openInspector(notification.entity_id);
       return;
     }

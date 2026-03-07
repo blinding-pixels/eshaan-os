@@ -252,7 +252,7 @@ export interface HubTrackedFile {
 
 export interface HubTaskSummary {
   record_id: string;
-  project_id: string;
+  project_id: string | null;
   project_name: string | null;
   collection_id: string;
   collection_name: string | null;
@@ -1096,7 +1096,7 @@ export const listTimeline = async (
 export const listNotifications = async (
   accessToken: string,
   unreadOnly = false,
-: Promise<HubNotification[]> => {
+): Promise<HubNotification[]> => {
   const data = await hubRequest<{ notifications: HubNotification[] }>(
     accessToken,
     `/api/hub/notifications?unread=${unreadOnly ? '1' : '0'}`,

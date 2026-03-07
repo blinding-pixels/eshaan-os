@@ -1189,6 +1189,11 @@ const projectMembershipRoleStmt = db.prepare(`
   WHERE project_id = ? AND user_id = ? AND active = 1
   LIMIT 1
 `);
+const activeOwnerCountByProjectStmt = db.prepare(`
+  SELECT COUNT(*) AS count
+  FROM project_members
+  WHERE project_id = ? AND role = 'owner' AND active = 1
+`);
 const paneListForProjectStmt = db.prepare(`
   SELECT p.*
   FROM panes p
@@ -1716,6 +1721,14 @@ const ensureProjectMembership = (userId, projectId) => {
   const membership = projectMembershipExistsStmt.get(projectId, userId);
   if (!membership?.ok) {
     return { status: 403, code: 'forbidden', message: 'Project membership required.' };
+  }
+  return null;
+};
+
+const ensureProjectAdminMembership = (userId, projectId) => {
+  const membershipRole = asText(projectMembershipRoleStmt.get(projectId, userId)?.role);
+  if (membershipRole !== 'owner' && membershipRole !== 'admin') {
+    return { status: 403, code: 'forbidden', message: 'Project owner or admin access required.' };
   }
   return null;
 };
@@ -2799,10 +2812,12 @@ const taskOriginRecord = (recordId) => {
   };
 };
 
-const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecordId = null) => ({
+const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecordId = null) => {
+  const originKind = asText(row.task_origin_kind) || 'project';
+  return {
   record_id: row.record_id,
-  project_id: row.project_id,
-  project_name: (asText(row.task_origin_kind) || 'project') === 'personal' ? null : asNullableText(row.project_name),
+  project_id: originKind === 'personal' ? null : row.project_id,
+  project_name: originKind === 'personal' ? null : asNullableText(row.project_name),
   collection_id: row.collection_id,
   collection_name: asNullableText(row.collection_name),
   title: row.title,
@@ -2820,10 +2835,11 @@ const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecord
           user_id: assignment.user_id,
           assigned_at: assignment.assigned_at,
         })),
-  origin_kind: asText(row.task_origin_kind) || 'project',
+  origin_kind: originKind,
   source_view_id: asNullableText(row.task_source_view_id),
   source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, row.record_id),
-});
+  };
+};
 
 const sourcePaneRecord = (row) =>
   row
@@ -3336,7 +3352,7 @@ const server = createServer(async (request, response) => {
       }
 
       const projectId = decodeURIComponent(projectMembersMatch[1]);
-      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      const accessError = ensureProjectAdminMembership(auth.user.user_id, projectId);
       if (accessError) {
         send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
         return;
@@ -3397,9 +3413,15 @@ const server = createServer(async (request, response) => {
 
       const projectId = decodeURIComponent(projectMemberItemMatch[1]);
       const targetUserId = decodeURIComponent(projectMemberItemMatch[2]);
-      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      const accessError = ensureProjectAdminMembership(auth.user.user_id, projectId);
       if (accessError) {
         send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const targetRole = asText(projectMembershipRoleStmt.get(projectId, targetUserId)?.role);
+      if (targetRole === 'owner' && Number(activeOwnerCountByProjectStmt.get(projectId)?.count || 0) <= 1) {
+        send(response, jsonResponse(409, errorEnvelope('last_owner_required', 'Projects must keep at least one active owner.')));
         return;
       }
 
@@ -6727,7 +6749,7 @@ liveWsServer.on('connection', (socket, _request, identity) => {
   hubLiveSocketsByUserId.set(userId, sockets);
   sendLiveMessage(socket, { type: 'ready', user_id: userId });
 
-  socket.on('close', () => {
+  const removeSocket = () => {
     const current = hubLiveSocketsByUserId.get(userId);
     if (!current) {
       return;
@@ -6736,6 +6758,11 @@ liveWsServer.on('connection', (socket, _request, identity) => {
     if (current.size === 0) {
       hubLiveSocketsByUserId.delete(userId);
     }
+  };
+
+  socket.on('close', removeSocket);
+  socket.on('error', () => {
+    removeSocket();
   });
 });
 
