@@ -45,6 +45,12 @@ export interface HubPaneSummary {
   can_edit?: boolean;
 }
 
+export interface HubSourcePaneContext {
+  pane_id: string | null;
+  pane_name: string | null;
+  doc_id: string | null;
+}
+
 export interface HubCollabAuthorization {
   doc_id: string;
   pane_id: string;
@@ -134,6 +140,7 @@ export interface HubRecordSummary {
   title: string;
   fields: Record<string, unknown>;
   updated_at: string;
+  source_pane: HubSourcePaneContext | null;
 }
 
 export interface HubRecordDetail {
@@ -141,6 +148,7 @@ export interface HubRecordDetail {
   project_id: string;
   collection_id: string;
   title: string;
+  source_pane: HubSourcePaneContext | null;
   schema: {
     collection_id: string;
     name: string;
@@ -247,6 +255,7 @@ export interface HubTaskSummary {
     updated_at: string;
   };
   assignments: Array<{ user_id: string; assigned_at: string }>;
+  source_pane: HubSourcePaneContext | null;
 }
 
 export interface HubHomeEvent {
@@ -265,6 +274,7 @@ export interface HubHomeEvent {
     updated_at: string;
   };
   participants: Array<{ user_id: string; role: string | null; added_at: string }>;
+  source_pane: HubSourcePaneContext | null;
 }
 
 const authHeaders = (accessToken: string, hasBody = false): HeadersInit => {
@@ -539,6 +549,7 @@ export const createRecord = async (
   payload: {
     collection_id: string;
     title: string;
+    source_pane_id?: string;
     values?: Record<string, unknown>;
     capability_types?: string[];
     task_state?: Record<string, unknown>;
@@ -577,13 +588,14 @@ export const setRecordValues = async (
   accessToken: string,
   recordId: string,
   values: Record<string, unknown>,
+  options?: { mutation_context_pane_id?: string },
 ): Promise<Record<string, unknown>> => {
   const data = await hubRequest<{ values: Record<string, unknown> }>(
     accessToken,
     `/api/hub/records/${encodeURIComponent(recordId)}/values`,
     {
       method: 'POST',
-      body: JSON.stringify({ values }),
+      body: JSON.stringify({ values, mutation_context_pane_id: options?.mutation_context_pane_id }),
     },
   );
   return data.values;
@@ -592,7 +604,13 @@ export const setRecordValues = async (
 export const addRelation = async (
   accessToken: string,
   recordId: string,
-  payload: { project_id?: string; from_record_id?: string; to_record_id: string; via_field_id: string },
+  payload: {
+    project_id?: string;
+    from_record_id?: string;
+    to_record_id: string;
+    via_field_id: string;
+    mutation_context_pane_id?: string;
+  },
 ): Promise<{
   relation: {
     relation_id: string;
@@ -620,10 +638,23 @@ export const addRelation = async (
   });
 };
 
-export const removeRelation = async (accessToken: string, relationId: string): Promise<void> => {
-  await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/relations/${encodeURIComponent(relationId)}`, {
-    method: 'DELETE',
-  });
+export const removeRelation = async (
+  accessToken: string,
+  relationId: string,
+  options?: { mutation_context_pane_id?: string },
+): Promise<void> => {
+  const params = new URLSearchParams();
+  if (options?.mutation_context_pane_id) {
+    params.set('mutation_context_pane_id', options.mutation_context_pane_id);
+  }
+  const query = params.toString();
+  await hubRequest<{ deleted: boolean }>(
+    accessToken,
+    `/api/hub/relations/${encodeURIComponent(relationId)}${query ? `?${query}` : ''}`,
+    {
+      method: 'DELETE',
+    },
+  );
 };
 
 export interface HubRelationSearchRecord {
@@ -744,6 +775,7 @@ export const createEventFromNlp = async (
   projectId: string,
   payload: {
     pane_id?: string;
+    source_pane_id?: string;
     nlp_fields_json?: Record<string, unknown>;
     title?: string;
     start_dt?: string;
@@ -782,6 +814,7 @@ export const queryCalendar = async (
       updated_at: string;
     };
     participants: Array<{ user_id: string; role: string | null }>;
+    source_pane: HubSourcePaneContext | null;
   }>;
 }> => {
   return hubRequest<{
@@ -797,6 +830,7 @@ export const queryCalendar = async (
         updated_at: string;
       };
       participants: Array<{ user_id: string; role: string | null }>;
+      source_pane: HubSourcePaneContext | null;
     }>;
   }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/calendar?mode=${encodeURIComponent(mode)}`, {
     method: 'GET',
@@ -1141,6 +1175,7 @@ export const uploadFile = async (
     content_base64: string;
     asset_root_id?: string;
     path?: string;
+    mutation_context_pane_id?: string;
     metadata?: Record<string, unknown>;
   },
 ): Promise<{
@@ -1209,6 +1244,7 @@ export const attachFile = async (
     name: string;
     mime_type: string;
     size_bytes: number;
+    mutation_context_pane_id?: string;
     metadata?: Record<string, unknown>;
   },
 ): Promise<{ attachment_id: string }> => {
@@ -1221,10 +1257,23 @@ export const attachFile = async (
   return { attachment_id: data.attachment_id };
 };
 
-export const detachFile = async (accessToken: string, attachmentId: string): Promise<void> => {
-  await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/attachments/${encodeURIComponent(attachmentId)}`, {
-    method: 'DELETE',
-  });
+export const detachFile = async (
+  accessToken: string,
+  attachmentId: string,
+  options?: { mutation_context_pane_id?: string },
+): Promise<void> => {
+  const params = new URLSearchParams();
+  if (options?.mutation_context_pane_id) {
+    params.set('mutation_context_pane_id', options.mutation_context_pane_id);
+  }
+  const query = params.toString();
+  await hubRequest<{ deleted: boolean }>(
+    accessToken,
+    `/api/hub/attachments/${encodeURIComponent(attachmentId)}${query ? `?${query}` : ''}`,
+    {
+      method: 'DELETE',
+    },
+  );
 };
 
 export const listAssetRoots = async (

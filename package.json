@@ -11,6 +11,7 @@
     "test:e2e": "bash scripts/run-playwright-regression.sh",
     "test:e2e:workflow": "bash scripts/run-playwright-workflow.sh",
     "test:nlp": "node --experimental-strip-types --test scripts/calendar-nlp/corpus.test.mjs scripts/calendar-nlp/weekday-semantics.test.mjs scripts/calendar-nlp/enhancements.test.mjs",
+    "test:hub-provenance": "node --experimental-strip-types --test scripts/hub-provenance-regression.test.mjs",
     "parse-cli": "node --experimental-strip-types scripts/calendar-nlp/parse-cli.mjs",
     "lint": "eslint .",
     "check:a11y": "node scripts/check-a11y.mjs",

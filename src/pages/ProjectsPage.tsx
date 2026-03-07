@@ -5,6 +5,7 @@ import { useAuthz } from '../context/AuthzContext';
 import { PageHeader } from '../components/layout/PageHeader';
 import { createHubProject } from '../services/projectsService';
 import { getHubHome } from '../services/hubContractApi';
+import { buildEventDestinationHref, buildNotificationDestinationHref, buildTaskDestinationHref } from '../lib/hubRoutes';
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';
 const PENDING_CAPTURE_DRAFT_KEY = 'hub:pending-project-capture';
@@ -296,7 +297,7 @@ export const ProjectsPage = () => {
               <ul className="mt-3 space-y-2">
                 {homeData.tasks.map((task) => (
                   <li key={task.record_id} className="rounded-panel border border-border-muted p-2">
-                    <Link to={`/projects/${task.project_id}/work`} className="block">
+                    <Link to={buildTaskDestinationHref(task)} className="block">
                       <span className="block text-sm font-medium text-text">{task.title}</span>
                       <span className="mt-1 block text-xs text-muted">
                         {task.project_name || 'Project'} · {task.task_state.status}
@@ -320,7 +321,7 @@ export const ProjectsPage = () => {
               <ul className="mt-3 space-y-2">
                 {homeData.events.map((event) => (
                   <li key={event.record_id} className="rounded-panel border border-border-muted p-2">
-                    <Link to={`/projects/${event.project_id}/overview?view=calendar`} className="block">
+                    <Link to={buildEventDestinationHref(event)} className="block">
                       <span className="block text-sm font-medium text-text">{event.title}</span>
                       <span className="mt-1 block text-xs text-muted">
                         {event.project_name || 'Project'} · {formatDateTime(event.event_state.start_dt)}
@@ -343,7 +344,14 @@ export const ProjectsPage = () => {
               <ul className="mt-3 space-y-2">
                 {homeData.notifications.map((notification) => (
                   <li key={notification.notification_id} className="rounded-panel border border-border-muted p-2">
-                    <Link to={`/projects/${notification.project_id}/work`} className="block">
+                    <Link
+                      to={buildNotificationDestinationHref({
+                        projectId: notification.project_id || null,
+                        payload: notification.payload || {},
+                        fallbackHref: notification.project_id ? `/projects/${notification.project_id}/work` : '/projects',
+                      })}
+                      className="block"
+                    >
                       <span className="block text-sm font-medium capitalize text-text">{notification.reason.replace(/_/g, ' ')}</span>
                       <span className="mt-1 block text-xs text-muted">
                         {typeof notification.payload?.message === 'string' ? notification.payload.message : 'Project activity'}

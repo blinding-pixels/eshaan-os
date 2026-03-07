@@ -62,6 +62,7 @@ import {
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
+import { buildNotificationDestinationHref, buildPaneContextHref } from '../lib/hubRoutes';
 import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import {
   Dialog,
@@ -151,6 +152,7 @@ interface CalendarEventSummary {
     updated_at: string;
   };
   participants: Array<{ user_id: string; role: string | null }>;
+  source_pane: { pane_id: string | null; pane_name: string | null; doc_id: string | null } | null;
 }
 
 interface TableSchema {
@@ -405,6 +407,18 @@ const readFocusNodeKeyFromLocationState = (state: unknown): string | null => {
   const trimmed = focusNodeKey.trim();
   return trimmed.length > 0 ? trimmed : null;
 };
+
+const readFocusNodeKeyFromSearchParams = (params: URLSearchParams): string | null => {
+  const value = params.get('focus_node_key');
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const paneCanEditForUser = (pane: HubPaneSummary | null | undefined, userId: string): boolean =>
+  Boolean(pane && (pane.can_edit ?? pane.members.some((member) => member.user_id === userId)));
 
 const relationFieldTargetCollectionId = (config: Record<string, unknown>): string | null => {
   const directTarget = config.target_collection_id;
@@ -726,6 +740,7 @@ const ProjectSpaceWorkspace = ({
   const [projectTasks, setProjectTasks] = useState<HubTaskSummary[]>([]);
 
   const [inspectorRecordId, setInspectorRecordId] = useState<string | null>(null);
+  const [inspectorMutationPaneId, setInspectorMutationPaneId] = useState<string | null>(null);
   const [inspectorRecord, setInspectorRecord] = useState<HubRecordDetail | null>(null);
   const [inspectorLoading, setInspectorLoading] = useState(false);
   const [inspectorError, setInspectorError] = useState<string | null>(null);
@@ -850,11 +865,11 @@ const ProjectSpaceWorkspace = ({
     [paneId, panes],
   );
   const editablePanes = useMemo(
-    () => panes.filter((pane) => pane.can_edit ?? pane.members.some((member) => member.user_id === sessionUserId)),
+    () => panes.filter((pane) => paneCanEditForUser(pane, sessionUserId)),
     [panes, sessionUserId],
   );
   const readOnlyPanes = useMemo(
-    () => panes.filter((pane) => !(pane.can_edit ?? pane.members.some((member) => member.user_id === sessionUserId))),
+    () => panes.filter((pane) => !paneCanEditForUser(pane, sessionUserId)),
     [panes, sessionUserId],
   );
   const filteredReadOnlyPanes = useMemo(() => {
@@ -865,8 +880,16 @@ const ProjectSpaceWorkspace = ({
     return readOnlyPanes.filter((pane) => pane.name.toLowerCase().includes(query));
   }, [otherPaneQuery, readOnlyPanes]);
   const activePaneCanEdit = useMemo(
-    () => (activePane ? (activePane.can_edit ?? activePane.members.some((member) => member.user_id === sessionUserId)) : false),
+    () => paneCanEditForUser(activePane, sessionUserId),
     [activePane, sessionUserId],
+  );
+  const inspectorMutationPane = useMemo(
+    () => (inspectorMutationPaneId ? panes.find((pane) => pane.pane_id === inspectorMutationPaneId) || null : null),
+    [inspectorMutationPaneId, panes],
+  );
+  const inspectorMutationPaneCanEdit = useMemo(
+    () => paneCanEditForUser(inspectorMutationPane, sessionUserId),
+    [inspectorMutationPane, sessionUserId],
   );
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
@@ -1031,11 +1054,6 @@ const ProjectSpaceWorkspace = ({
     }
   }, [accessToken, project.project_id, calendarMode]);
 
-  const refreshProjectTasks = useCallback(async () => {
-    const nextTasks = await listProjectTasks(accessToken, project.project_id);
-    setProjectTasks(nextTasks);
-  }, [accessToken, project.project_id]);
-
   const refreshDocComments = useCallback(async () => {
     if (!activePaneDocId) {
       setDocComments([]);
@@ -1117,13 +1135,16 @@ const ProjectSpaceWorkspace = ({
     if (!activePaneDocId) {
       return;
     }
-    const focusNodeKey = readFocusNodeKeyFromLocationState(location.state);
+    const focusNodeKey = readFocusNodeKeyFromLocationState(location.state) || readFocusNodeKeyFromSearchParams(searchParams);
     if (!focusNodeKey) {
       return;
     }
     setPendingDocFocusNodeKey(focusNodeKey);
-    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
-  }, [activePaneDocId, location.pathname, location.search, location.state, navigate]);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('focus_node_key');
+    const query = nextParams.toString();
+    navigate(query ? `${location.pathname}?${query}` : location.pathname, { replace: true, state: null });
+  }, [activePaneDocId, location.pathname, location.state, navigate, searchParams]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1169,10 +1190,6 @@ const ProjectSpaceWorkspace = ({
   }, [refreshCalendar]);
 
   useEffect(() => {
-    void refreshProjectTasks();
-  }, [refreshProjectTasks]);
-
-  useEffect(() => {
     void refreshDocComments();
   }, [refreshDocComments]);
 
@@ -1212,9 +1229,11 @@ const ProjectSpaceWorkspace = ({
     };
   }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
 
-  const openInspector = useCallback(async (recordId: string) => {
+  const openInspector = useCallback(async (recordId: string, options?: { mutationPaneId?: string | null }) => {
     const reqVer = ++inspectorRequestVersionRef.current;
+    const mutationPaneId = options?.mutationPaneId ?? (activeTab === 'work' ? activePane?.pane_id || null : null);
     setInspectorRecordId(recordId);
+    setInspectorMutationPaneId(mutationPaneId);
     setInspectorLoading(true);
     setInspectorError(null);
     setInspectorBacklinksLoading(true);
@@ -1263,11 +1282,12 @@ const ProjectSpaceWorkspace = ({
         setInspectorBacklinksLoading(false);
       }
     }
-  }, [accessToken, project.project_id]);
+  }, [accessToken, activePane?.pane_id, activeTab, project.project_id]);
 
   const closeInspector = () => {
     inspectorRequestVersionRef.current += 1;
     setInspectorRecordId(null);
+    setInspectorMutationPaneId(null);
     setInspectorRecord(null);
     setInspectorCommentText('');
     setInspectorBacklinks([]);
@@ -1280,6 +1300,14 @@ const ProjectSpaceWorkspace = ({
   const createAndOpenCaptureRecord = useCallback(
     async (intent: string | null, seedText?: string) => {
       if (quickCaptureInFlightRef.current) {
+        return false;
+      }
+      if (!activePane) {
+        setPaneMutationError('Open a pane before creating structured work.');
+        return false;
+      }
+      if (!activePaneCanEdit) {
+        setPaneMutationError('Read-only pane. Only pane editors can create pane-originated structured work.');
         return false;
       }
       if (collections.length === 0) {
@@ -1300,6 +1328,7 @@ const ProjectSpaceWorkspace = ({
         created = await createRecord(accessToken, project.project_id, {
           collection_id: targetCollection.collection_id,
           title: captureTitleFromSeed(seedText, intent),
+          source_pane_id: activePane.pane_id,
           ...(intent === 'project-task'
             ? {
                 capability_types: ['task'],
@@ -1326,7 +1355,7 @@ const ProjectSpaceWorkspace = ({
       }
       return true;
     },
-    [accessToken, collections, openInspector, project.project_id, refreshViewsAndRecords],
+    [accessToken, activePane, activePaneCanEdit, collections, openInspector, project.project_id, refreshViewsAndRecords],
   );
 
   useEffect(() => {
@@ -1632,7 +1661,7 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setInspectorError('Read-only pane. Only pane editors can change record fields.');
       return;
     }
@@ -1641,7 +1670,7 @@ const ProjectSpaceWorkspace = ({
     try {
       await setRecordValues(accessToken, inspectorRecord.record_id, {
         [fieldId]: rawValue,
-      });
+      }, { mutation_context_pane_id: inspectorMutationPaneId });
       const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
       setInspectorRecord(refreshed);
       await refreshViewsAndRecords();
@@ -1694,7 +1723,7 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setRelationMutationError('Read-only pane. Only pane editors can change relations.');
       return;
     }
@@ -1707,6 +1736,7 @@ const ProjectSpaceWorkspace = ({
         from_record_id: recordId,
         to_record_id: payload.to_record_id,
         via_field_id: payload.via_field_id,
+        mutation_context_pane_id: inspectorMutationPaneId,
       });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
@@ -1739,7 +1769,7 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setRelationMutationError('Read-only pane. Only pane editors can change relations.');
       return;
     }
@@ -1748,7 +1778,7 @@ const ProjectSpaceWorkspace = ({
     setRelationMutationError(null);
     setRemovingRelationId(relationId);
     try {
-      await removeRelation(accessToken, relationId);
+      await removeRelation(accessToken, relationId, { mutation_context_pane_id: inspectorMutationPaneId });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
       }
@@ -1784,7 +1814,7 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
@@ -1808,6 +1838,7 @@ const ProjectSpaceWorkspace = ({
         mime_type: file.type || 'application/octet-stream',
         content_base64: base64,
         path: 'Uploads',
+        mutation_context_pane_id: inspectorMutationPaneId,
         metadata: {
           scope: 'project',
           attached_entity_type: 'record',
@@ -1828,6 +1859,7 @@ const ProjectSpaceWorkspace = ({
         name: uploaded.file.name,
         mime_type: uploaded.file.mime_type,
         size_bytes: uploaded.file.size_bytes,
+        mutation_context_pane_id: inspectorMutationPaneId,
         metadata: {},
       });
       if (inspectorRequestVersionRef.current !== requestVersion) {
@@ -1860,7 +1892,7 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
@@ -1868,7 +1900,7 @@ const ProjectSpaceWorkspace = ({
     const recordId = inspectorRecord.record_id;
     setInspectorError(null);
     try {
-      await detachFile(accessToken, attachmentId);
+      await detachFile(accessToken, attachmentId, { mutation_context_pane_id: inspectorMutationPaneId });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
       }
@@ -1900,7 +1932,7 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
@@ -1924,21 +1956,22 @@ const ProjectSpaceWorkspace = ({
       name: options?.name || attachment.name,
       mime_type: attachment.mime_type,
       size_bytes: attachment.size_bytes,
+      mutation_context_pane_id: inspectorMutationPaneId,
       metadata: options?.metadata || attachment.metadata || {},
     });
     if (inspectorRequestVersionRef.current !== requestVersion) {
       try {
-        await detachFile(accessToken, attached.attachment_id);
+        await detachFile(accessToken, attached.attachment_id, { mutation_context_pane_id: inspectorMutationPaneId });
       } catch {
         // Best-effort rollback for stale inspector state.
       }
       return;
     }
     try {
-      await detachFile(accessToken, attachmentId);
+      await detachFile(accessToken, attachmentId, { mutation_context_pane_id: inspectorMutationPaneId });
     } catch (error) {
       try {
-        await detachFile(accessToken, attached.attachment_id);
+        await detachFile(accessToken, attached.attachment_id, { mutation_context_pane_id: inspectorMutationPaneId });
       } catch {
         throw new Error('Failed to update attachment and roll back the replacement copy.');
       }
@@ -1966,7 +1999,7 @@ const ProjectSpaceWorkspace = ({
     if (!trimmed || !inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
@@ -1989,7 +2022,7 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
-    if (!activePaneCanEdit) {
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
       setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
@@ -2110,6 +2143,20 @@ const ProjectSpaceWorkspace = ({
   const onResolveDocComment = async (commentId: string, nextStatus: 'open' | 'resolved') => {
     await setCommentStatus(accessToken, commentId, nextStatus);
     await refreshDocComments();
+  };
+
+  const onOpenNotification = (notification: (typeof notifications)[number]) => {
+    const destination = buildNotificationDestinationHref({
+      projectId: notification.project_id || null,
+      payload: notification.payload || {},
+      fallbackHref: notification.project_id ? `/projects/${notification.project_id}/work` : '/projects',
+    });
+    const hasPaneDestination = destination.includes('/work/');
+    if (notification.entity_type === 'record' && !hasPaneDestination) {
+      void openInspector(notification.entity_id);
+      return;
+    }
+    navigate(destination);
   };
 
   const onMarkNotificationRead = async (notificationId: string) => {
@@ -2590,6 +2637,10 @@ const ProjectSpaceWorkspace = ({
 
   const onMoveKanbanRecord = useCallback(
     async (viewId: string, recordId: string, nextGroup: string) => {
+      if (!activePane?.pane_id) {
+        setRecordsError('Open an editable pane before moving cards.');
+        return;
+      }
       const groupFieldId = kanbanRuntimeByViewId[viewId]?.groupFieldId;
       if (!groupFieldId) {
         return;
@@ -2598,7 +2649,7 @@ const ProjectSpaceWorkspace = ({
         const nextGroupValue = nextGroup === KANBAN_UNASSIGNED_ID ? null : nextGroup || null;
         await setRecordValues(accessToken, recordId, {
           [groupFieldId]: nextGroupValue,
-        });
+        }, { mutation_context_pane_id: activePane.pane_id });
         await refreshViewsAndRecords();
         const nextTimeline = await listTimeline(accessToken, project.project_id);
         setTimeline(nextTimeline);
@@ -2606,7 +2657,7 @@ const ProjectSpaceWorkspace = ({
         setRecordsError(error instanceof Error ? error.message : 'Failed to move kanban card.');
       }
     },
-    [accessToken, kanbanRuntimeByViewId, project.project_id, refreshViewsAndRecords, setTimeline],
+    [accessToken, activePane?.pane_id, kanbanRuntimeByViewId, project.project_id, refreshViewsAndRecords, setTimeline],
   );
 
   const paneFiles = useMemo(() => {
@@ -3591,15 +3642,17 @@ const ProjectSpaceWorkspace = ({
                       : `Entity ${notification.entity_type}:${notification.entity_id}`}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {notification.entity_type === 'record' ? (
-                      <button
-                        type="button"
-                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                        onClick={() => void openInspector(notification.entity_id)}
-                      >
-                        Open record
-                      </button>
-                    ) : null}
+                    <button
+                      type="button"
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => onOpenNotification(notification)}
+                    >
+                      {typeof notification.payload?.source_pane_id === 'string' && notification.payload.source_pane_id.trim()
+                        ? 'Open source pane'
+                        : notification.entity_type === 'record'
+                          ? 'Open record'
+                          : 'Open notification'}
+                    </button>
                     {!notification.read_at ? (
                       <button
                         type="button"
@@ -3694,8 +3747,33 @@ const ProjectSpaceWorkspace = ({
               <section className="rounded-panel border border-border-muted p-3">
                 <h3 className="text-sm font-semibold text-primary">{inspectorRecord.title}</h3>
                 <p className="mt-1 text-xs text-muted">Collection: {inspectorRecord.schema?.name || inspectorRecord.collection_id}</p>
-                {!activePaneCanEdit ? (
-                  <p className="mt-2 text-xs text-muted">Read-only pane. You can review this record and add comments, but only pane editors can change fields, attachments, or relations.</p>
+                {inspectorRecord.source_pane?.pane_id ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                    <span>Origin: {inspectorRecord.source_pane.pane_name || inspectorRecord.source_pane.pane_id}</span>
+                    <button
+                      type="button"
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => {
+                        navigate(
+                          buildPaneContextHref({
+                            projectId: project.project_id,
+                            sourcePane: inspectorRecord.source_pane,
+                            fallbackHref: `/projects/${project.project_id}/work`,
+                          }),
+                        );
+                      }}
+                    >
+                      Open source pane
+                    </button>
+                  </div>
+                ) : null}
+                {!inspectorMutationPaneCanEdit ? (
+                  <p className="mt-2 text-xs text-muted">
+                    {inspectorMutationPane?.pane_id
+                      ? `Opened in read-only pane ${inspectorMutationPane.pane_name || inspectorMutationPane.pane_id}.`
+                      : 'Opened outside a pane edit context.'}{' '}
+                    You can review this record and add comments, but only pane editors can change fields, attachments, or relations.
+                  </p>
                 ) : null}
                 <div className="mt-2 space-y-2">
                   {inspectorRecord.schema?.fields.map((field) => (
@@ -3703,10 +3781,10 @@ const ProjectSpaceWorkspace = ({
                       {field.name}
                       <input
                         defaultValue={String(inspectorRecord.values[field.field_id] || '')}
-                        disabled={!activePaneCanEdit}
+                        disabled={!inspectorMutationPaneCanEdit}
                         className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-sm text-text"
                         onBlur={(event) => {
-                          if (activePaneCanEdit) {
+                          if (inspectorMutationPaneCanEdit) {
                             void onSaveRecordField(field.field_id, event.target.value);
                           }
                         }}
@@ -3756,7 +3834,7 @@ const ProjectSpaceWorkspace = ({
                           inspectorRecord.attachments.find((attachment) => attachment.attachment_id === selectedAttachmentId)?.proxy_url || ''
                         }
                         panes={panes.map((pane) => ({ id: pane.pane_id, name: pane.name }))}
-                        readOnly={!activePaneCanEdit}
+                        readOnly={!inspectorMutationPaneCanEdit}
                         onRename={(nextName) => {
                           void onRenameInspectorAttachment(selectedAttachmentId, nextName);
                         }}
@@ -3780,7 +3858,7 @@ const ProjectSpaceWorkspace = ({
                 ) : (
                   <p className="mt-2 text-sm text-muted">No attachments yet.</p>
                 )}
-                {activePaneCanEdit ? (
+                {inspectorMutationPaneCanEdit ? (
                   <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={onAttachFile}>
                     <input name="attachment-file" type="file" className="text-xs text-muted" aria-label="Attach file" />
                     <button
@@ -3805,7 +3883,7 @@ const ProjectSpaceWorkspace = ({
                 incoming={inspectorRecord.relations.incoming}
                 removingRelationId={removingRelationId}
                 mutationError={relationMutationError}
-                readOnly={!activePaneCanEdit}
+                readOnly={!inspectorMutationPaneCanEdit}
                 onAddRelation={onAddRelation}
                 onRemoveRelation={onRemoveRelation}
               />

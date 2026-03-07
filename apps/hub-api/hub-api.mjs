@@ -938,6 +938,23 @@ const ensureRelationUniqueEdgeIndex = () => {
 
 ensureRelationUniqueEdgeIndex();
 
+const ensureRecordProvenanceSchema = () => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS record_provenance (
+      record_id TEXT PRIMARY KEY,
+      source_pane_id TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE CASCADE,
+      FOREIGN KEY(created_by) REFERENCES users(user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_record_provenance_source_pane ON record_provenance(source_pane_id, record_id);
+  `);
+};
+
+ensureRecordProvenanceSchema();
+
 const newId = (prefix) => `${prefix}_${randomUUID()}`;
 
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
@@ -1074,6 +1091,10 @@ const recordsByCollectionStmt = db.prepare(`
 const insertRecordStmt = db.prepare(`
   INSERT INTO records (record_id, project_id, collection_id, title, created_by, created_at, updated_at, archived_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+`);
+const insertRecordProvenanceStmt = db.prepare(`
+  INSERT OR REPLACE INTO record_provenance (record_id, source_pane_id, created_by, created_at)
+  VALUES (?, ?, ?, ?)
 `);
 const updateRecordStmt = db.prepare(`
   UPDATE records
@@ -1326,6 +1347,21 @@ const attachmentsByEntityStmt = db.prepare(`
   ORDER BY ea.created_at DESC
 `);
 const attachmentByIdStmt = db.prepare('SELECT * FROM entity_attachments WHERE attachment_id = ?');
+const recordSourcePaneByRecordStmt = db.prepare(`
+  SELECT rp.record_id, rp.source_pane_id AS pane_id, p.name AS pane_name, d.doc_id
+  FROM record_provenance rp
+  JOIN panes p ON p.pane_id = rp.source_pane_id
+  LEFT JOIN docs d ON d.pane_id = p.pane_id
+  WHERE rp.record_id = ?
+  LIMIT 1
+`);
+const docSourcePaneByDocStmt = db.prepare(`
+  SELECT d.doc_id, p.pane_id, p.name AS pane_name
+  FROM docs d
+  JOIN panes p ON p.pane_id = d.pane_id
+  WHERE d.doc_id = ?
+  LIMIT 1
+`);
 const defaultAssetRootByProjectStmt = db.prepare(`
   SELECT *
   FROM asset_roots
@@ -1566,6 +1602,67 @@ const requireDocEditable = (docId, userId) => {
   return docGate;
 };
 
+const requireEditablePaneInProject = (
+  projectId,
+  paneId,
+  userId,
+  {
+    required = true,
+    fieldName = 'pane_id',
+    missingMessage = 'Only pane editors can make this change.',
+    forbiddenMessage = 'Only pane editors can make this change.',
+  } = {},
+) => {
+  const normalizedPaneId = asText(paneId);
+  if (!normalizedPaneId) {
+    if (!required) {
+      return { pane_id: null, project_id: projectId };
+    }
+    return {
+      error: {
+        status: 403,
+        code: 'pane_edit_required',
+        message: missingMessage,
+      },
+    };
+  }
+
+  const paneGate = requirePaneMember(normalizedPaneId, userId);
+  if (paneGate.error) {
+    if (paneGate.error.status === 403) {
+      return {
+        error: {
+          status: 403,
+          code: 'pane_edit_required',
+          message: forbiddenMessage,
+        },
+      };
+    }
+    return paneGate;
+  }
+
+  if (paneGate.project_id !== projectId) {
+    return {
+      error: {
+        status: 400,
+        code: 'invalid_input',
+        message: `${fieldName} must belong to the same project.`,
+      },
+    };
+  }
+
+  return paneGate;
+};
+
+const requireMutationContextPane = (projectId, paneId, userId) =>
+  requireEditablePaneInProject(projectId, paneId, userId, {
+    fieldName: 'mutation_context_pane_id',
+    missingMessage: 'Open this item from an editable pane to make this change.',
+    forbiddenMessage: 'Only editors of this pane can make this change.',
+  });
+
+const mutationContextPaneIdFromPayload = (payload) => asText(payload?.mutation_context_pane_id);
+
 const timelineRecord = (row) => ({
   timeline_event_id: row.timeline_event_id,
   project_id: row.project_id,
@@ -1610,7 +1707,8 @@ const createNotification = ({ projectId, userId, reason, entityType, entityId, p
   if (!notificationReasonSet.has(reason)) {
     return;
   }
-  insertNotificationStmt.run(newId('ntf'), projectId, userId, reason, entityType, entityId, toJson(payload), nowIso());
+  const routedPayload = withSourcePanePayload(entityType, entityId, payload);
+  insertNotificationStmt.run(newId('ntf'), projectId, userId, reason, entityType, entityId, toJson(routedPayload), nowIso());
 };
 
 const collabTicketStore = new Map();
@@ -1767,12 +1865,13 @@ const recordValuesMap = (recordId) => {
   return map;
 };
 
-const recordSummary = (record) => ({
+const recordSummary = (record, sourcePaneByRecordId = null) => ({
   record_id: record.record_id,
   collection_id: record.collection_id,
   title: record.title,
   fields: recordValuesMap(record.record_id),
   updated_at: record.updated_at,
+  source_pane: sourcePaneByRecordId?.get(record.record_id) || recordSourcePane(record.record_id),
 });
 
 const recordDetail = (record) => {
@@ -1862,6 +1961,7 @@ const recordDetail = (record) => {
     project_id: record.project_id,
     collection_id: record.collection_id,
     title: record.title,
+    source_pane: recordSourcePane(record.record_id),
     schema,
     values,
     capabilities: {
@@ -2079,6 +2179,7 @@ const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, ment
           mention_id: mentionId,
           source_entity_type: sourceEntityType,
           source_entity_id: sourceEntityId,
+          source_node_key: asText(mention.context?.nodeKey) || null,
         },
       });
     }
@@ -2271,27 +2372,40 @@ const loadAssignmentsByRecordId = (recordIds) => {
     return new Map();
   }
 
-  const placeholders = recordIds.map(() => '?').join(', ');
-  const rows = db.prepare(`
-    SELECT record_id, user_id, assigned_at
-    FROM assignments
-    WHERE record_id IN (${placeholders})
-    ORDER BY assigned_at ASC
-  `).all(...recordIds);
   const byRecordId = new Map();
-  for (const row of rows) {
-    if (!byRecordId.has(row.record_id)) {
-      byRecordId.set(row.record_id, []);
+
+  const uniqueRecordIds = [...new Set(recordIds.map((recordId) => asText(recordId)).filter(Boolean))];
+  const chunkSize = 900;
+
+  for (let index = 0; index < uniqueRecordIds.length; index += chunkSize) {
+    const chunk = uniqueRecordIds.slice(index, index + chunkSize);
+    if (chunk.length === 0) {
+      continue;
     }
-    byRecordId.get(row.record_id).push({
-      user_id: row.user_id,
-      assigned_at: row.assigned_at,
-    });
+
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(`
+      SELECT record_id, user_id, assigned_at
+      FROM assignments
+      WHERE record_id IN (${placeholders})
+      ORDER BY assigned_at ASC
+    `).all(...chunk);
+
+    for (const row of rows) {
+      if (!byRecordId.has(row.record_id)) {
+        byRecordId.set(row.record_id, []);
+      }
+      byRecordId.get(row.record_id).push({
+        user_id: row.user_id,
+        assigned_at: row.assigned_at,
+      });
+    }
   }
+
   return byRecordId;
 };
 
-const taskSummaryRecord = (row, assignmentsByRecordId = null) => ({
+const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecordId = null) => ({
   record_id: row.record_id,
   project_id: row.project_id,
   project_name: asNullableText(row.project_name),
@@ -2311,9 +2425,99 @@ const taskSummaryRecord = (row, assignmentsByRecordId = null) => ({
       user_id: assignment.user_id,
       assigned_at: assignment.assigned_at,
     })),
+  source_pane: sourcePaneByRecordId?.get(row.record_id) || recordSourcePane(row.record_id),
 });
 
-const homeEventRecord = (row) => ({
+const sourcePaneRecord = (row) =>
+  row
+    ? {
+        pane_id: asText(row.pane_id) || null,
+        pane_name: asText(row.pane_name) || null,
+        doc_id: asText(row.doc_id) || null,
+      }
+    : null;
+
+const loadSourcePaneByRecordId = (recordIds) => {
+  if (!Array.isArray(recordIds) || recordIds.length === 0) {
+    return new Map();
+  }
+
+  const byRecordId = new Map();
+  const uniqueRecordIds = [...new Set(recordIds.map((recordId) => asText(recordId)).filter(Boolean))];
+  const chunkSize = 900;
+
+  for (let index = 0; index < uniqueRecordIds.length; index += chunkSize) {
+    const chunk = uniqueRecordIds.slice(index, index + chunkSize);
+    if (chunk.length === 0) {
+      continue;
+    }
+
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(`
+      SELECT rp.record_id, rp.source_pane_id AS pane_id, p.name AS pane_name, d.doc_id
+      FROM record_provenance rp
+      JOIN panes p ON p.pane_id = rp.source_pane_id
+      LEFT JOIN docs d ON d.pane_id = p.pane_id
+      WHERE rp.record_id IN (${placeholders})
+    `).all(...chunk);
+
+    for (const row of rows) {
+      byRecordId.set(row.record_id, sourcePaneRecord(row));
+    }
+  }
+
+  return byRecordId;
+};
+
+const recordSourcePane = (recordId) => sourcePaneRecord(recordSourcePaneByRecordStmt.get(recordId));
+
+const resolveSourcePaneContextForComment = (commentId) => {
+  const comment = commentByIdStmt.get(commentId);
+  if (!comment) {
+    return null;
+  }
+  if (comment.target_entity_type === 'doc') {
+    return sourcePaneRecord(docSourcePaneByDocStmt.get(comment.target_entity_id));
+  }
+  if (comment.target_entity_type === 'record') {
+    return recordSourcePane(comment.target_entity_id);
+  }
+  return null;
+};
+
+const resolveSourcePaneContextForEntity = (entityType, entityId) => {
+  if (entityType === 'record') {
+    return recordSourcePane(entityId);
+  }
+  if (entityType === 'doc') {
+    return sourcePaneRecord(docSourcePaneByDocStmt.get(entityId));
+  }
+  if (entityType === 'comment') {
+    return resolveSourcePaneContextForComment(entityId);
+  }
+  return null;
+};
+
+const withSourcePanePayload = (entityType, entityId, payload = {}) => {
+  const basePayload = parseJsonObject(payload, {});
+  if (basePayload.source_pane_id) {
+    return basePayload;
+  }
+
+  const sourcePane = resolveSourcePaneContextForEntity(entityType, entityId);
+  if (!sourcePane?.pane_id) {
+    return basePayload;
+  }
+
+  return {
+    ...basePayload,
+    source_pane_id: sourcePane.pane_id,
+    source_pane_name: sourcePane.pane_name,
+    source_doc_id: sourcePane.doc_id,
+  };
+};
+
+const homeEventRecord = (row, sourcePaneByRecordId = null) => ({
   record_id: row.record_id,
   project_id: row.project_id,
   project_name: asNullableText(row.project_name),
@@ -2333,6 +2537,7 @@ const homeEventRecord = (row) => ({
     role: participant.role,
     added_at: participant.added_at,
   })),
+  source_pane: sourcePaneByRecordId?.get(row.record_id) || recordSourcePane(row.record_id),
 });
 
 const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) => {
@@ -3244,6 +3449,21 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const sourcePaneId = asText(body.source_pane_id || body.pane_id);
+      if (sourcePaneId) {
+        const sourcePaneGate = requireEditablePaneInProject(projectId, sourcePaneId, auth.user.user_id, {
+          fieldName: 'source_pane_id',
+          forbiddenMessage: 'Only editors of the source pane can create pane-originated records.',
+        });
+        if (sourcePaneGate.error) {
+          send(
+            response,
+            jsonResponse(sourcePaneGate.error.status, errorEnvelope(sourcePaneGate.error.code, sourcePaneGate.error.message)),
+          );
+          return;
+        }
+      }
+
       const recordId = newId('rec');
       const title = asText(body.title) || 'Untitled Record';
       const timestamp = nowIso();
@@ -3251,6 +3471,9 @@ const server = createServer(async (request, response) => {
       db.exec('BEGIN');
       try {
         insertRecordStmt.run(recordId, projectId, collectionId, title, auth.user.user_id, timestamp, timestamp);
+        if (sourcePaneId) {
+          insertRecordProvenanceStmt.run(recordId, sourcePaneId, auth.user.user_id, timestamp);
+        }
 
         const values = parseJsonObject(body.values, {});
         for (const [fieldId, value] of Object.entries(values)) {
@@ -3493,6 +3716,19 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const mutationContextGate = requireMutationContextPane(
+        record.project_id,
+        mutationContextPaneIdFromPayload(body),
+        auth.user.user_id,
+      );
+      if (mutationContextGate.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
+        return;
+      }
+
       const values = parseJsonObject(body.values, {});
       const timestamp = nowIso();
       for (const [fieldId, value] of Object.entries(values)) {
@@ -3548,6 +3784,19 @@ const server = createServer(async (request, response) => {
         body = await parseBody(request);
       } catch {
         send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+        return;
+      }
+
+      const mutationContextGate = requireMutationContextPane(
+        fromRecord.project_id,
+        mutationContextPaneIdFromPayload(body),
+        auth.user.user_id,
+      );
+      if (mutationContextGate.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
         return;
       }
 
@@ -3661,6 +3910,18 @@ const server = createServer(async (request, response) => {
       }
       if (requestedProjectId && requestedProjectId !== relation.project_id) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must match relation project.')));
+        return;
+      }
+      const mutationContextGate = requireMutationContextPane(
+        relation.project_id,
+        requestUrl.searchParams.get('mutation_context_pane_id'),
+        auth.user.user_id,
+      );
+      if (mutationContextGate.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
         return;
       }
       const accessError = ensureProjectMembership(auth.user.user_id, relation.project_id);
@@ -3926,6 +4187,7 @@ const server = createServer(async (request, response) => {
       const page = filtered.slice(offset, offset + limit);
       const nextOffset = offset + page.length;
       const nextCursor = nextOffset < filtered.length ? encodeCursorOffset(nextOffset) : null;
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(page.map((record) => record.record_id));
 
       send(
         response,
@@ -3933,7 +4195,7 @@ const server = createServer(async (request, response) => {
           200,
           okEnvelope({
             schema,
-            records: page.map(recordSummary),
+            records: page.map((record) => recordSummary(record, sourcePaneByRecordId)),
             next_cursor: nextCursor,
             view: {
               view_id: view.view_id,
@@ -3979,6 +4241,21 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const sourcePaneId = asText(body.source_pane_id || body.pane_id);
+      if (sourcePaneId) {
+        const sourcePaneGate = requireEditablePaneInProject(projectId, sourcePaneId, auth.user.user_id, {
+          fieldName: 'source_pane_id',
+          forbiddenMessage: 'Only editors of the source pane can create pane-originated events.',
+        });
+        if (sourcePaneGate.error) {
+          send(
+            response,
+            jsonResponse(sourcePaneGate.error.status, errorEnvelope(sourcePaneGate.error.code, sourcePaneGate.error.message)),
+          );
+          return;
+        }
+      }
+
       const eventsCollection = findOrCreateEventsCollection(projectId);
       const timestamp = nowIso();
       const recordId = newId('rec');
@@ -3987,6 +4264,9 @@ const server = createServer(async (request, response) => {
       db.exec('BEGIN');
       try {
         insertRecordStmt.run(recordId, projectId, eventsCollection.collection_id, title, auth.user.user_id, timestamp, timestamp);
+        if (sourcePaneId) {
+          insertRecordProvenanceStmt.run(recordId, sourcePaneId, auth.user.user_id, timestamp);
+        }
         insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
         upsertEventStateStmt.run(recordId, startDt, endDt, timezone, asNullableText(body.location || nlpFields.location), timestamp);
 
@@ -4106,11 +4386,13 @@ const server = createServer(async (request, response) => {
         });
       }
 
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(filtered.map((record) => record.record_id));
       const events = filtered.map((record) => ({
         record_id: record.record_id,
         title: record.title,
         event_state: eventStateByRecordStmt.get(record.record_id),
         participants: participantsByRecordStmt.all(record.record_id).map((row) => ({ user_id: row.user_id, role: row.role })),
+        source_pane: sourcePaneByRecordId.get(record.record_id) || null,
       }));
 
       send(response, jsonResponse(200, okEnvelope({ mode, events })));
@@ -4300,7 +4582,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (comment.target_entity_type === 'doc') {
-        const docGate = requireDocReadable(comment.target_entity_id, auth.user.user_id);
+        const docGate = requireDocEditable(comment.target_entity_id, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4574,7 +4856,8 @@ const server = createServer(async (request, response) => {
 
       const rows = taskRowsByProjectStmt.all(projectId);
       const assignmentsByRecordId = loadAssignmentsByRecordId(rows.map((row) => row.record_id));
-      const tasks = rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId));
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(rows.map((row) => row.record_id));
+      const tasks = rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId, sourcePaneByRecordId));
       send(response, jsonResponse(200, okEnvelope({ tasks })));
       return;
     }
@@ -4593,8 +4876,11 @@ const server = createServer(async (request, response) => {
 
       const taskRows = taskRowsByAssigneeStmt.all(auth.user.user_id, tasksLimit);
       const taskAssignmentsByRecordId = loadAssignmentsByRecordId(taskRows.map((row) => row.record_id));
-      const tasks = taskRows.map((row) => taskSummaryRecord(row, taskAssignmentsByRecordId));
-      const events = eventRowsByParticipantStmt.all(auth.user.user_id, nowIso(), eventsLimit).map(homeEventRecord);
+      const taskSourcePaneByRecordId = loadSourcePaneByRecordId(taskRows.map((row) => row.record_id));
+      const tasks = taskRows.map((row) => taskSummaryRecord(row, taskAssignmentsByRecordId, taskSourcePaneByRecordId));
+      const eventRows = eventRowsByParticipantStmt.all(auth.user.user_id, nowIso(), eventsLimit);
+      const eventSourcePaneByRecordId = loadSourcePaneByRecordId(eventRows.map((row) => row.record_id));
+      const events = eventRows.map((row) => homeEventRecord(row, eventSourcePaneByRecordId));
       const notificationRows = unreadOnly
         ? unreadNotificationsByUserStmt.all(auth.user.user_id, notificationsLimit)
         : notificationsByUserStmt.all(auth.user.user_id, notificationsLimit);
@@ -4675,6 +4961,7 @@ const server = createServer(async (request, response) => {
 
       const requestedScope = asText(metadata.scope);
       const requestedPaneId = asText(metadata.pane_id);
+      const mutationContextPaneId = mutationContextPaneIdFromPayload(body);
       let trackedMetadata = { ...metadata };
       if (requestedScope === 'pane') {
         if (!requestedPaneId) {
@@ -4701,6 +4988,17 @@ const server = createServer(async (request, response) => {
           ...restMetadata,
           scope: 'project',
         };
+      }
+
+      if (requestedScope !== 'pane' && asText(metadata.attached_entity_type) === 'record') {
+        const mutationContextGate = requireMutationContextPane(projectId, mutationContextPaneId, auth.user.user_id);
+        if (mutationContextGate.error) {
+          send(
+            response,
+            jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+          );
+          return;
+        }
       }
 
       let content;
@@ -4866,6 +5164,28 @@ const server = createServer(async (request, response) => {
       const mimeType = asText(body.mime_type) || 'application/octet-stream';
       const sizeBytes = asInteger(body.size_bytes, 0, 0);
       const metadata = parseJsonObject(body.metadata, {});
+      const mutationContextGate = requireMutationContextPane(projectId, mutationContextPaneIdFromPayload(body), auth.user.user_id);
+      if (mutationContextGate.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
+        return;
+      }
+      const targetPaneId = asText(metadata.pane_id);
+      if (targetPaneId) {
+        const targetPaneGate = requireEditablePaneInProject(projectId, targetPaneId, auth.user.user_id, {
+          fieldName: 'metadata.pane_id',
+          forbiddenMessage: 'Only editors of the target pane can attach files there.',
+        });
+        if (targetPaneGate.error) {
+          send(
+            response,
+            jsonResponse(targetPaneGate.error.status, errorEnvelope(targetPaneGate.error.code, targetPaneGate.error.message)),
+          );
+          return;
+        }
+      }
 
       const attachmentId = newId('att');
       insertAttachmentStmt.run(
@@ -4942,6 +5262,34 @@ const server = createServer(async (request, response) => {
       if (!attachment) {
         send(response, jsonResponse(404, errorEnvelope('not_found', 'Attachment not found.')));
         return;
+      }
+      const mutationContextGate = requireMutationContextPane(
+        attachment.project_id,
+        requestUrl.searchParams.get('mutation_context_pane_id'),
+        auth.user.user_id,
+      );
+      if (mutationContextGate.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
+        return;
+      }
+
+      const attachmentMetadata = parseJsonObject(attachment.metadata_json, {});
+      const attachmentPaneId = asText(attachmentMetadata.pane_id);
+      if (attachmentPaneId) {
+        const attachmentPaneGate = requireEditablePaneInProject(attachment.project_id, attachmentPaneId, auth.user.user_id, {
+          fieldName: 'attachment.metadata.pane_id',
+          forbiddenMessage: 'Only editors of the attachment pane can remove this file.',
+        });
+        if (attachmentPaneGate.error) {
+          send(
+            response,
+            jsonResponse(attachmentPaneGate.error.status, errorEnvelope(attachmentPaneGate.error.code, attachmentPaneGate.error.message)),
+          );
+          return;
+        }
       }
 
       const accessError = ensureProjectMembership(auth.user.user_id, attachment.project_id);
