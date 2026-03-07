@@ -55,7 +55,6 @@ import {
   type HubProjectMember,
   type HubRecordDetail,
   type HubRecordSummary,
-  type HubTaskSummary,
   type HubTrackedFile,
   type HubView,
 } from '../services/hubContractApi';
@@ -184,6 +183,7 @@ interface KanbanRuntimeState {
 }
 
 const KANBAN_UNASSIGNED_ID = '__unassigned__';
+const PROJECT_TASK_PAGE_SIZE = 50;
 
 const EMPTY_KANBAN_RUNTIME: KanbanRuntimeState = {
   groups: [],
@@ -737,7 +737,14 @@ const ProjectSpaceWorkspace = ({
   const [calendarMode, setCalendarMode] = useState<'relevant' | 'all'>('relevant');
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventSummary[]>([]);
   const [calendarLoading, setCalendarLoading] = useState(false);
-  const [projectTasks, setProjectTasks] = useState<HubTaskSummary[]>([]);
+  const [projectTasks, setProjectTasks] = useState<Awaited<ReturnType<typeof listProjectTasks>>>({
+    tasks: [],
+    next_cursor: null,
+  });
+  const [projectTasksLoading, setProjectTasksLoading] = useState(false);
+  const [projectTasksLoadingMore, setProjectTasksLoadingMore] = useState(false);
+  const [projectTasksError, setProjectTasksError] = useState<string | null>(null);
+  const projectTasksSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const [inspectorRecordId, setInspectorRecordId] = useState<string | null>(null);
   const [inspectorMutationPaneId, setInspectorMutationPaneId] = useState<string | null>(null);
@@ -915,12 +922,73 @@ const ProjectSpaceWorkspace = ({
     previousOpenedFromPinnedRef.current = openedFromPinned;
   }, [openedFromPinned]);
 
+  useEffect(() => {
+    if (overviewView !== 'tasks' || !projectTasks.next_cursor || projectTasksLoading || projectTasksLoadingMore) {
+      return;
+    }
+    const sentinel = projectTasksSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadProjectTaskPage({ cursor: projectTasks.next_cursor || '', append: true });
+        }
+      },
+      { rootMargin: '240px 0px' },
+    );
+
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+    };
+  }, [loadProjectTaskPage, overviewView, projectTasks.next_cursor, projectTasksLoading, projectTasksLoadingMore]);
+
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
   const inspectorRequestVersionRef = useRef(0);
   const quickCaptureInFlightRef = useRef(false);
+
+  const loadProjectTaskPage = useCallback(
+    async ({ cursor = '', append = false }: { cursor?: string; append?: boolean } = {}) => {
+      if (append) {
+        setProjectTasksLoadingMore(true);
+      } else {
+        setProjectTasksLoading(true);
+      }
+
+      try {
+        const page = await listProjectTasks(accessToken, project.project_id, {
+          limit: PROJECT_TASK_PAGE_SIZE,
+          cursor: cursor || undefined,
+        });
+        setProjectTasks((current) => ({
+          tasks: append ? [...current.tasks, ...page.tasks] : page.tasks,
+          next_cursor: page.next_cursor,
+        }));
+        setProjectTasksError(null);
+      } catch (error) {
+        if (!append) {
+          setProjectTasks({ tasks: [], next_cursor: null });
+        }
+        setProjectTasksError(error instanceof Error ? error.message : 'Failed to load project tasks.');
+        if (!append) {
+          console.warn('[project-space] failed to load project tasks', error);
+        }
+      } finally {
+        if (append) {
+          setProjectTasksLoadingMore(false);
+        } else {
+          setProjectTasksLoading(false);
+        }
+      }
+    },
+    [accessToken, project.project_id],
+  );
 
   const refreshViewsAndRecords = useCallback(async () => {
     setRecordsError(null);
@@ -1028,12 +1096,7 @@ const ProjectSpaceWorkspace = ({
 
       setTableViewDataById(Object.fromEntries(tableEntries));
       setKanbanRuntimeByViewId(Object.fromEntries(kanbanEntries));
-      try {
-        const nextTasks = await listProjectTasks(accessToken, project.project_id);
-        setProjectTasks(nextTasks);
-      } catch (error) {
-        console.warn('[project-space] failed to load project tasks', error);
-      }
+      await loadProjectTaskPage();
     } catch (error) {
       setTableViewDataById({});
       setKanbanRuntimeByViewId({});
@@ -1042,7 +1105,7 @@ const ProjectSpaceWorkspace = ({
       setTableLoading(false);
       setKanbanLoading(false);
     }
-  }, [accessToken, project.project_id]);
+  }, [accessToken, loadProjectTaskPage, project.project_id]);
 
   const refreshCalendar = useCallback(async () => {
     setCalendarLoading(true);
@@ -1329,6 +1392,7 @@ const ProjectSpaceWorkspace = ({
           collection_id: targetCollection.collection_id,
           title: captureTitleFromSeed(seedText, intent),
           source_pane_id: activePane.pane_id,
+          source_view_id: activeTab === 'work' ? focusedWorkViewId || undefined : undefined,
           ...(intent === 'project-task'
             ? {
                 capability_types: ['task'],
@@ -1355,7 +1419,7 @@ const ProjectSpaceWorkspace = ({
       }
       return true;
     },
-    [accessToken, activePane, activePaneCanEdit, collections, openInspector, project.project_id, refreshViewsAndRecords],
+    [accessToken, activePane, activePaneCanEdit, activeTab, collections, focusedWorkViewId, openInspector, project.project_id, refreshViewsAndRecords],
   );
 
   useEffect(() => {
@@ -2877,7 +2941,7 @@ const ProjectSpaceWorkspace = ({
     ],
   );
 
-  const tasksOverviewRows = projectTasks;
+  const tasksOverviewRows = projectTasks.tasks;
 
   const availableRecordTypes = useMemo(() => {
     const names = collections.map((collection) => collection.name.trim()).filter((name) => name.length > 0);
@@ -3082,11 +3146,26 @@ const ProjectSpaceWorkspace = ({
 
           {overviewView === 'tasks' ? (
             <section className="rounded-panel border border-subtle bg-elevated p-4">
-              <h2 className="heading-3 text-primary">Project Tasks</h2>
-              {tasksOverviewRows.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="heading-3 text-primary">Project Tasks</h2>
+                <span className="text-xs text-muted">
+                  {projectTasksLoading && tasksOverviewRows.length === 0
+                    ? 'Loading...'
+                    : `${tasksOverviewRows.length}${projectTasks.next_cursor ? '+' : ''} loaded`}
+                </span>
+              </div>
+              {projectTasksError ? (
+                <p className="mt-2 text-sm text-danger" role="alert">
+                  {projectTasksError}
+                </p>
+              ) : null}
+              {tasksOverviewRows.length === 0 && projectTasksLoading ? (
+                <p className="mt-2 text-sm text-muted">Loading structured tasks...</p>
+              ) : tasksOverviewRows.length === 0 ? (
                 <p className="mt-2 text-sm text-muted">No structured tasks yet. Create a task record from Work or quick capture.</p>
               ) : (
-                <ul className="mt-2 space-y-2">
+                <div className="mt-2 space-y-2">
+                  <ul className="space-y-2">
                   {tasksOverviewRows.map((task) => (
                     <li key={task.record_id} className="rounded-panel border border-border-muted p-2">
                       <button
@@ -3098,12 +3177,16 @@ const ProjectSpaceWorkspace = ({
                         <span className="mt-1 block text-xs text-muted">
                           {task.task_state.status}
                           {task.task_state.priority ? ` · ${task.task_state.priority}` : ''}
+                          {task.origin_kind !== 'project' ? ` · ${task.origin_kind}` : ''}
                           {task.assignments.length > 0 ? ` · ${task.assignments.length} assignee${task.assignments.length === 1 ? '' : 's'}` : ''}
                         </span>
                       </button>
                     </li>
                   ))}
-                </ul>
+                  </ul>
+                  {projectTasksLoadingMore ? <p className="text-xs text-muted">Loading the next task batch...</p> : null}
+                  {projectTasks.next_cursor ? <div ref={projectTasksSentinelRef} className="h-2 w-full" aria-hidden="true" /> : null}
+                </div>
               )}
             </section>
           ) : null}

@@ -955,6 +955,37 @@ const ensureRecordProvenanceSchema = () => {
 
 ensureRecordProvenanceSchema();
 
+const ensureTaskOriginSchema = () => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS task_origins (
+      record_id TEXT PRIMARY KEY,
+      origin_kind TEXT NOT NULL CHECK (origin_kind IN ('pane', 'project', 'personal')),
+      source_pane_id TEXT,
+      source_view_id TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE CASCADE,
+      FOREIGN KEY(created_by) REFERENCES users(user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_origins_source_pane ON task_origins(source_pane_id, record_id);
+    CREATE INDEX IF NOT EXISTS idx_task_origins_origin_kind ON task_origins(origin_kind, record_id);
+    INSERT OR IGNORE INTO task_origins (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
+    SELECT
+      ts.record_id,
+      CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END,
+      rp.source_pane_id,
+      NULL,
+      r.created_by,
+      r.created_at
+    FROM task_state ts
+    JOIN records r ON r.record_id = ts.record_id
+    LEFT JOIN record_provenance rp ON rp.record_id = ts.record_id;
+  `);
+};
+
+ensureTaskOriginSchema();
+
 const newId = (prefix) => `${prefix}_${randomUUID()}`;
 
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
@@ -1095,6 +1126,10 @@ const insertRecordStmt = db.prepare(`
 const insertRecordProvenanceStmt = db.prepare(`
   INSERT OR REPLACE INTO record_provenance (record_id, source_pane_id, created_by, created_at)
   VALUES (?, ?, ?, ?)
+`);
+const insertTaskOriginStmt = db.prepare(`
+  INSERT OR REPLACE INTO task_origins (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
+  VALUES (?, ?, ?, ?, ?, ?)
 `);
 const updateRecordStmt = db.prepare(`
   UPDATE records
@@ -2412,6 +2447,38 @@ const loadAssignmentsByRecordId = (recordIds) => {
   return byRecordId;
 };
 
+const encodeTaskCursor = (row) =>
+  Buffer.from(
+    JSON.stringify({
+      bucket: Number(row.task_sort_bucket) || 0,
+      sort_at: asText(row.task_sort_at),
+      record_id: asText(row.record_id),
+    }),
+  ).toString('base64url');
+
+const decodeTaskCursor = (value) => {
+  const encoded = asText(value);
+  if (!encoded) {
+    return null;
+  }
+  try {
+    const parsed = parseJson(Buffer.from(encoded, 'base64url').toString('utf8'), null);
+    const bucket = Number(parsed?.bucket);
+    const sortAt = asText(parsed?.sort_at);
+    const recordId = asText(parsed?.record_id);
+    if (!Number.isFinite(bucket) || (bucket !== 0 && bucket !== 1) || !sortAt || !recordId) {
+      return null;
+    }
+    return {
+      bucket,
+      sort_at: sortAt,
+      record_id: recordId,
+    };
+  } catch {
+    return null;
+  }
+};
+
 const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecordId = null) => ({
   record_id: row.record_id,
   project_id: row.project_id,
@@ -2432,6 +2499,8 @@ const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecord
       user_id: assignment.user_id,
       assigned_at: assignment.assigned_at,
     })),
+  origin_kind: asText(row.task_origin_kind) || 'project',
+  source_view_id: asNullableText(row.task_source_view_id),
   source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, row.record_id),
 });
 
@@ -2477,6 +2546,86 @@ const loadSourcePaneByRecordId = (recordIds) => {
 };
 
 const recordSourcePane = (recordId) => sourcePaneRecord(recordSourcePaneByRecordStmt.get(recordId));
+
+const loadTaskLensPage = ({ projectId = '', assignedUserId = '', sourcePaneId = '', limit = 50, cursor = '' }) => {
+  const safeLimit = Math.min(Math.max(asInteger(limit, 50, 1, 100), 1), 100);
+  const decodedCursor = decodeTaskCursor(cursor);
+  const taskSortBucketSql = `CASE WHEN ts.completed_at IS NULL THEN 0 ELSE 1 END`;
+  const taskSortAtSql = `COALESCE(ts.updated_at, r.updated_at)`;
+  const params = [];
+  const joins = [
+    'JOIN task_state ts ON ts.record_id = r.record_id',
+    'LEFT JOIN projects p ON p.project_id = r.project_id',
+    'LEFT JOIN collections c ON c.collection_id = r.collection_id',
+    'LEFT JOIN task_origins tor ON tor.record_id = r.record_id',
+    'LEFT JOIN record_provenance rp ON rp.record_id = r.record_id',
+  ];
+  const conditions = ['r.archived_at IS NULL'];
+
+  if (assignedUserId) {
+    joins.push('JOIN assignments a_filter ON a_filter.record_id = r.record_id');
+    conditions.push('a_filter.user_id = ?');
+    params.push(assignedUserId);
+  }
+
+  if (projectId) {
+    conditions.push('r.project_id = ?');
+    params.push(projectId);
+  }
+
+  if (sourcePaneId) {
+    conditions.push('COALESCE(tor.source_pane_id, rp.source_pane_id) = ?');
+    params.push(sourcePaneId);
+  }
+
+  if (decodedCursor) {
+    conditions.push(`(
+      ${taskSortBucketSql} > ?
+      OR (${taskSortBucketSql} = ? AND ${taskSortAtSql} < ?)
+      OR (${taskSortBucketSql} = ? AND ${taskSortAtSql} = ? AND r.record_id < ?)
+    )`);
+    params.push(
+      decodedCursor.bucket,
+      decodedCursor.bucket,
+      decodedCursor.sort_at,
+      decodedCursor.bucket,
+      decodedCursor.sort_at,
+      decodedCursor.record_id,
+    );
+  }
+
+  const rows = db
+    .prepare(`
+      SELECT
+        r.*,
+        p.name AS project_name,
+        c.name AS collection_name,
+        ts.status AS task_status,
+        ts.priority AS task_priority,
+        ts.completed_at AS task_completed_at,
+        ts.updated_at AS task_updated_at,
+        COALESCE(tor.origin_kind, CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END) AS task_origin_kind,
+        tor.source_view_id AS task_source_view_id,
+        ${taskSortBucketSql} AS task_sort_bucket,
+        ${taskSortAtSql} AS task_sort_at
+      FROM records r
+      ${joins.join('\n      ')}
+      WHERE ${conditions.join('\n        AND ')}
+      ORDER BY
+        task_sort_bucket ASC,
+        task_sort_at DESC,
+        r.record_id DESC
+      LIMIT ?
+    `)
+    .all(...params, safeLimit + 1);
+
+  const hasMore = rows.length > safeLimit;
+  const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+  return {
+    rows: pageRows,
+    next_cursor: hasMore ? encodeTaskCursor(pageRows[pageRows.length - 1]) : null,
+  };
+};
 
 const resolveSourcePaneContextForComment = (commentId) => {
   const comment = commentByIdStmt.get(commentId);
@@ -3474,6 +3623,7 @@ const server = createServer(async (request, response) => {
       const recordId = newId('rec');
       const title = asText(body.title) || 'Untitled Record';
       const timestamp = nowIso();
+      const sourceViewId = asNullableText(body.source_view_id);
 
       db.exec('BEGIN');
       try {
@@ -3507,6 +3657,14 @@ const server = createServer(async (request, response) => {
             asText(taskState.status) || 'todo',
             asNullableText(taskState.priority),
             asNullableText(taskState.completed_at),
+            timestamp,
+          );
+          insertTaskOriginStmt.run(
+            recordId,
+            sourcePaneId ? 'pane' : 'project',
+            sourcePaneId || null,
+            sourceViewId,
+            auth.user.user_id,
             timestamp,
           );
         }
@@ -4847,6 +5005,74 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (request.method === 'GET' && pathname === '/api/hub/tasks') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const lens = asText(requestUrl.searchParams.get('lens')) || 'assigned';
+      const projectId = asText(requestUrl.searchParams.get('project_id'));
+      const paneId = asText(requestUrl.searchParams.get('pane_id'));
+      const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 100);
+      const cursor = asText(requestUrl.searchParams.get('cursor'));
+
+      if (!['assigned', 'project', 'pane'].includes(lens)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'lens must be assigned, project, or pane.')));
+        return;
+      }
+
+      if (lens === 'project' || lens === 'pane') {
+        if (!projectId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id is required for project and pane task lenses.')));
+          return;
+        }
+        const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+        if (accessError) {
+          send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+          return;
+        }
+      }
+
+      if (lens === 'assigned' && projectId) {
+        const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+        if (accessError) {
+          send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+          return;
+        }
+      }
+
+      if (lens === 'pane') {
+        if (!paneId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'pane_id is required for the pane task lens.')));
+          return;
+        }
+        const paneGate = requirePaneReadable(paneId, auth.user.user_id);
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (projectId && paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+      }
+
+      const page = loadTaskLensPage({
+        projectId,
+        assignedUserId: lens === 'assigned' ? auth.user.user_id : '',
+        sourcePaneId: lens === 'pane' ? paneId : '',
+        limit,
+        cursor,
+      });
+      const assignmentsByRecordId = loadAssignmentsByRecordId(page.rows.map((row) => row.record_id));
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(page.rows.map((row) => row.record_id));
+      const tasks = page.rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId, sourcePaneByRecordId));
+      send(response, jsonResponse(200, okEnvelope({ tasks, next_cursor: page.next_cursor })));
+      return;
+    }
+
     const projectTasksMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/tasks$/);
     if (projectTasksMatch && request.method === 'GET') {
       const auth = await withAuth(request);
@@ -4861,11 +5087,31 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const rows = taskRowsByProjectStmt.all(projectId);
-      const assignmentsByRecordId = loadAssignmentsByRecordId(rows.map((row) => row.record_id));
-      const sourcePaneByRecordId = loadSourcePaneByRecordId(rows.map((row) => row.record_id));
-      const tasks = rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId, sourcePaneByRecordId));
-      send(response, jsonResponse(200, okEnvelope({ tasks })));
+      const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 100);
+      const cursor = asText(requestUrl.searchParams.get('cursor'));
+      const sourcePaneId = asText(requestUrl.searchParams.get('source_pane_id'));
+      if (sourcePaneId) {
+        const paneGate = requirePaneReadable(sourcePaneId, auth.user.user_id);
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+      }
+
+      const page = loadTaskLensPage({
+        projectId,
+        sourcePaneId,
+        limit,
+        cursor,
+      });
+      const assignmentsByRecordId = loadAssignmentsByRecordId(page.rows.map((row) => row.record_id));
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(page.rows.map((row) => row.record_id));
+      const tasks = page.rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId, sourcePaneByRecordId));
+      send(response, jsonResponse(200, okEnvelope({ tasks, next_cursor: page.next_cursor })));
       return;
     }
 
@@ -4881,10 +5127,13 @@ const server = createServer(async (request, response) => {
       const notificationsLimit = asInteger(requestUrl.searchParams.get('notifications_limit'), 10, 1, 100);
       const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
 
-      const taskRows = taskRowsByAssigneeStmt.all(auth.user.user_id, tasksLimit);
-      const taskAssignmentsByRecordId = loadAssignmentsByRecordId(taskRows.map((row) => row.record_id));
-      const taskSourcePaneByRecordId = loadSourcePaneByRecordId(taskRows.map((row) => row.record_id));
-      const tasks = taskRows.map((row) => taskSummaryRecord(row, taskAssignmentsByRecordId, taskSourcePaneByRecordId));
+      const taskPage = loadTaskLensPage({
+        assignedUserId: auth.user.user_id,
+        limit: tasksLimit,
+      });
+      const taskAssignmentsByRecordId = loadAssignmentsByRecordId(taskPage.rows.map((row) => row.record_id));
+      const taskSourcePaneByRecordId = loadSourcePaneByRecordId(taskPage.rows.map((row) => row.record_id));
+      const tasks = taskPage.rows.map((row) => taskSummaryRecord(row, taskAssignmentsByRecordId, taskSourcePaneByRecordId));
       const eventRows = eventRowsByParticipantStmt.all(auth.user.user_id, nowIso(), eventsLimit);
       const eventSourcePaneByRecordId = loadSourcePaneByRecordId(eventRows.map((row) => row.record_id));
       const events = eventRows.map((row) => homeEventRecord(row, eventSourcePaneByRecordId));
@@ -4893,7 +5142,7 @@ const server = createServer(async (request, response) => {
         : notificationsByUserStmt.all(auth.user.user_id, notificationsLimit);
       const notifications = notificationRows.map(notificationRecord);
 
-      send(response, jsonResponse(200, okEnvelope({ home: { tasks, events, notifications } })));
+      send(response, jsonResponse(200, okEnvelope({ home: { tasks, tasks_next_cursor: taskPage.next_cursor, events, notifications } })));
       return;
     }
 

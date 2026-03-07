@@ -65,10 +65,12 @@ export const ProjectsPage = () => {
   const [homeError, setHomeError] = useState<string | null>(null);
   const [homeData, setHomeData] = useState<{
     tasks: Awaited<ReturnType<typeof getHubHome>>['tasks'];
+    tasks_next_cursor: Awaited<ReturnType<typeof getHubHome>>['tasks_next_cursor'];
     events: Awaited<ReturnType<typeof getHubHome>>['events'];
     notifications: Awaited<ReturnType<typeof getHubHome>>['notifications'];
   }>({
     tasks: [],
+    tasks_next_cursor: null,
     events: [],
     notifications: [],
   });
@@ -109,7 +111,7 @@ export const ProjectsPage = () => {
 
   useEffect(() => {
     if (!accessToken) {
-      setHomeData({ tasks: [], events: [], notifications: [] });
+      setHomeData({ tasks: [], tasks_next_cursor: null, events: [], notifications: [] });
       setHomeError(null);
       setHomeLoading(false);
       return;

@@ -255,7 +255,14 @@ export interface HubTaskSummary {
     updated_at: string;
   };
   assignments: Array<{ user_id: string; assigned_at: string }>;
+  origin_kind: 'pane' | 'project' | 'personal';
+  source_view_id: string | null;
   source_pane: HubSourcePaneContext | null;
+}
+
+export interface HubTaskPage {
+  tasks: HubTaskSummary[];
+  next_cursor: string | null;
 }
 
 export interface HubHomeEvent {
@@ -550,6 +557,7 @@ export const createRecord = async (
     collection_id: string;
     title: string;
     source_pane_id?: string;
+    source_view_id?: string;
     values?: Record<string, unknown>;
     capability_types?: string[];
     task_state?: Record<string, unknown>;
@@ -1090,13 +1098,54 @@ export const listNotifications = async (
   return data.notifications;
 };
 
-export const listProjectTasks = async (accessToken: string, projectId: string): Promise<HubTaskSummary[]> => {
-  const data = await hubRequest<{ tasks: HubTaskSummary[] }>(
+export const listProjectTasks = async (
+  accessToken: string,
+  projectId: string,
+  options?: { limit?: number; cursor?: string; source_pane_id?: string },
+): Promise<HubTaskPage> => {
+  const params = new URLSearchParams();
+  if (typeof options?.limit === 'number') {
+    params.set('limit', String(options.limit));
+  }
+  if (options?.cursor) {
+    params.set('cursor', options.cursor);
+  }
+  if (options?.source_pane_id) {
+    params.set('source_pane_id', options.source_pane_id);
+  }
+  const query = params.toString();
+  return hubRequest<HubTaskPage>(
     accessToken,
-    `/api/hub/projects/${encodeURIComponent(projectId)}/tasks`,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/tasks${query ? `?${query}` : ''}`,
     { method: 'GET' },
   );
-  return data.tasks;
+};
+
+export const queryTasks = async (
+  accessToken: string,
+  options:
+    | { lens: 'project'; project_id: string; limit?: number; cursor?: string; source_pane_id?: string }
+    | { lens: 'assigned'; limit?: number; cursor?: string; project_id?: string }
+    | { lens: 'pane'; project_id: string; pane_id: string; limit?: number; cursor?: string },
+): Promise<HubTaskPage> => {
+  const params = new URLSearchParams();
+  params.set('lens', options.lens);
+  if ('project_id' in options && options.project_id) {
+    params.set('project_id', options.project_id);
+  }
+  if ('pane_id' in options && options.pane_id) {
+    params.set('pane_id', options.pane_id);
+  }
+  if ('source_pane_id' in options && options.source_pane_id) {
+    params.set('source_pane_id', options.source_pane_id);
+  }
+  if (typeof options.limit === 'number') {
+    params.set('limit', String(options.limit));
+  }
+  if (options.cursor) {
+    params.set('cursor', options.cursor);
+  }
+  return hubRequest<HubTaskPage>(accessToken, `/api/hub/tasks?${params.toString()}`, { method: 'GET' });
 };
 
 export const getHubHome = async (
@@ -1104,6 +1153,7 @@ export const getHubHome = async (
   options?: { tasks_limit?: number; events_limit?: number; notifications_limit?: number; unread?: boolean },
 ): Promise<{
   tasks: HubTaskSummary[];
+  tasks_next_cursor: string | null;
   events: HubHomeEvent[];
   notifications: Array<{
     notification_id: string;
@@ -1134,6 +1184,7 @@ export const getHubHome = async (
   const data = await hubRequest<{
     home: {
       tasks: HubTaskSummary[];
+      tasks_next_cursor: string | null;
       events: HubHomeEvent[];
       notifications: Array<{
         notification_id: string;

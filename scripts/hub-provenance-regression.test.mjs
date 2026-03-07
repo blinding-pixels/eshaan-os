@@ -248,7 +248,7 @@ const createTaskRecord = async ({ apiBaseUrl, ownerToken, projectId, collectionI
     body: JSON.stringify({
       collection_id: collectionId,
       title,
-      source_pane_id: paneId,
+      ...(paneId ? { source_pane_id: paneId } : {}),
       task_state: {
         status: 'todo',
         priority: 'high',
@@ -627,6 +627,15 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         assigneeUserIds: [readerId],
         title: 'Pane Task',
       });
+      const projectTaskRecordId = await createTaskRecord({
+        apiBaseUrl,
+        ownerToken,
+        projectId: fixture.projectId,
+        collectionId: fixture.collectionId,
+        paneId: '',
+        assigneeUserIds: [],
+        title: 'Project Task',
+      });
 
       const eventRecordId = await createEventRecord({
         apiBaseUrl,
@@ -655,7 +664,23 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
 
       const projectTasks = await expectOk(apiBaseUrl, readerToken, `/api/hub/projects/${fixture.projectId}/tasks`, { method: 'GET' });
       const projectTask = projectTasks.tasks.find((task) => task.record_id === taskRecordId);
+      const projectOriginTask = projectTasks.tasks.find((task) => task.record_id === projectTaskRecordId);
       assert.equal(projectTask?.source_pane?.pane_id, fixture.paneId, 'Project overview tasks should preserve source pane');
+      assert.equal(projectTask?.origin_kind, 'pane', 'Pane task should retain pane origin');
+      assert.equal(projectOriginTask?.origin_kind, 'project', 'Project task should retain project origin');
+      assert.equal(projectOriginTask?.source_pane, null, 'Project task should not synthesize pane provenance');
+
+      const projectLens = await expectOk(
+        apiBaseUrl,
+        readerToken,
+        `/api/hub/tasks?lens=project&project_id=${fixture.projectId}&limit=10`,
+        { method: 'GET' },
+      );
+      assert.equal(projectLens.tasks.some((task) => task.record_id === taskRecordId), true, 'Project lens should include pane-originated tasks');
+      assert.equal(projectLens.tasks.some((task) => task.record_id === projectTaskRecordId), true, 'Project lens should include project-originated tasks');
+
+      const assignedLens = await expectOk(apiBaseUrl, readerToken, '/api/hub/tasks?lens=assigned&limit=10', { method: 'GET' });
+      assert.equal(assignedLens.tasks.some((task) => task.record_id === taskRecordId), true, 'Assigned lens should filter the same master task list');
 
       const projectCalendar = await expectOk(
         apiBaseUrl,
@@ -730,8 +755,26 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
         userId: readerId,
         count: 1_050,
       });
-      const bulkTasks = await expectOk(apiBaseUrl, readerToken, `/api/hub/projects/${fixture.projectId}/tasks`, { method: 'GET' });
-      assert.ok(bulkTasks.tasks.length >= 1_051, 'Task loading should remain safe for large assignment sets');
+      let bulkCursor = '';
+      let bulkCount = 0;
+      let bulkPages = 0;
+      do {
+        const bulkTasks = await expectOk(
+          apiBaseUrl,
+          readerToken,
+          `/api/hub/projects/${fixture.projectId}/tasks?limit=50${bulkCursor ? `&cursor=${encodeURIComponent(bulkCursor)}` : ''}`,
+          { method: 'GET' },
+        );
+        bulkCount += bulkTasks.tasks.length;
+        bulkPages += 1;
+        if (bulkPages === 1) {
+          assert.equal(bulkTasks.tasks.length, 50, 'Project tasks should stream in fixed-size pages');
+          assert.ok(bulkTasks.next_cursor, 'Project tasks should expose a next cursor while more results remain');
+        }
+        bulkCursor = bulkTasks.next_cursor || '';
+      } while (bulkCursor && bulkPages < 30);
+
+      assert.ok(bulkCount >= 1_052, 'Paginated project task loading should safely traverse large task sets');
     });
   } finally {
     await Promise.allSettled([
