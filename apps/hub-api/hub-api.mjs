@@ -1177,6 +1177,71 @@ const relationSearchRecordsStmt = db.prepare(`
   ORDER BY r.updated_at DESC
   LIMIT ?
 `);
+const taskRowsByProjectStmt = db.prepare(`
+  SELECT
+    r.*,
+    c.name AS collection_name,
+    ts.status AS task_status,
+    ts.priority AS task_priority,
+    ts.completed_at AS task_completed_at,
+    ts.updated_at AS task_updated_at
+  FROM records r
+  JOIN task_state ts ON ts.record_id = r.record_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE r.project_id = ? AND r.archived_at IS NULL
+  ORDER BY
+    CASE WHEN ts.completed_at IS NULL THEN 0 ELSE 1 END ASC,
+    COALESCE(ts.updated_at, r.updated_at) DESC,
+    r.record_id DESC
+`);
+const taskRowsByAssigneeStmt = db.prepare(`
+  SELECT
+    r.*,
+    p.name AS project_name,
+    c.name AS collection_name,
+    ts.status AS task_status,
+    ts.priority AS task_priority,
+    ts.completed_at AS task_completed_at,
+    ts.updated_at AS task_updated_at,
+    a.assigned_at AS assigned_at
+  FROM assignments a
+  JOIN records r ON r.record_id = a.record_id
+  JOIN task_state ts ON ts.record_id = r.record_id
+  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = a.user_id
+  LEFT JOIN projects p ON p.project_id = r.project_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE a.user_id = ? AND r.archived_at IS NULL
+  ORDER BY
+    CASE WHEN ts.completed_at IS NULL THEN 0 ELSE 1 END ASC,
+    a.assigned_at DESC,
+    COALESCE(ts.updated_at, r.updated_at) DESC,
+    r.record_id DESC
+  LIMIT ?
+`);
+const eventRowsByParticipantStmt = db.prepare(`
+  SELECT
+    r.record_id,
+    r.project_id,
+    r.collection_id,
+    r.title,
+    r.updated_at,
+    p.name AS project_name,
+    c.name AS collection_name,
+    es.start_dt,
+    es.end_dt,
+    es.timezone,
+    es.location,
+    es.updated_at AS event_updated_at
+  FROM event_participants ep
+  JOIN records r ON r.record_id = ep.record_id
+  JOIN event_state es ON es.record_id = r.record_id
+  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = ep.user_id
+  LEFT JOIN projects p ON p.project_id = r.project_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE ep.user_id = ? AND r.archived_at IS NULL
+  ORDER BY es.start_dt ASC, r.record_id ASC
+  LIMIT ?
+`);
 
 const insertRecordCapabilityStmt = db.prepare('INSERT OR IGNORE INTO record_capabilities (record_id, capability_type, created_at) VALUES (?, ?, ?)');
 const capabilitiesByRecordStmt = db.prepare('SELECT capability_type FROM record_capabilities WHERE record_id = ? ORDER BY capability_type ASC');
@@ -2162,6 +2227,48 @@ const trackedFileRecord = (row) => {
     }),
   };
 };
+
+const taskSummaryRecord = (row) => ({
+  record_id: row.record_id,
+  project_id: row.project_id,
+  project_name: asNullableText(row.project_name),
+  collection_id: row.collection_id,
+  collection_name: asNullableText(row.collection_name),
+  title: row.title,
+  updated_at: row.updated_at,
+  task_state: {
+    status: row.task_status,
+    priority: row.task_priority,
+    completed_at: row.task_completed_at,
+    updated_at: row.task_updated_at,
+  },
+  assignments: assignmentsByRecordStmt.all(row.record_id).map((assignment) => ({
+    user_id: assignment.user_id,
+    assigned_at: assignment.assigned_at,
+  })),
+});
+
+const homeEventRecord = (row) => ({
+  record_id: row.record_id,
+  project_id: row.project_id,
+  project_name: asNullableText(row.project_name),
+  collection_id: row.collection_id,
+  collection_name: asNullableText(row.collection_name),
+  title: row.title,
+  updated_at: row.updated_at,
+  event_state: {
+    start_dt: row.start_dt,
+    end_dt: row.end_dt,
+    timezone: row.timezone,
+    location: row.location,
+    updated_at: row.event_updated_at,
+  },
+  participants: participantsByRecordStmt.all(row.record_id).map((participant) => ({
+    user_id: participant.user_id,
+    role: participant.role,
+    added_at: participant.added_at,
+  })),
+});
 
 const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) => {
   if (!safeNextcloudConfig()) {
@@ -4383,6 +4490,48 @@ const server = createServer(async (request, response) => {
       const nextCursor = nextOffset < rows.length ? encodeCursorOffset(nextOffset) : null;
 
       send(response, jsonResponse(200, okEnvelope({ timeline: page, next_cursor: nextCursor })));
+      return;
+    }
+
+    const projectTasksMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/tasks$/);
+    if (projectTasksMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+      const projectId = decodeURIComponent(projectTasksMatch[1]);
+      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      if (accessError) {
+        send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const tasks = taskRowsByProjectStmt.all(projectId).map(taskSummaryRecord);
+      send(response, jsonResponse(200, okEnvelope({ tasks })));
+      return;
+    }
+
+    if (request.method === 'GET' && pathname === '/api/hub/home') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const tasksLimit = asInteger(requestUrl.searchParams.get('tasks_limit'), 12, 1, 100);
+      const eventsLimit = asInteger(requestUrl.searchParams.get('events_limit'), 12, 1, 100);
+      const notificationsLimit = asInteger(requestUrl.searchParams.get('notifications_limit'), 10, 1, 100);
+      const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
+
+      const tasks = taskRowsByAssigneeStmt.all(auth.user.user_id, tasksLimit).map(taskSummaryRecord);
+      const events = eventRowsByParticipantStmt.all(auth.user.user_id, eventsLimit).map(homeEventRecord);
+      const notifications = notificationsByUserStmt
+        .all(auth.user.user_id, notificationsLimit)
+        .map(notificationRecord)
+        .filter((item) => (unreadOnly ? !item.read_at : true));
+
+      send(response, jsonResponse(200, okEnvelope({ home: { tasks, events, notifications } })));
       return;
     }
 

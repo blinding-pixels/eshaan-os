@@ -29,6 +29,7 @@ import {
   listNotifications,
   listPanes,
   listProjectMembers,
+  listProjectTasks,
   listTrackedFiles,
   listTimeline,
   listViews,
@@ -54,6 +55,7 @@ import {
   type HubProjectMember,
   type HubRecordDetail,
   type HubRecordSummary,
+  type HubTaskSummary,
   type HubTrackedFile,
   type HubView,
 } from '../services/hubContractApi';
@@ -95,6 +97,11 @@ const CalendarModuleSkin = lazy(async () => {
   return { default: module.CalendarModuleSkin };
 });
 
+const KanbanModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/KanbanModuleSkin');
+  return { default: module.KanbanModuleSkin };
+});
+
 const CollaborativeLexicalEditor = lazy(async () => {
   const module = await import('../features/notes/CollaborativeLexicalEditor');
   return { default: module.CollaborativeLexicalEditor };
@@ -122,7 +129,7 @@ const defaultLexicalState = {
 };
 
 type TopLevelProjectTab = 'overview' | 'work' | 'tools';
-type OverviewView = 'timeline' | 'calendar' | 'tasks';
+type OverviewView = 'timeline' | 'calendar' | 'tasks' | 'kanban';
 
 interface ProjectSpacePageProps {
   activeTab: TopLevelProjectTab;
@@ -680,11 +687,12 @@ const ProjectSpaceWorkspace = ({
 
   const [overviewView, setOverviewView] = useState<OverviewView>(() => {
     const value = searchParams.get('view');
-    if (value === 'calendar' || value === 'tasks') {
+    if (value === 'calendar' || value === 'tasks' || value === 'kanban') {
       return value;
     }
     return 'timeline';
   });
+  const [selectedOverviewKanbanViewId, setSelectedOverviewKanbanViewId] = useState('');
   const [timelineFilters, setTimelineFilters] = useState<TimelineEventType[]>([
     'task',
     'event',
@@ -708,6 +716,7 @@ const ProjectSpaceWorkspace = ({
   const [calendarMode, setCalendarMode] = useState<'relevant' | 'all'>('relevant');
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventSummary[]>([]);
   const [calendarLoading, setCalendarLoading] = useState(false);
+  const [projectTasks, setProjectTasks] = useState<HubTaskSummary[]>([]);
 
   const [inspectorRecordId, setInspectorRecordId] = useState<string | null>(null);
   const [inspectorRecord, setInspectorRecord] = useState<HubRecordDetail | null>(null);
@@ -900,7 +909,7 @@ const ProjectSpaceWorkspace = ({
         };
       };
 
-      const [tableEntries, kanbanEntries] = await Promise.all([
+      const [tableEntries, kanbanEntries, nextTasks] = await Promise.all([
         Promise.all(
           nextTableViews.map(async (view) => {
             try {
@@ -949,10 +958,12 @@ const ProjectSpaceWorkspace = ({
             }
           }),
         ),
+        listProjectTasks(accessToken, project.project_id),
       ]);
 
       setTableViewDataById(Object.fromEntries(tableEntries));
       setKanbanRuntimeByViewId(Object.fromEntries(kanbanEntries));
+      setProjectTasks(nextTasks);
     } catch (error) {
       setTableViewDataById({});
       setKanbanRuntimeByViewId({});
@@ -972,6 +983,11 @@ const ProjectSpaceWorkspace = ({
       setCalendarLoading(false);
     }
   }, [accessToken, project.project_id, calendarMode]);
+
+  const refreshProjectTasks = useCallback(async () => {
+    const nextTasks = await listProjectTasks(accessToken, project.project_id);
+    setProjectTasks(nextTasks);
+  }, [accessToken, project.project_id]);
 
   const refreshDocComments = useCallback(async () => {
     if (!activePaneDocId) {
@@ -1116,6 +1132,10 @@ const ProjectSpaceWorkspace = ({
   }, [refreshCalendar]);
 
   useEffect(() => {
+    void refreshProjectTasks();
+  }, [refreshProjectTasks]);
+
+  useEffect(() => {
     void refreshDocComments();
   }, [refreshDocComments]);
 
@@ -1243,6 +1263,15 @@ const ProjectSpaceWorkspace = ({
         created = await createRecord(accessToken, project.project_id, {
           collection_id: targetCollection.collection_id,
           title: captureTitleFromSeed(seedText, intent),
+          ...(intent === 'project-task'
+            ? {
+                capability_types: ['task'],
+                task_state: {
+                  status: 'todo',
+                  priority: null,
+                },
+              }
+            : {}),
         });
       } catch (error) {
         quickCaptureInFlightRef.current = false;
@@ -2491,6 +2520,14 @@ const ProjectSpaceWorkspace = ({
     () => views.filter((view) => view.type === 'kanban').map((view) => ({ view_id: view.view_id, name: view.name })),
     [views],
   );
+  useEffect(() => {
+    setSelectedOverviewKanbanViewId((current) => {
+      if (current && kanbanViews.some((view) => view.view_id === current)) {
+        return current;
+      }
+      return kanbanViews[0]?.view_id || '';
+    });
+  }, [kanbanViews]);
   const tableViewRuntimeDataById = useMemo(
     () =>
       Object.fromEntries(
@@ -2517,6 +2554,8 @@ const ProjectSpaceWorkspace = ({
       ),
     [kanbanLoading, kanbanRuntimeByViewId],
   );
+  const overviewKanbanViewId = selectedOverviewKanbanViewId || kanbanViews[0]?.view_id || '';
+  const overviewKanbanRuntime = overviewKanbanViewId ? kanbanRuntimeDataByViewId[overviewKanbanViewId] : undefined;
   const allTableRecords = useMemo(() => {
     const byId = new Map<string, HubRecordSummary>();
     for (const data of Object.values(tableViewRuntimeDataById)) {
@@ -2596,13 +2635,7 @@ const ProjectSpaceWorkspace = ({
     ],
   );
 
-  const tasksOverviewRows = useMemo(() => {
-    const taskCollectionIds = collections
-      .filter((collection) => collection.name.toLowerCase().includes('task'))
-      .map((collection) => collection.collection_id);
-
-    return allTableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
-  }, [allTableRecords, collections]);
+  const tasksOverviewRows = projectTasks;
 
   const availableRecordTypes = useMemo(() => {
     const names = collections.map((collection) => collection.name.trim()).filter((name) => name.length > 0);
@@ -2753,6 +2786,15 @@ const ProjectSpaceWorkspace = ({
               >
                 Tasks
               </button>
+              <button
+                type="button"
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                  overviewView === 'kanban' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                }`}
+                onClick={() => setOverviewView('kanban')}
+              >
+                Kanban
+              </button>
             </div>
           </div>
 
@@ -2800,21 +2842,74 @@ const ProjectSpaceWorkspace = ({
             <section className="rounded-panel border border-subtle bg-elevated p-4">
               <h2 className="heading-3 text-primary">Project Tasks</h2>
               {tasksOverviewRows.length === 0 ? (
-                <p className="mt-2 text-sm text-muted">No task rows yet. Use Work to create tasks collection and records.</p>
+                <p className="mt-2 text-sm text-muted">No structured tasks yet. Create a task record from Work or quick capture.</p>
               ) : (
                 <ul className="mt-2 space-y-2">
-                  {tasksOverviewRows.map((record) => (
-                    <li key={record.record_id} className="rounded-panel border border-border-muted p-2">
+                  {tasksOverviewRows.map((task) => (
+                    <li key={task.record_id} className="rounded-panel border border-border-muted p-2">
                       <button
                         type="button"
-                        className="w-full text-left text-sm text-text"
-                        onClick={() => void openInspector(record.record_id)}
+                        className="w-full text-left"
+                        onClick={() => void openInspector(task.record_id)}
                       >
-                        {record.title}
+                        <span className="block text-sm font-semibold text-text">{task.title}</span>
+                        <span className="mt-1 block text-xs text-muted">
+                          {task.task_state.status}
+                          {task.task_state.priority ? ` · ${task.task_state.priority}` : ''}
+                          {task.assignments.length > 0 ? ` · ${task.assignments.length} assignee${task.assignments.length === 1 ? '' : 's'}` : ''}
+                        </span>
                       </button>
                     </li>
                   ))}
                 </ul>
+              )}
+            </section>
+          ) : null}
+
+          {overviewView === 'kanban' ? (
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="heading-3 text-primary">Project Kanban</h2>
+                {kanbanViews.length > 0 ? (
+                  <label className="text-xs text-muted">
+                    Source view
+                    <select
+                      value={overviewKanbanViewId}
+                      onChange={(event) => setSelectedOverviewKanbanViewId(event.target.value)}
+                      className="ml-2 rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                    >
+                      {kanbanViews.map((view) => (
+                        <option key={view.view_id} value={view.view_id}>
+                          {view.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+              {kanbanViews.length === 0 ? (
+                <p className="mt-2 text-sm text-muted">No kanban views are configured for this project yet.</p>
+              ) : (
+                <div className="mt-3">
+                  <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
+                    <KanbanModuleSkin
+                      groups={overviewKanbanRuntime?.groups || []}
+                      groupOptions={overviewKanbanRuntime?.groupOptions || []}
+                      loading={overviewKanbanRuntime?.loading ?? false}
+                      groupingConfigured={overviewKanbanRuntime?.groupingConfigured ?? false}
+                      groupingMessage={overviewKanbanRuntime?.groupingMessage}
+                      metadataFieldIds={overviewKanbanRuntime?.metadataFieldIds}
+                      onOpenRecord={(recordId) => {
+                        void openInspector(recordId);
+                      }}
+                      onMoveRecord={(recordId, nextGroup) => {
+                        if (overviewKanbanViewId) {
+                          void onMoveKanbanRecord(overviewKanbanViewId, recordId, nextGroup);
+                        }
+                      }}
+                    />
+                  </Suspense>
+                </div>
               )}
             </section>
           ) : null}

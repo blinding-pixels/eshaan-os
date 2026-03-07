@@ -230,6 +230,41 @@ export interface HubTrackedFile {
   proxy_url: string;
 }
 
+export interface HubTaskSummary {
+  record_id: string;
+  project_id: string;
+  project_name: string | null;
+  collection_id: string;
+  collection_name: string | null;
+  title: string;
+  updated_at: string;
+  task_state: {
+    status: string;
+    priority: string | null;
+    completed_at: string | null;
+    updated_at: string;
+  };
+  assignments: Array<{ user_id: string; assigned_at: string }>;
+}
+
+export interface HubHomeEvent {
+  record_id: string;
+  project_id: string;
+  project_name: string | null;
+  collection_id: string;
+  collection_name: string | null;
+  title: string;
+  updated_at: string;
+  event_state: {
+    start_dt: string;
+    end_dt: string;
+    timezone: string;
+    location: string | null;
+    updated_at: string;
+  };
+  participants: Array<{ user_id: string; role: string | null; added_at: string }>;
+}
+
 const authHeaders = (accessToken: string, hasBody = false): HeadersInit => {
   const headers: HeadersInit = {
     Authorization: `Bearer ${accessToken}`,
@@ -1019,6 +1054,69 @@ export const listNotifications = async (
     method: 'GET',
   });
   return data.notifications;
+};
+
+export const listProjectTasks = async (accessToken: string, projectId: string): Promise<HubTaskSummary[]> => {
+  const data = await hubRequest<{ tasks: HubTaskSummary[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/tasks`,
+    { method: 'GET' },
+  );
+  return data.tasks;
+};
+
+export const getHubHome = async (
+  accessToken: string,
+  options?: { tasks_limit?: number; events_limit?: number; notifications_limit?: number; unread?: boolean },
+): Promise<{
+  tasks: HubTaskSummary[];
+  events: HubHomeEvent[];
+  notifications: Array<{
+    notification_id: string;
+    project_id: string;
+    user_id: string;
+    reason: string;
+    entity_type: string;
+    entity_id: string;
+    payload_json: Record<string, unknown>;
+    read_at: string | null;
+    created_at: string;
+  }>;
+}> => {
+  const params = new URLSearchParams();
+  if (typeof options?.tasks_limit === 'number') {
+    params.set('tasks_limit', String(options.tasks_limit));
+  }
+  if (typeof options?.events_limit === 'number') {
+    params.set('events_limit', String(options.events_limit));
+  }
+  if (typeof options?.notifications_limit === 'number') {
+    params.set('notifications_limit', String(options.notifications_limit));
+  }
+  if (options?.unread) {
+    params.set('unread', '1');
+  }
+  const query = params.toString();
+  const data = await hubRequest<{
+    home: {
+      tasks: HubTaskSummary[];
+      events: HubHomeEvent[];
+      notifications: Array<{
+        notification_id: string;
+        project_id: string;
+        user_id: string;
+        reason: string;
+        entity_type: string;
+        entity_id: string;
+        payload_json: Record<string, unknown>;
+        read_at: string | null;
+        created_at: string;
+      }>;
+    };
+  }>(accessToken, `/api/hub/home${query ? `?${query}` : ''}`, {
+    method: 'GET',
+  });
+  return data.home;
 };
 
 export const markNotificationRead = async (accessToken: string, notificationId: string): Promise<void> => {
