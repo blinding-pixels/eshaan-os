@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 interface QuickThoughtEntry {
   id: string;
@@ -57,6 +57,24 @@ const parseEntries = (raw: string | null): QuickThoughtEntry[] => {
     return [];
   }
 };
+
+function readEntriesForStorageKey(storageKey: string, legacyStorageKey?: string): QuickThoughtEntry[] {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+
+  const current = window.localStorage.getItem(storageKey);
+  if (current) {
+    return parseEntries(current);
+  }
+
+  if (!legacyStorageKey) {
+    return [];
+  }
+
+  const legacy = window.localStorage.getItem(legacyStorageKey);
+  return parseEntries(legacy);
+}
 
 const clipPreview = (value: string): string => {
   const trimmed = value.trim().replace(/\s+/g, ' ');
@@ -242,44 +260,56 @@ export const QuickThoughtsModuleSkin = ({
   legacyStorageKey,
   readOnly = false,
 }: QuickThoughtsModuleSkinProps) => {
-  const [entries, setEntries] = useState<QuickThoughtEntry[]>(() => {
-    if (typeof window === 'undefined') {
-      return [];
-    }
-
-    const current = window.localStorage.getItem(storageKey);
-    if (current) {
-      return parseEntries(current);
-    }
-
-    if (!legacyStorageKey) {
-      return [];
-    }
-
-    const legacy = window.localStorage.getItem(legacyStorageKey);
-    return parseEntries(legacy);
-  });
+  const persistStorageKeyRef = useRef(storageKey);
+  const skipNextPersistRef = useRef(true);
+  const [entries, setEntries] = useState<QuickThoughtEntry[]>(() => readEntriesForStorageKey(storageKey, legacyStorageKey));
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [draftText, setDraftText] = useState('');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [hydratedStorageKey, setHydratedStorageKey] = useState(storageKey);
+  const [isHydrating, setIsHydrating] = useState(false);
+
+  const isStorageReady = hydratedStorageKey === storageKey && !isHydrating;
+  const isInteractive = !readOnly && isStorageReady;
+
+  useEffect(() => {
+    persistStorageKeyRef.current = storageKey;
+    skipNextPersistRef.current = true;
+    setIsHydrating(true);
+    setArchiveOpen(false);
+    setAnnouncement('');
+    setDraftText('');
+    setEditingEntryId(null);
+    setEntries(readEntriesForStorageKey(storageKey, legacyStorageKey));
+    setHydratedStorageKey(storageKey);
+    setIsHydrating(false);
+  }, [legacyStorageKey, storageKey]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
       return;
     }
+    if (!isStorageReady) {
+      return;
+    }
+    if (skipNextPersistRef.current) {
+      skipNextPersistRef.current = false;
+      return;
+    }
 
-    window.localStorage.setItem(storageKey, JSON.stringify(entries));
-    if (legacyStorageKey && legacyStorageKey !== storageKey) {
+    const lockedStorageKey = persistStorageKeyRef.current;
+    window.localStorage.setItem(lockedStorageKey, JSON.stringify(entries));
+    if (legacyStorageKey && legacyStorageKey !== lockedStorageKey) {
       window.localStorage.removeItem(legacyStorageKey);
     }
-  }, [entries, legacyStorageKey, storageKey]);
+  }, [entries, isStorageReady, legacyStorageKey]);
 
   const liveEntries = useMemo(() => entries.filter((entry) => !entry.archived), [entries]);
   const archivedEntries = useMemo(() => entries.filter((entry) => entry.archived), [entries]);
 
   const addEntry = () => {
-    if (readOnly) {
+    if (!isInteractive) {
       return;
     }
     const text = draftText.trim();
@@ -303,7 +333,7 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const startEditing = (entry: QuickThoughtEntry) => {
-    if (readOnly) {
+    if (!isInteractive) {
       return;
     }
     setEditingEntryId(entry.id);
@@ -311,7 +341,7 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const saveEdit = (entryId: string) => {
-    if (readOnly) {
+    if (!isInteractive) {
       return;
     }
     const nextText = draftText.trim();
@@ -337,7 +367,7 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const cancelEditing = () => {
-    if (readOnly) {
+    if (!isInteractive) {
       return;
     }
     setEditingEntryId(null);
@@ -345,7 +375,7 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const archiveEntry = (entryId: string) => {
-    if (readOnly) {
+    if (!isInteractive) {
       return;
     }
     setEntries((current) => current.map((entry) => (entry.id === entryId ? { ...entry, archived: true } : entry)));
@@ -356,7 +386,7 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const restoreEntry = (entryId: string) => {
-    if (readOnly) {
+    if (!isInteractive) {
       return;
     }
     setEntries((current) => current.map((entry) => (entry.id === entryId ? { ...entry, archived: false } : entry)));
@@ -364,7 +394,7 @@ export const QuickThoughtsModuleSkin = ({
   };
 
   const deleteEntry = (entryId: string) => {
-    if (readOnly) {
+    if (!isInteractive) {
       return;
     }
     setEntries((current) => current.filter((entry) => entry.id !== entryId));
@@ -391,7 +421,7 @@ export const QuickThoughtsModuleSkin = ({
         </div>
         <button
           type="button"
-          disabled={readOnly}
+          disabled={!isInteractive}
           onClick={() => {
             setEditingEntryId(null);
             setDraftText('');
@@ -409,13 +439,17 @@ export const QuickThoughtsModuleSkin = ({
           <div className="rounded-control border border-border-muted bg-surface px-sm py-sm text-sm text-muted">
             Quick Thoughts are read-only for you in this pane.
           </div>
+        ) : !isStorageReady ? (
+          <div className="rounded-control border border-border-muted bg-surface px-sm py-sm text-sm text-muted">
+            Loading pane-local thoughts...
+          </div>
         ) : (
           <QuickThoughtEditor
             value={editingEntryId ? '' : draftText}
             rows={sizeTier === 'L' ? 6 : 4}
             placeholder="Capture a thought for this pane..."
             saveLabel="Save Thought"
-            readOnly={readOnly}
+            readOnly={!isInteractive}
             onChange={setDraftText}
             onSave={addEntry}
           />
@@ -441,7 +475,7 @@ export const QuickThoughtsModuleSkin = ({
                 onDelete={() => deleteEntry(entry.id)}
                 onCancelEdit={cancelEditing}
                 showDelete={!readOnly && false}
-                readOnly={readOnly}
+                readOnly={!isInteractive}
               />
             ))}
           </div>
@@ -452,6 +486,7 @@ export const QuickThoughtsModuleSkin = ({
         <div className="mt-xs">
           <button
             type="button"
+            disabled={!isInteractive}
             onClick={() => setArchiveOpen((current) => !current)}
             aria-expanded={archiveOpen}
             className="text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
@@ -475,10 +510,10 @@ export const QuickThoughtsModuleSkin = ({
                   onDelete={() => deleteEntry(entry.id)}
                   onCancelEdit={() => undefined}
                   showDelete={!readOnly}
-                  readOnly={readOnly}
+                  readOnly={!isInteractive}
                 />
               ))}
-              {!readOnly ? (
+              {isInteractive ? (
                 <button
                   type="button"
                   onClick={() => {

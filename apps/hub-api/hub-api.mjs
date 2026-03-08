@@ -1606,7 +1606,15 @@ const attachmentsByEntityStmt = db.prepare(`
   WHERE ea.project_id = ? AND ea.entity_type = ? AND ea.entity_id = ?
   ORDER BY ea.created_at DESC
 `);
+const attachmentsByProjectStmt = db.prepare(`
+  SELECT *
+  FROM entity_attachments
+  WHERE project_id = ?
+  ORDER BY created_at DESC, attachment_id DESC
+`);
 const attachmentByIdStmt = db.prepare('SELECT * FROM entity_attachments WHERE attachment_id = ?');
+const updateFileMetadataStmt = db.prepare('UPDATE files SET metadata_json = ? WHERE file_id = ?');
+const updateAttachmentMetadataStmt = db.prepare('UPDATE entity_attachments SET metadata_json = ? WHERE attachment_id = ?');
 const recordSourcePaneByRecordStmt = db.prepare(`
   SELECT rp.record_id, rp.source_pane_id AS pane_id, p.name AS pane_name, d.doc_id
   FROM record_provenance rp
@@ -2797,17 +2805,27 @@ const resolveProjectAssetRoot = (projectId, requestedAssetRootId = '') => {
 const normalizeTrackedFileScope = (row, metadata) => {
   const explicitScope = asText(metadata.scope);
   const paneId = asNullableText(metadata.pane_id);
+  const paneExists = paneId ? Boolean(paneByIdStmt.get(paneId)) : false;
   if (explicitScope === 'pane') {
-    return paneId ? 'pane' : 'project';
+    return paneExists ? 'pane' : 'project';
   }
   if (explicitScope === 'project') {
     return 'project';
   }
   const providerPath = asText(row.provider_path);
-  if (paneId && providerPath.startsWith('Pane Files/')) {
+  if (paneExists && providerPath.startsWith('Pane Files/')) {
     return 'pane';
   }
   return 'project';
+};
+
+const projectScopedAssetMetadata = (metadata) => {
+  const normalizedMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+  const { pane_id: _paneId, pane_name: _paneName, ...restMetadata } = normalizedMetadata;
+  return {
+    ...restMetadata,
+    scope: 'project',
+  };
 };
 
 const trackedFileRecord = (row) => {
@@ -2834,6 +2852,26 @@ const trackedFileRecord = (row) => {
       assetPath: row.provider_path,
     }),
   };
+};
+
+const reassignPaneScopedAssetsToProject = (projectId, paneId) => {
+  const files = filesByProjectStmt.all(projectId);
+  for (const file of files) {
+    const metadata = parseJsonObject(file.metadata_json, {});
+    if (normalizeTrackedFileScope(file, metadata) !== 'pane' || asNullableText(metadata.pane_id) !== paneId) {
+      continue;
+    }
+    updateFileMetadataStmt.run(toJson(projectScopedAssetMetadata(metadata)), file.file_id);
+  }
+
+  const attachments = attachmentsByProjectStmt.all(projectId);
+  for (const attachment of attachments) {
+    const metadata = parseJsonObject(attachment.metadata_json, {});
+    if (asNullableText(metadata.pane_id) !== paneId) {
+      continue;
+    }
+    updateAttachmentMetadataStmt.run(toJson(projectScopedAssetMetadata(metadata)), attachment.attachment_id);
+  }
 };
 
 const loadAssignmentsByRecordId = (recordIds) => {
@@ -3702,6 +3740,7 @@ const server = createServer(async (request, response) => {
       }
       const pane = paneByIdStmt.get(paneId);
 
+      reassignPaneScopedAssetsToProject(pane.project_id, paneId);
       deletePaneStmt.run(paneId);
 
       emitTimelineEvent({
@@ -5854,7 +5893,7 @@ const server = createServer(async (request, response) => {
         };
       }
 
-      if (requestedScope !== 'pane' && asText(metadata.attached_entity_type) === 'record') {
+      if (asText(metadata.attached_entity_type) === 'record') {
         const attachedEntityId = asText(metadata.attached_entity_id);
         const mutationContextGate = attachedEntityId
           ? requireRecordMutationContext(projectId, attachedEntityId, mutationContextPaneId, auth.user.user_id)
@@ -6139,7 +6178,8 @@ const server = createServer(async (request, response) => {
       }
       const attachmentMetadata = parseJsonObject(attachment.metadata_json, {});
       const attachmentPaneId = asText(attachmentMetadata.pane_id);
-      if (attachmentPaneId) {
+      const attachmentPaneExists = attachmentPaneId ? Boolean(paneByIdStmt.get(attachmentPaneId)) : false;
+      if (attachmentPaneId && attachmentPaneExists) {
         const attachmentPaneGate = requireEditablePaneInProject(attachment.project_id, attachmentPaneId, auth.user.user_id, {
           fieldName: 'attachment.metadata.pane_id',
           forbiddenMessage: 'Only editors of the attachment pane can remove this file.',

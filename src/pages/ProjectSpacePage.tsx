@@ -420,8 +420,7 @@ const readFocusNodeKeyFromSearchParams = (params: URLSearchParams): string | nul
   return trimmed.length > 0 ? trimmed : null;
 };
 
-const paneCanEditForUser = (pane: HubPaneSummary | null | undefined, userId: string): boolean =>
-  Boolean(pane && (pane.can_edit ?? pane.members.some((member) => member.user_id === userId)));
+const paneCanEditForUser = (pane: HubPaneSummary | null | undefined, _userId: string): boolean => pane?.can_edit === true;
 
 function readOverviewView(searchParams: URLSearchParams): OverviewView {
   const value = searchParams.get('view');
@@ -1085,11 +1084,11 @@ const ProjectSpaceWorkspace = ({
         Promise.all(
           nextKanbanViews.map(async (view) => {
             try {
-              const query = await loadFullViewQuery(view.view_id);
+              const query = await loadCompleteViewQuery(accessToken, view.view_id);
               return [
                 view.view_id,
                 {
-                  ...buildKanbanRuntime(query || { schema: null, records: [], next_cursor: null, view }),
+                  ...buildKanbanRuntime(query ?? { view, schema: null, records: [], next_cursor: null }),
                   loading: false,
                 } satisfies KanbanRuntimeState,
               ] as const;
