@@ -20,7 +20,7 @@
     "check:css-drift": "node scripts/check-css-drift.mjs",
     "check:layout-primitives": "node scripts/check-layout-primitives.mjs",
     "check:headings": "node scripts/check-headings.mjs",
-    "validate": "npm run typecheck && npm run lint && npm run build",
+    "validate": "npm run typecheck && npm run lint && npm run check:authz && npm run build",
     "check:authz": "node scripts/check-authz.mjs",
     "check:authz-runtime": "node scripts/check-authz-runtime.mjs",
     "check:hub-core-gate": "node scripts/check-hub-core-gate.mjs",

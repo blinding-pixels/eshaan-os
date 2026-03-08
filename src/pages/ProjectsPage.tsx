@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useProjects } from '../context/ProjectsContext';
 import { useAuthz } from '../context/AuthzContext';
@@ -72,6 +72,7 @@ export const ProjectsPage = () => {
   const [selectedHubRecord, setSelectedHubRecord] = useState<HubRecordDetail | null>(null);
   const [selectedHubRecordLoading, setSelectedHubRecordLoading] = useState(false);
   const [selectedHubRecordError, setSelectedHubRecordError] = useState<string | null>(null);
+  const selectedRecordAbortControllerRef = useRef<AbortController | null>(null);
 
   const lastOpenedProjectId = safeGetLastProjectId();
   const lastOpenedProject = useMemo(
@@ -94,6 +95,14 @@ export const ProjectsPage = () => {
     nextParams.delete('intent');
     setSearchParams(nextParams, { replace: true });
   }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
+    const taskId = searchParams.get('task_id');
+    if (!taskId) {
+      return;
+    }
+    setSelectedHubRecordId(taskId);
+  }, [searchParams]);
 
   useEffect(() => {
     if (!captureNotice) {
@@ -133,6 +142,9 @@ export const ProjectsPage = () => {
 
   const refreshSelectedRecord = useCallback(
     async (recordId: string | null) => {
+      selectedRecordAbortControllerRef.current?.abort();
+      selectedRecordAbortControllerRef.current = null;
+
       if (!accessToken || !recordId) {
         setSelectedHubRecord(null);
         setSelectedHubRecordError(null);
@@ -140,20 +152,40 @@ export const ProjectsPage = () => {
         return;
       }
 
+      const controller = new AbortController();
+      selectedRecordAbortControllerRef.current = controller;
+      setSelectedHubRecord(null);
+      setSelectedHubRecordError(null);
       setSelectedHubRecordLoading(true);
       try {
-        const record = await getRecordDetail(accessToken, recordId);
+        const record = await getRecordDetail(accessToken, recordId, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || selectedRecordAbortControllerRef.current !== controller) {
+          return;
+        }
         setSelectedHubRecord(record);
         setSelectedHubRecordError(null);
       } catch (error) {
+        if (controller.signal.aborted || selectedRecordAbortControllerRef.current !== controller) {
+          return;
+        }
         setSelectedHubRecord(null);
         setSelectedHubRecordError(error instanceof Error ? error.message : 'Failed to load record.');
       } finally {
-        setSelectedHubRecordLoading(false);
+        if (selectedRecordAbortControllerRef.current === controller) {
+          selectedRecordAbortControllerRef.current = null;
+          setSelectedHubRecordLoading(false);
+        }
       }
     },
     [accessToken],
   );
+
+  useEffect(() => () => {
+    selectedRecordAbortControllerRef.current?.abort();
+    selectedRecordAbortControllerRef.current = null;
+  }, []);
 
   useEffect(() => {
     void refreshHome();
@@ -230,6 +262,8 @@ export const ProjectsPage = () => {
   }, []);
 
   const onCloseSelectedRecord = useCallback(() => {
+    selectedRecordAbortControllerRef.current?.abort();
+    selectedRecordAbortControllerRef.current = null;
     setSelectedHubRecordId(null);
     setSelectedHubRecord(null);
     setSelectedHubRecordError(null);

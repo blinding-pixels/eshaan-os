@@ -134,7 +134,7 @@ const buildTaskItems = (tasks: HubTask[]): HubDashboardItem[] =>
     title: task.title,
     projectId: task.project_id,
     projectName: task.project_name,
-    dueAt: task.task_state.updated_at,
+    dueAt: task.task_state.due_at ?? null,
     updatedAt: task.updated_at,
     unread: false,
     badgeLabel: 'Task',

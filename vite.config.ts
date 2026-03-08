@@ -17,7 +17,7 @@ const manualVendorChunk = (id: string): string | undefined => {
     return 'react-vendor';
   }
 
-  if (id.includes('/node_modules/react-router/')) {
+  if (id.includes('/node_modules/react-router/') || id.includes('/node_modules/react-router-dom/')) {
     return 'router-vendor';
   }
 

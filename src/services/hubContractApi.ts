@@ -264,6 +264,7 @@ export interface HubTaskSummary {
     status: string;
     priority: string | null;
     completed_at: string | null;
+    due_at?: string | null;
     updated_at: string;
   };
   assignments: Array<{ user_id: string; assigned_at: string }>;
@@ -617,9 +618,14 @@ export const updateRecord = async (
   return data.record;
 };
 
-export const getRecordDetail = async (accessToken: string, recordId: string): Promise<HubRecordDetail> => {
+export const getRecordDetail = async (
+  accessToken: string,
+  recordId: string,
+  options?: { signal?: AbortSignal },
+): Promise<HubRecordDetail> => {
   const data = await hubRequest<{ record: HubRecordDetail }>(accessToken, `/api/hub/records/${encodeURIComponent(recordId)}`, {
     method: 'GET',
+    signal: options?.signal,
   });
   return data.record;
 };

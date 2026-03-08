@@ -464,10 +464,6 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
     navigateToCapture(type === 'inbox' ? null : type);
   };
 
-  const onAddNotificationToReminders = () => {
-    // Future feature, remove this comment when feature is added.
-  };
-
   const accountInitials = sessionInitials(sessionSummary.name, sessionSummary.email, sessionSummary.userId);
   const avatarUrl = buildAccountAvatarUrl(accountInitials, sessionSummary.userId || sessionSummary.email || sessionSummary.name);
 
@@ -766,9 +762,12 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
                             type="button"
                             onClick={(event) => {
                               event.stopPropagation();
-                              onAddNotificationToReminders();
+                              event.preventDefault();
                             }}
-                            className="rounded-control border border-border-muted px-2 py-1 text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                            aria-disabled="true"
+                            aria-label="Add to reminders. Coming soon."
+                            title="Coming soon."
+                            className="cursor-not-allowed rounded-control border border-border-muted px-2 py-1 text-xs text-muted opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                           >
                             Add to reminders
                           </button>

@@ -1,7 +1,7 @@
 import { env } from '../lib/env';
 
 export const HUB_DEV_AUTH_ACCESS_TOKEN = 'dev-auth-local-token';
-const HUB_DEV_AUTH_HEADER = 'X-Hub-Dev-Auth';
+const HUB_DEV_AUTH_HEADER = 'x-hub-dev-auth';
 
 export const buildHubAuthHeaders = (accessToken: string, hasBody = false): Headers => {
   const headers = new Headers({

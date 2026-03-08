@@ -119,34 +119,12 @@ const parseTokenFromProtocols = (headerValue) => {
   return '';
 };
 
-const requestHostName = (request) => {
-  const hostHeader = asText(request.headers.host || '');
-  if (!hostHeader) {
-    return '';
-  }
+const normalizeRemoteAddress = (value) => asText(value).replace(/^::ffff:/i, '').toLowerCase();
 
-  const authority = hostHeader.split(',')[0].trim();
-  if (!authority) {
-    return '';
-  }
-  if (authority.startsWith('[')) {
-    const closingIndex = authority.indexOf(']');
-    if (closingIndex > 1) {
-      return authority.slice(1, closingIndex).toLowerCase();
-    }
-    return '';
-  }
-
-  const colonCount = authority.split(':').length - 1;
-  if (colonCount === 1) {
-    return authority.split(':')[0].toLowerCase();
-  }
-  return authority.toLowerCase();
+const isLoopbackAddress = (value) => {
+  const address = normalizeRemoteAddress(value);
+  return address === '127.0.0.1' || address === '::1';
 };
-
-const isLoopbackHostName = (hostName) => (
-  hostName === 'localhost' || hostName === '127.0.0.1' || hostName === '::1'
-);
 
 const parseCookieHeader = (request) => {
   const raw = asText(request.headers.cookie || '');
@@ -170,7 +148,7 @@ const isDevAuthRequest = (request) => {
     return false;
   }
 
-  if (!isLoopbackHostName(requestHostName(request))) {
+  if (!isLoopbackAddress(request.socket?.remoteAddress || request.connection?.remoteAddress || '')) {
     return false;
   }
 
@@ -269,7 +247,7 @@ const createDocState = (docId) => {
     lastKnownToken: '',
     projectId: '',
     paneId: '',
-    devAuthMode: false,
+    devAuthMode: null,
   };
 
   ydoc.on('update', (update, origin) => {
@@ -626,11 +604,16 @@ wss.on('connection', async (ws, request, context) => {
 
   state.projectId = projectId;
   state.paneId = paneId;
+  const requestedDevAuthMode = Boolean(devAuthMode);
+  if (state.devAuthMode !== null && state.devAuthMode !== requestedDevAuthMode) {
+    ws.close(1008, 'auth_mode_conflict');
+    return;
+  }
   state.lastKnownToken = token;
-  state.devAuthMode = state.devAuthMode || Boolean(devAuthMode);
+  state.devAuthMode = requestedDevAuthMode;
 
   try {
-    await loadDocSnapshot(state, token, state.devAuthMode);
+    await loadDocSnapshot(state, token, requestedDevAuthMode);
   } catch (error) {
     ws.close(1011, error instanceof Error ? error.message : 'snapshot_load_failed');
     return;
