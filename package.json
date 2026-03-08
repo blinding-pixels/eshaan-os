@@ -11,6 +11,7 @@
     "test:e2e": "bash scripts/run-playwright-regression.sh",
     "test:e2e:workflow": "bash scripts/run-playwright-workflow.sh",
     "test:nlp": "node --experimental-strip-types --test scripts/calendar-nlp/corpus.test.mjs scripts/calendar-nlp/weekday-semantics.test.mjs scripts/calendar-nlp/enhancements.test.mjs",
+    "test:hub-provenance": "node --experimental-strip-types --test scripts/hub-provenance-regression.test.mjs",
     "parse-cli": "node --experimental-strip-types scripts/calendar-nlp/parse-cli.mjs",
     "lint": "eslint .",
     "check:a11y": "node scripts/check-a11y.mjs",
@@ -81,6 +82,7 @@
     "react-dom": "^19.2.4",
     "react-router-dom": "^7.13.0",
     "sonner": "^2.0.7",
+    "ws": "^8.18.3",
     "y-websocket": "^3.0.0",
     "yjs": "^13.6.29"
   },
@@ -99,7 +101,6 @@
     "tailwindcss": "^4.2.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.56.0",
-    "vite": "^7.3.1",
-    "ws": "^8.18.3"
+    "vite": "^7.3.1"
   }
 }

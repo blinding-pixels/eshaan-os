@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
+import { WebSocketServer } from 'ws';
 import { createJwksVerifier } from '../shared/jwksVerifier.mjs';
 
 const PORT = Number(process.env.PORT || '3001');
@@ -18,6 +19,13 @@ const HUB_COLLAB_TICKET_TTL_MS_RAW = Number.parseInt(String(process.env.HUB_COLL
 const HUB_COLLAB_TICKET_TTL_MS = Number.isInteger(HUB_COLLAB_TICKET_TTL_MS_RAW)
   ? Math.min(900_000, Math.max(10_000, HUB_COLLAB_TICKET_TTL_MS_RAW))
   : 120_000;
+const HUB_LIVE_TICKET_TTL_MS_RAW = Number.parseInt(String(process.env.HUB_LIVE_TICKET_TTL_MS || '120000'), 10);
+const HUB_LIVE_TICKET_TTL_MS = Number.isInteger(HUB_LIVE_TICKET_TTL_MS_RAW)
+  ? Math.min(900_000, Math.max(10_000, HUB_LIVE_TICKET_TTL_MS_RAW))
+  : 120_000;
+const NEXTCLOUD_UPSTREAM_TIMEOUT_MS = Number.parseInt(String(process.env.NEXTCLOUD_UPSTREAM_TIMEOUT_MS || '15000'), 10) > 0
+  ? Number.parseInt(String(process.env.NEXTCLOUD_UPSTREAM_TIMEOUT_MS || '15000'), 10)
+  : 15_000;
 
 const nowIso = () => new Date().toISOString();
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -195,13 +203,14 @@ const errorEnvelope = (code, message) => ({
   },
 });
 
-const jsonResponse = (statusCode, payload) => ({
+const jsonResponse = (statusCode, payload, extraHeaders = {}) => ({
   statusCode,
   headers: {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
     'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+    ...extraHeaders,
   },
   body: JSON.stringify(payload),
 });
@@ -244,6 +253,8 @@ const parseBearerToken = (request) => {
   }
   return token;
 };
+
+const parseAccessToken = (request) => parseBearerToken(request);
 
 const roleSet = new Set(['owner', 'admin', 'member', 'guest']);
 const fieldTypeSet = new Set([
@@ -372,6 +383,7 @@ const resetSchemaToContractV1 = () => {
         user_id TEXT NOT NULL,
         role TEXT CHECK (role IN ('owner', 'admin', 'member', 'guest')),
         joined_at TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
         PRIMARY KEY(project_id, user_id),
         FOREIGN KEY(project_id) REFERENCES projects(project_id) ON DELETE CASCADE,
         FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
@@ -724,6 +736,7 @@ const resetSchemaToContractV1 = () => {
               JOIN project_members pm ON pm.project_id = p.project_id
               WHERE p.pane_id = NEW.pane_id
                 AND pm.user_id = NEW.user_id
+                AND pm.active = 1
             )
             THEN RAISE(ABORT, 'pane_members must be a subset of project_members')
           END;
@@ -938,6 +951,203 @@ const ensureRelationUniqueEdgeIndex = () => {
 
 ensureRelationUniqueEdgeIndex();
 
+const ensureRecordProvenanceSchema = () => {
+  const recordProvenanceTableSql = `
+    CREATE TABLE IF NOT EXISTS record_provenance (
+      record_id TEXT PRIMARY KEY,
+      source_pane_id TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
+      FOREIGN KEY(created_by) REFERENCES users(user_id)
+    );
+  `;
+  const paneDeleteAction = () => {
+    try {
+      const foreignKeys = db.prepare('PRAGMA foreign_key_list(record_provenance)').all();
+      const paneForeignKey = foreignKeys.find(
+        (row) => asText(row.from) === 'source_pane_id' && asText(row.table) === 'panes',
+      );
+      return asText(paneForeignKey?.on_delete).toUpperCase();
+    } catch {
+      return '';
+    }
+  };
+  const sourcePaneAllowsNull = () => {
+    try {
+      const columns = db.prepare('PRAGMA table_info(record_provenance)').all();
+      const sourcePaneColumn = columns.find((row) => asText(row.name) === 'source_pane_id');
+      return Number(sourcePaneColumn?.notnull || 0) === 0;
+    } catch {
+      return false;
+    }
+  };
+
+  db.exec(recordProvenanceTableSql);
+  if (paneDeleteAction() !== 'SET NULL' || !sourcePaneAllowsNull()) {
+    db.exec('BEGIN;');
+    try {
+      db.exec(`
+        CREATE TABLE record_provenance_next (
+          record_id TEXT PRIMARY KEY,
+          source_pane_id TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+          FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
+          FOREIGN KEY(created_by) REFERENCES users(user_id)
+        );
+        INSERT INTO record_provenance_next (record_id, source_pane_id, created_by, created_at)
+        SELECT record_id, source_pane_id, created_by, created_at
+        FROM record_provenance;
+        DROP TABLE record_provenance;
+        ALTER TABLE record_provenance_next RENAME TO record_provenance;
+      `);
+      db.exec('COMMIT;');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // no-op
+      }
+      throw error;
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_record_provenance_source_pane ON record_provenance(source_pane_id, record_id);');
+};
+
+ensureRecordProvenanceSchema();
+
+const ensureTaskOriginSchema = () => {
+  const taskOriginsTableSql = `
+    CREATE TABLE IF NOT EXISTS task_origins (
+      record_id TEXT PRIMARY KEY,
+      origin_kind TEXT NOT NULL CHECK (origin_kind IN ('pane', 'project', 'personal')),
+      source_pane_id TEXT,
+      source_view_id TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+      FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
+      FOREIGN KEY(created_by) REFERENCES users(user_id)
+    );
+  `;
+  const ensureTaskOriginIndexesAndBackfill = () => {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_task_origins_source_pane ON task_origins(source_pane_id, record_id);
+      CREATE INDEX IF NOT EXISTS idx_task_origins_origin_kind ON task_origins(origin_kind, record_id);
+      INSERT OR IGNORE INTO task_origins (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
+      SELECT
+        ts.record_id,
+        CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END,
+        rp.source_pane_id,
+        NULL,
+        r.created_by,
+        r.created_at
+      FROM task_state ts
+      JOIN records r ON r.record_id = ts.record_id
+      LEFT JOIN record_provenance rp ON rp.record_id = ts.record_id;
+    `);
+  };
+  const paneDeleteAction = () => {
+    try {
+      const foreignKeys = db.prepare('PRAGMA foreign_key_list(task_origins)').all();
+      const paneForeignKey = foreignKeys.find(
+        (row) => asText(row.from) === 'source_pane_id' && asText(row.table) === 'panes',
+      );
+      return asText(paneForeignKey?.on_delete).toUpperCase();
+    } catch {
+      return '';
+    }
+  };
+
+  db.exec(taskOriginsTableSql);
+  if (paneDeleteAction() !== 'SET NULL') {
+    db.exec('BEGIN;');
+    try {
+      db.exec(`
+        CREATE TABLE task_origins_next (
+          record_id TEXT PRIMARY KEY,
+          origin_kind TEXT NOT NULL CHECK (origin_kind IN ('pane', 'project', 'personal')),
+          source_pane_id TEXT,
+          source_view_id TEXT,
+          created_by TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(record_id) REFERENCES records(record_id) ON DELETE CASCADE,
+          FOREIGN KEY(source_pane_id) REFERENCES panes(pane_id) ON DELETE SET NULL,
+          FOREIGN KEY(created_by) REFERENCES users(user_id)
+        );
+        INSERT INTO task_origins_next (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
+        SELECT record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at
+        FROM task_origins;
+        DROP TABLE task_origins;
+        ALTER TABLE task_origins_next RENAME TO task_origins;
+      `);
+      db.exec('COMMIT;');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // no-op
+      }
+      throw error;
+    }
+  }
+  ensureTaskOriginIndexesAndBackfill();
+};
+
+ensureTaskOriginSchema();
+
+const ensurePersonalTaskSpaceSchema = () => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS personal_task_spaces (
+      user_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL UNIQUE,
+      collection_id TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE,
+      FOREIGN KEY(project_id) REFERENCES projects(project_id) ON DELETE CASCADE,
+      FOREIGN KEY(collection_id) REFERENCES collections(collection_id) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_task_spaces_project ON personal_task_spaces(project_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_personal_task_spaces_collection ON personal_task_spaces(collection_id);
+  `);
+};
+
+ensurePersonalTaskSpaceSchema();
+
+const ensureProjectMemberActiveSchema = () => {
+  const columns = db.prepare('PRAGMA table_info(project_members)').all();
+  if (!columns.some((column) => asText(column.name) === 'active')) {
+    db.exec('ALTER TABLE project_members ADD COLUMN active INTEGER NOT NULL DEFAULT 1;');
+  }
+  db.exec(`
+    UPDATE project_members
+    SET active = COALESCE(active, 1);
+    DROP TRIGGER IF EXISTS pane_members_must_be_project_members;
+    CREATE TRIGGER pane_members_must_be_project_members
+    BEFORE INSERT ON pane_members
+    FOR EACH ROW
+    BEGIN
+      SELECT
+        CASE
+          WHEN NOT EXISTS (
+            SELECT 1
+            FROM panes p
+            JOIN project_members pm ON pm.project_id = p.project_id
+            WHERE p.pane_id = NEW.pane_id
+              AND pm.user_id = NEW.user_id
+              AND pm.active = 1
+          )
+          THEN RAISE(ABORT, 'pane_members must be a subset of project_members')
+        END;
+    END;
+  `);
+};
+
+ensureProjectMemberActiveSchema();
+
 const newId = (prefix) => `${prefix}_${randomUUID()}`;
 
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
@@ -956,6 +1166,8 @@ const projectMembershipsByUserStmt = db.prepare(`
   SELECT project_id, role, joined_at
   FROM project_members
   WHERE user_id = ?
+    AND active = 1
+    AND project_id NOT IN (SELECT project_id FROM personal_task_spaces)
   ORDER BY joined_at ASC
 `);
 
@@ -964,20 +1176,29 @@ const projectForMemberStmt = db.prepare(`
   SELECT p.*, pm.role AS membership_role, pm.joined_at
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.project_id
-  WHERE p.project_id = ? AND pm.user_id = ?
+  WHERE p.project_id = ? AND pm.user_id = ? AND pm.active = 1
 `);
 const listProjectsForUserStmt = db.prepare(`
   SELECT p.*, pm.role AS membership_role, pm.joined_at
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.project_id
   WHERE pm.user_id = ?
+    AND pm.active = 1
+    AND p.project_id NOT IN (SELECT project_id FROM personal_task_spaces)
   ORDER BY p.updated_at DESC
+`);
+const personalTaskSpaceByUserStmt = db.prepare('SELECT * FROM personal_task_spaces WHERE user_id = ?');
+const personalTaskSpaceByProjectStmt = db.prepare('SELECT * FROM personal_task_spaces WHERE project_id = ?');
+const insertPersonalTaskSpaceStmt = db.prepare(`
+  INSERT INTO personal_task_spaces (user_id, project_id, collection_id, created_at)
+  VALUES (?, ?, ?, ?)
 `);
 const projectMembersByProjectStmt = db.prepare(`
   SELECT pm.project_id, pm.user_id, pm.role, pm.joined_at, u.display_name, u.email
   FROM project_members pm
   JOIN users u ON u.user_id = pm.user_id
   WHERE pm.project_id = ?
+    AND pm.active = 1
   ORDER BY pm.joined_at ASC
 `);
 const insertProjectStmt = db.prepare(`
@@ -985,10 +1206,18 @@ const insertProjectStmt = db.prepare(`
   VALUES (?, ?, ?, ?, ?)
 `);
 const insertProjectMemberStmt = db.prepare(`
-  INSERT OR REPLACE INTO project_members (project_id, user_id, role, joined_at)
-  VALUES (?, ?, ?, ?)
+  INSERT INTO project_members (project_id, user_id, role, joined_at, active)
+  VALUES (?, ?, ?, ?, 1)
+  ON CONFLICT(project_id, user_id) DO UPDATE SET
+    role = excluded.role,
+    joined_at = excluded.joined_at,
+    active = 1
 `);
-const deleteProjectMemberStmt = db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?');
+const deactivateProjectMemberStmt = db.prepare(`
+  UPDATE project_members
+  SET active = 0
+  WHERE project_id = ? AND user_id = ?
+`);
 
 const paneByIdStmt = db.prepare('SELECT * FROM panes WHERE pane_id = ?');
 const paneDocByPaneStmt = db.prepare('SELECT * FROM docs WHERE pane_id = ?');
@@ -1000,13 +1229,27 @@ const paneMembersStmt = db.prepare(`
   ORDER BY pm.joined_at ASC
 `);
 const paneMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
-const projectMembershipExistsStmt = db.prepare('SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
-const projectMembershipRoleStmt = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
-const paneListForUserByProjectStmt = db.prepare(`
+const projectMembershipExistsStmt = db.prepare(`
+  SELECT 1 AS ok
+  FROM project_members
+  WHERE project_id = ? AND user_id = ? AND active = 1
+  LIMIT 1
+`);
+const projectMembershipRoleStmt = db.prepare(`
+  SELECT role
+  FROM project_members
+  WHERE project_id = ? AND user_id = ? AND active = 1
+  LIMIT 1
+`);
+const activeOwnerCountByProjectStmt = db.prepare(`
+  SELECT COUNT(*) AS count
+  FROM project_members
+  WHERE project_id = ? AND role = 'owner' AND active = 1
+`);
+const paneListForProjectStmt = db.prepare(`
   SELECT p.*
   FROM panes p
-  JOIN pane_members pm ON pm.pane_id = p.pane_id
-  WHERE p.project_id = ? AND pm.user_id = ?
+  WHERE p.project_id = ?
   ORDER BY p.sort_order ASC, p.created_at ASC
 `);
 const paneNextSortStmt = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_sort FROM panes WHERE project_id = ?');
@@ -1076,6 +1319,14 @@ const insertRecordStmt = db.prepare(`
   INSERT INTO records (record_id, project_id, collection_id, title, created_by, created_at, updated_at, archived_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
 `);
+const insertRecordProvenanceStmt = db.prepare(`
+  INSERT OR REPLACE INTO record_provenance (record_id, source_pane_id, created_by, created_at)
+  VALUES (?, ?, ?, ?)
+`);
+const insertTaskOriginStmt = db.prepare(`
+  INSERT OR REPLACE INTO task_origins (record_id, origin_kind, source_pane_id, source_view_id, created_by, created_at)
+  VALUES (?, ?, ?, ?, ?, ?)
+`);
 const updateRecordStmt = db.prepare(`
   UPDATE records
   SET title = ?, updated_at = ?, archived_at = ?
@@ -1137,6 +1388,7 @@ const mentionSearchUsersStmt = db.prepare(`
   FROM project_members pm
   JOIN users u ON u.user_id = pm.user_id
   WHERE pm.project_id = ?
+    AND pm.active = 1
     AND (
       ? = ''
       OR LOWER(u.display_name) LIKE ?
@@ -1177,6 +1429,75 @@ const relationSearchRecordsStmt = db.prepare(`
   ORDER BY r.updated_at DESC
   LIMIT ?
 `);
+const taskRowsByProjectStmt = db.prepare(`
+  SELECT
+    r.*,
+    c.name AS collection_name,
+    ts.status AS task_status,
+    ts.priority AS task_priority,
+    ts.completed_at AS task_completed_at,
+    ts.updated_at AS task_updated_at
+  FROM records r
+  JOIN task_state ts ON ts.record_id = r.record_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE r.project_id = ? AND r.archived_at IS NULL
+  ORDER BY
+    CASE WHEN ts.completed_at IS NULL THEN 0 ELSE 1 END ASC,
+    COALESCE(ts.updated_at, r.updated_at) DESC,
+    r.record_id DESC
+`);
+const taskRowsByAssigneeStmt = db.prepare(`
+  SELECT
+    r.*,
+    p.name AS project_name,
+    c.name AS collection_name,
+    ts.status AS task_status,
+    ts.priority AS task_priority,
+    ts.completed_at AS task_completed_at,
+    ts.updated_at AS task_updated_at,
+    a.assigned_at AS assigned_at
+  FROM assignments a
+  JOIN records r ON r.record_id = a.record_id
+  JOIN task_state ts ON ts.record_id = r.record_id
+  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = a.user_id AND pm.active = 1
+  LEFT JOIN projects p ON p.project_id = r.project_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE a.user_id = ? AND r.archived_at IS NULL
+  ORDER BY
+    CASE WHEN ts.completed_at IS NULL THEN 0 ELSE 1 END ASC,
+    a.assigned_at DESC,
+    COALESCE(ts.updated_at, r.updated_at) DESC,
+    r.record_id DESC
+  LIMIT ?
+`);
+const eventRowsByParticipantStmt = db.prepare(`
+  SELECT
+    r.record_id,
+    r.project_id,
+    r.collection_id,
+    r.title,
+    r.updated_at,
+    p.name AS project_name,
+    c.name AS collection_name,
+    es.start_dt,
+    es.end_dt,
+    es.timezone,
+    es.location,
+    es.updated_at AS event_updated_at
+  FROM event_participants ep
+  JOIN records r ON r.record_id = ep.record_id
+  JOIN event_state es ON es.record_id = r.record_id
+  JOIN project_members pm ON pm.project_id = r.project_id AND pm.user_id = ep.user_id AND pm.active = 1
+  LEFT JOIN projects p ON p.project_id = r.project_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  WHERE ep.user_id = ? AND r.archived_at IS NULL
+    AND COALESCE(julianday(es.end_dt), julianday(es.start_dt)) >= julianday(?)
+  ORDER BY
+    CASE WHEN julianday(es.start_dt) IS NULL THEN 1 ELSE 0 END ASC,
+    julianday(es.start_dt) ASC,
+    r.record_id ASC
+  LIMIT ?
+`);
 
 const insertRecordCapabilityStmt = db.prepare('INSERT OR IGNORE INTO record_capabilities (record_id, capability_type, created_at) VALUES (?, ?, ?)');
 const capabilitiesByRecordStmt = db.prepare('SELECT capability_type FROM record_capabilities WHERE record_id = ? ORDER BY capability_type ASC');
@@ -1187,6 +1508,38 @@ const upsertTaskStateStmt = db.prepare(`
   DO UPDATE SET status = excluded.status, priority = excluded.priority, completed_at = excluded.completed_at, updated_at = excluded.updated_at
 `);
 const taskStateByRecordStmt = db.prepare('SELECT * FROM task_state WHERE record_id = ?');
+const taskOriginByRecordStmt = db.prepare(`
+  SELECT
+    r.record_id,
+    COALESCE(tor.origin_kind, CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END) AS origin_kind,
+    COALESCE(tor.source_pane_id, rp.source_pane_id) AS source_pane_id,
+    tor.source_view_id AS source_view_id
+  FROM records r
+  LEFT JOIN task_origins tor ON tor.record_id = r.record_id
+  LEFT JOIN record_provenance rp ON rp.record_id = r.record_id
+  WHERE r.record_id = ?
+  LIMIT 1
+`);
+const taskSummaryRowByRecordStmt = db.prepare(`
+  SELECT
+    r.*,
+    p.name AS project_name,
+    c.name AS collection_name,
+    ts.status AS task_status,
+    ts.priority AS task_priority,
+    ts.completed_at AS task_completed_at,
+    ts.updated_at AS task_updated_at,
+    COALESCE(tor.origin_kind, CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END) AS task_origin_kind,
+    tor.source_view_id AS task_source_view_id
+  FROM records r
+  JOIN task_state ts ON ts.record_id = r.record_id
+  LEFT JOIN projects p ON p.project_id = r.project_id
+  LEFT JOIN collections c ON c.collection_id = r.collection_id
+  LEFT JOIN task_origins tor ON tor.record_id = r.record_id
+  LEFT JOIN record_provenance rp ON rp.record_id = r.record_id
+  WHERE r.record_id = ?
+  LIMIT 1
+`);
 const upsertEventStateStmt = db.prepare(`
   INSERT INTO event_state (record_id, start_dt, end_dt, timezone, location, updated_at)
   VALUES (?, ?, ?, ?, ?, ?)
@@ -1222,6 +1575,44 @@ const insertFileStmt = db.prepare(`
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 const insertFileBlobStmt = db.prepare('INSERT INTO file_blobs (file_id, storage_pointer, created_at) VALUES (?, ?, ?)');
+const filesByProjectStmt = db.prepare(`
+  SELECT *
+  FROM files
+  WHERE project_id = ?
+  ORDER BY created_at DESC, file_id DESC
+`);
+const projectScopedFilesByProjectStmt = db.prepare(`
+  SELECT f.*
+  FROM files f
+  LEFT JOIN panes p ON p.pane_id = json_extract(f.metadata_json, '$.pane_id')
+  WHERE f.project_id = ?
+    AND NOT (
+      p.pane_id IS NOT NULL
+      AND (
+        COALESCE(json_extract(f.metadata_json, '$.scope'), '') = 'pane'
+        OR (
+          COALESCE(json_extract(f.metadata_json, '$.pane_id'), '') != ''
+          AND f.provider_path LIKE 'Pane Files/%'
+        )
+      )
+    )
+  ORDER BY f.created_at DESC, f.file_id DESC
+`);
+const paneScopedFilesByProjectStmt = db.prepare(`
+  SELECT f.*
+  FROM files f
+  LEFT JOIN panes p ON p.pane_id = json_extract(f.metadata_json, '$.pane_id')
+  WHERE f.project_id = ?
+    AND p.pane_id = ?
+    AND (
+      COALESCE(json_extract(f.metadata_json, '$.scope'), '') = 'pane'
+      OR (
+        COALESCE(json_extract(f.metadata_json, '$.pane_id'), '') != ''
+        AND f.provider_path LIKE 'Pane Files/%'
+      )
+    )
+  ORDER BY f.created_at DESC, f.file_id DESC
+`);
 
 const insertAttachmentStmt = db.prepare(`
   INSERT INTO entity_attachments (
@@ -1248,7 +1639,30 @@ const attachmentsByEntityStmt = db.prepare(`
   WHERE ea.project_id = ? AND ea.entity_type = ? AND ea.entity_id = ?
   ORDER BY ea.created_at DESC
 `);
+const attachmentsByProjectStmt = db.prepare(`
+  SELECT *
+  FROM entity_attachments
+  WHERE project_id = ?
+  ORDER BY created_at DESC, attachment_id DESC
+`);
 const attachmentByIdStmt = db.prepare('SELECT * FROM entity_attachments WHERE attachment_id = ?');
+const updateFileMetadataStmt = db.prepare('UPDATE files SET metadata_json = ? WHERE file_id = ?');
+const updateAttachmentMetadataStmt = db.prepare('UPDATE entity_attachments SET metadata_json = ? WHERE attachment_id = ?');
+const recordSourcePaneByRecordStmt = db.prepare(`
+  SELECT rp.record_id, rp.source_pane_id AS pane_id, p.name AS pane_name, d.doc_id
+  FROM record_provenance rp
+  JOIN panes p ON p.pane_id = rp.source_pane_id
+  LEFT JOIN docs d ON d.pane_id = p.pane_id
+  WHERE rp.record_id = ?
+  LIMIT 1
+`);
+const docSourcePaneByDocStmt = db.prepare(`
+  SELECT d.doc_id, p.pane_id, p.name AS pane_name
+  FROM docs d
+  JOIN panes p ON p.pane_id = d.pane_id
+  WHERE d.doc_id = ?
+  LIMIT 1
+`);
 const defaultAssetRootByProjectStmt = db.prepare(`
   SELECT *
   FROM asset_roots
@@ -1317,15 +1731,8 @@ const mentionsByTargetStmt = db.prepare(`
   LEFT JOIN comments c ON m.source_entity_type = 'comment' AND c.comment_id = m.source_entity_id
   LEFT JOIN docs cdoc ON c.target_entity_type = 'doc' AND cdoc.doc_id = c.target_entity_id
   LEFT JOIN panes cp ON cp.pane_id = cdoc.pane_id
-  LEFT JOIN pane_members spm ON spm.pane_id = d.pane_id AND spm.user_id = ?
-  LEFT JOIN pane_members cpm ON cpm.pane_id = cdoc.pane_id AND cpm.user_id = ?
   LEFT JOIN comment_anchors ca ON ca.comment_id = c.comment_id
   WHERE m.project_id = ? AND m.target_entity_type = ? AND m.target_entity_id = ?
-    AND (
-      (m.source_entity_type = 'doc' AND spm.user_id IS NOT NULL)
-      OR (m.source_entity_type = 'comment' AND (c.target_entity_type IS NULL OR c.target_entity_type != 'doc' OR cpm.user_id IS NOT NULL))
-      OR (m.source_entity_type != 'doc' AND m.source_entity_type != 'comment')
-    )
   ORDER BY m.created_at DESC
 `);
 
@@ -1370,6 +1777,9 @@ const insertNotificationStmt = db.prepare(`
   ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
 `);
 const notificationsByUserStmt = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?');
+const unreadNotificationsByUserStmt = db.prepare(
+  'SELECT * FROM notifications WHERE user_id = ? AND read_at IS NULL ORDER BY created_at DESC LIMIT ?',
+);
 const notificationByIdStmt = db.prepare('SELECT * FROM notifications WHERE notification_id = ?');
 const markNotificationReadStmt = db.prepare('UPDATE notifications SET read_at = ? WHERE notification_id = ? AND user_id = ?');
 
@@ -1400,6 +1810,14 @@ const ensureProjectMembership = (userId, projectId) => {
   const membership = projectMembershipExistsStmt.get(projectId, userId);
   if (!membership?.ok) {
     return { status: 403, code: 'forbidden', message: 'Project membership required.' };
+  }
+  return null;
+};
+
+const ensureProjectAdminMembership = (userId, projectId) => {
+  const membershipRole = asText(projectMembershipRoleStmt.get(projectId, userId)?.role);
+  if (membershipRole !== 'owner' && membershipRole !== 'admin') {
+    return { status: 403, code: 'forbidden', message: 'Project owner or admin access required.' };
   }
   return null;
 };
@@ -1442,7 +1860,25 @@ const requirePaneMember = (paneId, userId) => {
   };
 };
 
-const requireDocAccess = (docId, userId) => {
+const requirePaneReadable = (paneId, userId) => {
+  const pane = paneByIdStmt.get(paneId);
+  if (!pane) {
+    return { error: { status: 404, code: 'not_found', message: 'Pane not found.' } };
+  }
+
+  const projectGate = requireProjectMember(pane.project_id, userId);
+  if (projectGate.error) {
+    return projectGate;
+  }
+
+  return {
+    pane_id: paneId,
+    project_id: pane.project_id,
+    can_edit: !ensurePaneMembership(userId, paneId),
+  };
+};
+
+const requireDocReadable = (docId, userId) => {
   const doc = paneForDocStmt.get(docId);
   if (!doc) {
     return { error: { status: 404, code: 'not_found', message: 'Doc not found.' } };
@@ -1453,16 +1889,144 @@ const requireDocAccess = (docId, userId) => {
     return projectGate;
   }
 
-  const paneGate = ensurePaneMembership(userId, doc.pane_id);
-  if (paneGate) {
-    return { error: paneGate };
-  }
-
   return {
     doc_id: doc.doc_id,
     pane_id: doc.pane_id,
     project_id: doc.project_id,
+    can_edit: !ensurePaneMembership(userId, doc.pane_id),
   };
+};
+
+const requireDocEditable = (docId, userId) => {
+  const docGate = requireDocReadable(docId, userId);
+  if (docGate.error) {
+    return docGate;
+  }
+
+  const paneGate = ensurePaneMembership(userId, docGate.pane_id);
+  if (paneGate) {
+    return { error: paneGate };
+  }
+
+  return docGate;
+};
+
+const requireEditablePaneInProject = (
+  projectId,
+  paneId,
+  userId,
+  {
+    required = true,
+    fieldName = 'pane_id',
+    missingMessage = 'Only pane editors can make this change.',
+    forbiddenMessage = 'Only pane editors can make this change.',
+  } = {},
+) => {
+  const normalizedPaneId = asText(paneId);
+  if (!normalizedPaneId) {
+    if (!required) {
+      return { pane_id: null, project_id: projectId };
+    }
+    return {
+      error: {
+        status: 403,
+        code: 'pane_edit_required',
+        message: missingMessage,
+      },
+    };
+  }
+
+  const paneGate = requirePaneMember(normalizedPaneId, userId);
+  if (paneGate.error) {
+    if (paneGate.error.status === 403) {
+      return {
+        error: {
+          status: 403,
+          code: 'pane_edit_required',
+          message: forbiddenMessage,
+        },
+      };
+    }
+    return paneGate;
+  }
+
+  if (paneGate.project_id !== projectId) {
+    return {
+      error: {
+        status: 400,
+        code: 'invalid_input',
+        message: `${fieldName} must belong to the same project.`,
+      },
+    };
+  }
+
+  return paneGate;
+};
+
+const mutationContextPaneIdFromPayload = (payload) => asText(payload?.mutation_context_pane_id);
+
+const requirePaneOriginMutationContext = (projectId, sourcePaneId, mutationContextPaneId, userId) => {
+  const normalizedSourcePaneId = asText(sourcePaneId);
+  if (!normalizedSourcePaneId) {
+    return {
+      error: {
+        status: 409,
+        code: 'pane_edit_required',
+        message: 'This item no longer has an editable source pane.',
+      },
+    };
+  }
+
+  const normalizedMutationContextPaneId = asText(mutationContextPaneId);
+  if (!normalizedMutationContextPaneId) {
+    return {
+      error: {
+        status: 403,
+        code: 'pane_edit_required',
+        message: 'Open this item from its editable pane to make this change.',
+      },
+    };
+  }
+
+  if (normalizedMutationContextPaneId !== normalizedSourcePaneId) {
+    return {
+      error: {
+        status: 403,
+        code: 'pane_edit_required',
+        message: 'Open this item from its source pane to make this change.',
+      },
+    };
+  }
+
+  return requireEditablePaneInProject(projectId, normalizedSourcePaneId, userId, {
+    fieldName: 'mutation_context_pane_id',
+    forbiddenMessage: 'Only editors of this pane can make this change.',
+  });
+};
+
+const requireRecordMutationContext = (projectId, recordId, mutationContextPaneId, userId) => {
+  const origin = taskOriginRecord(recordId);
+  if (!origin || origin.origin_kind !== 'pane') {
+    return null;
+  }
+  return requirePaneOriginMutationContext(projectId, origin.source_pane_id, mutationContextPaneId, userId);
+};
+
+const parseDateTimeMs = (value) => {
+  const normalized = asText(value);
+  if (!normalized) {
+    return null;
+  }
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+const isParsableDateTime = (value) => parseDateTimeMs(value) !== null;
+
+const hasChronologicalDateTimeRange = (startValue, endValue) => {
+  const startMs = parseDateTimeMs(startValue);
+  const endMs = parseDateTimeMs(endValue);
+  return startMs !== null && endMs !== null && endMs > startMs;
 };
 
 const timelineRecord = (row) => ({
@@ -1479,7 +2043,7 @@ const timelineRecord = (row) => ({
 
 const notificationRecord = (row) => ({
   notification_id: row.notification_id,
-  project_id: row.project_id,
+  project_id: isPersonalTaskSpaceProject(row.project_id) ? null : row.project_id,
   user_id: row.user_id,
   reason: row.reason,
   entity_type: row.entity_type,
@@ -1507,12 +2071,60 @@ const emitTimelineEvent = ({ projectId, actorUserId, eventType, primaryEntityTyp
 
 const createNotification = ({ projectId, userId, reason, entityType, entityId, payload = {} }) => {
   if (!notificationReasonSet.has(reason)) {
+    return null;
+  }
+  const routedPayload = withEntityRoutePayload(entityType, entityId, payload);
+  const notificationId = newId('ntf');
+  insertNotificationStmt.run(notificationId, projectId, userId, reason, entityType, entityId, toJson(routedPayload), nowIso());
+  return {
+    notification_id: notificationId,
+    user_id: userId,
+    project_id: projectId,
+    entity_type: entityType,
+    entity_id: entityId,
+  };
+};
+
+const hubLiveSocketsByUserId = new Map();
+
+const sendLiveMessage = (socket, payload) => {
+  if (!socket || socket.readyState !== 1) {
     return;
   }
-  insertNotificationStmt.run(newId('ntf'), projectId, userId, reason, entityType, entityId, toJson(payload), nowIso());
+  socket.send(JSON.stringify(payload));
+};
+
+const broadcastLiveMessage = (userIds, payload) => {
+  for (const userId of new Set((userIds || []).map((value) => asText(value)).filter(Boolean))) {
+    const sockets = hubLiveSocketsByUserId.get(userId);
+    if (!sockets || sockets.size === 0) {
+      continue;
+    }
+    for (const socket of sockets) {
+      sendLiveMessage(socket, payload);
+    }
+  }
+};
+
+const broadcastTaskChanged = (recordId) => {
+  const row = taskSummaryRowByRecordStmt.get(recordId);
+  if (!row) {
+    return;
+  }
+  const recipientUserIds = projectMembersByProjectStmt.all(row.project_id).map((member) => member.user_id);
+  const originKind = asText(row.task_origin_kind) || 'project';
+  broadcastLiveMessage(recipientUserIds, {
+    type: 'task.changed',
+    task: {
+      record_id: row.record_id,
+      project_id: originKind === 'personal' ? null : row.project_id,
+      origin_kind: originKind,
+    },
+  });
 };
 
 const collabTicketStore = new Map();
+const liveTicketStore = new Map();
 
 const cleanupExpiredCollabTickets = () => {
   const nowMs = Date.now();
@@ -1523,7 +2135,16 @@ const cleanupExpiredCollabTickets = () => {
   }
 };
 
-const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, accessToken }) => {
+const cleanupExpiredLiveTickets = () => {
+  const nowMs = Date.now();
+  for (const [ticket, entry] of liveTicketStore.entries()) {
+    if (entry.expires_at_ms <= nowMs) {
+      liveTicketStore.delete(ticket);
+    }
+  }
+};
+
+const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, accessToken, canEdit }) => {
   cleanupExpiredCollabTickets();
   const ticket = `wst_${randomUUID().replace(/-/g, '')}`;
   const issuedAtMs = Date.now();
@@ -1536,6 +2157,7 @@ const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, acce
     user_id: userId,
     display_name: displayName,
     access_token: accessToken,
+    can_edit: Boolean(canEdit),
     issued_at_ms: issuedAtMs,
     expires_at_ms: expiresAtMs,
   });
@@ -1570,14 +2192,54 @@ const consumeCollabTicket = ({ wsTicket, docId }) => {
       user_id: entry.user_id,
       display_name: entry.display_name,
       access_token: entry.access_token,
+      can_edit: Boolean(entry.can_edit),
       issued_at: new Date(entry.issued_at_ms).toISOString(),
       expires_at: new Date(entry.expires_at_ms).toISOString(),
     },
   };
 };
 
-const ensureUserFromRequest = async (request) => {
-  const token = parseBearerToken(request);
+const issueLiveTicket = ({ userId }) => {
+  cleanupExpiredLiveTickets();
+  const ticket = `wst_${randomUUID().replace(/-/g, '')}`;
+  const issuedAtMs = Date.now();
+  const expiresAtMs = issuedAtMs + HUB_LIVE_TICKET_TTL_MS;
+  liveTicketStore.set(ticket, {
+    ticket,
+    user_id: userId,
+    issued_at_ms: issuedAtMs,
+    expires_at_ms: expiresAtMs,
+  });
+  return {
+    ws_ticket: ticket,
+    issued_at: new Date(issuedAtMs).toISOString(),
+    expires_at: new Date(expiresAtMs).toISOString(),
+    expires_in_ms: HUB_LIVE_TICKET_TTL_MS,
+  };
+};
+
+const consumeLiveTicket = (wsTicket) => {
+  cleanupExpiredLiveTickets();
+  const entry = liveTicketStore.get(wsTicket);
+  if (!entry) {
+    return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired live ticket.' } };
+  }
+
+  liveTicketStore.delete(wsTicket);
+  if (entry.expires_at_ms <= Date.now()) {
+    return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired live ticket.' } };
+  }
+
+  return {
+    ticket: {
+      user_id: entry.user_id,
+      issued_at: new Date(entry.issued_at_ms).toISOString(),
+      expires_at: new Date(entry.expires_at_ms).toISOString(),
+    },
+  };
+};
+
+const ensureUserFromToken = async (token) => {
   if (!token) {
     return { status: 401, code: 'unauthorized', message: 'Missing bearer token.' };
   }
@@ -1625,6 +2287,8 @@ const ensureUserFromRequest = async (request) => {
   };
 };
 
+const ensureUserFromRequest = async (request) => ensureUserFromToken(parseAccessToken(request));
+
 const projectRecord = (row) => ({
   project_id: row.project_id,
   name: row.name,
@@ -1664,12 +2328,20 @@ const recordValuesMap = (recordId) => {
   return map;
 };
 
-const recordSummary = (record) => ({
+const sourcePaneFromPrefetch = (sourcePaneByRecordId, recordId) => {
+  if (sourcePaneByRecordId && sourcePaneByRecordId.has(recordId)) {
+    return sourcePaneByRecordId.get(recordId) ?? null;
+  }
+  return recordSourcePane(recordId);
+};
+
+const recordSummary = (record, sourcePaneByRecordId = null) => ({
   record_id: record.record_id,
   collection_id: record.collection_id,
   title: record.title,
   fields: recordValuesMap(record.record_id),
   updated_at: record.updated_at,
+  source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, record.record_id),
 });
 
 const recordDetail = (record) => {
@@ -1677,6 +2349,7 @@ const recordDetail = (record) => {
   const values = recordValuesMap(record.record_id);
   const capabilityRows = capabilitiesByRecordStmt.all(record.record_id);
   const capabilityTypes = new Set(capabilityRows.map((row) => row.capability_type));
+  const taskOrigin = taskOriginRecord(record.record_id);
   const task = taskStateByRecordStmt.get(record.record_id);
   const event = eventStateByRecordStmt.get(record.record_id);
   const recurrence = recurrenceByRecordStmt.get(record.record_id);
@@ -1759,6 +2432,9 @@ const recordDetail = (record) => {
     project_id: record.project_id,
     collection_id: record.collection_id,
     title: record.title,
+    origin_kind: taskOrigin?.origin_kind || null,
+    source_view_id: taskOrigin?.source_view_id || null,
+    source_pane: recordSourcePane(record.record_id),
     schema,
     values,
     capabilities: {
@@ -1798,7 +2474,7 @@ const recordDetail = (record) => {
   };
 };
 
-const paneSummary = (pane) => {
+const paneSummary = (pane, viewerUserId = null) => {
   const doc = paneDocByPaneStmt.get(pane.pane_id);
   const members = paneMembersStmt.all(pane.pane_id).map((member) => ({
     user_id: member.user_id,
@@ -1814,6 +2490,7 @@ const paneSummary = (pane) => {
     layout_config: parseJsonObject(pane.layout_config, {}),
     doc_id: doc?.doc_id || null,
     members,
+    can_edit: viewerUserId ? !ensurePaneMembership(viewerUserId, pane.pane_id) : undefined,
   };
 };
 
@@ -1975,6 +2652,7 @@ const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, ment
           mention_id: mentionId,
           source_entity_type: sourceEntityType,
           source_entity_id: sourceEntityId,
+          source_node_key: asText(mention.context?.nodeKey) || null,
         },
       });
     }
@@ -2080,6 +2758,43 @@ const withAuth = async (request) => {
   };
 };
 
+const isPersonalTaskSpaceProject = (projectId) => Boolean(projectId) && Boolean(personalTaskSpaceByProjectStmt.get(projectId));
+
+const ensurePersonalTaskSpace = (userId) => {
+  const existing = personalTaskSpaceByUserStmt.get(userId);
+  if (existing) {
+    return existing;
+  }
+
+  const now = nowIso();
+  const projectId = newId('prj');
+  const collectionId = newId('col');
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const current = personalTaskSpaceByUserStmt.get(userId);
+    if (current) {
+      db.exec('COMMIT');
+      return current;
+    }
+
+    insertProjectStmt.run(projectId, 'Hub', userId, now, now);
+    insertProjectMemberStmt.run(projectId, userId, 'owner', now);
+    insertCollectionStmt.run(collectionId, projectId, 'Personal Tasks', 'inbox', 'slate', now, now);
+    insertPersonalTaskSpaceStmt.run(userId, projectId, collectionId, now);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // no-op
+    }
+    throw error;
+  }
+
+  return personalTaskSpaceByUserStmt.get(userId);
+};
+
 const safeNextcloudConfig = () => Boolean(NEXTCLOUD_BASE_URL && NEXTCLOUD_USER && NEXTCLOUD_APP_PASSWORD);
 
 const nextcloudAuthHeader = () =>
@@ -2120,6 +2835,532 @@ const resolveProjectAssetRoot = (projectId, requestedAssetRootId = '') => {
   return { root };
 };
 
+const normalizeTrackedFileScope = (row, metadata) => {
+  const explicitScope = asText(metadata.scope);
+  const paneId = asNullableText(metadata.pane_id);
+  const paneExists = paneId ? Boolean(paneByIdStmt.get(paneId)) : false;
+  if (explicitScope === 'pane') {
+    return paneExists ? 'pane' : 'project';
+  }
+  if (explicitScope === 'project') {
+    return 'project';
+  }
+  const providerPath = asText(row.provider_path);
+  if (paneExists && providerPath.startsWith('Pane Files/')) {
+    return 'pane';
+  }
+  return 'project';
+};
+
+const projectScopedAssetMetadata = (metadata) => {
+  const normalizedMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+  const { pane_id: _paneId, pane_name: _paneName, ...restMetadata } = normalizedMetadata;
+  return {
+    ...restMetadata,
+    scope: 'project',
+  };
+};
+
+const trackedFileRecord = (row) => {
+  const metadata = parseJsonObject(row.metadata_json, {});
+  const scope = normalizeTrackedFileScope(row, metadata);
+  return {
+    file_id: row.file_id,
+    project_id: row.project_id,
+    asset_root_id: row.asset_root_id,
+    provider: row.provider,
+    asset_path: row.provider_path,
+    provider_path: row.provider_path,
+    name: row.name,
+    mime_type: row.mime_type,
+    size_bytes: row.size_bytes,
+    created_by: row.created_by,
+    created_at: row.created_at,
+    scope,
+    pane_id: scope === 'pane' ? asNullableText(metadata.pane_id) : null,
+    metadata,
+    proxy_url: buildAssetProxyPath({
+      projectId: row.project_id,
+      assetRootId: row.asset_root_id,
+      assetPath: row.provider_path,
+    }),
+  };
+};
+
+const reassignPaneScopedAssetsToProject = (projectId, paneId) => {
+  const files = filesByProjectStmt.all(projectId);
+  for (const file of files) {
+    const metadata = parseJsonObject(file.metadata_json, {});
+    if (normalizeTrackedFileScope(file, metadata) !== 'pane' || asNullableText(metadata.pane_id) !== paneId) {
+      continue;
+    }
+    updateFileMetadataStmt.run(toJson(projectScopedAssetMetadata(metadata)), file.file_id);
+  }
+
+  const attachments = attachmentsByProjectStmt.all(projectId);
+  for (const attachment of attachments) {
+    const metadata = parseJsonObject(attachment.metadata_json, {});
+    if (asNullableText(metadata.pane_id) !== paneId) {
+      continue;
+    }
+    updateAttachmentMetadataStmt.run(toJson(projectScopedAssetMetadata(metadata)), attachment.attachment_id);
+  }
+};
+
+const loadAssignmentsByRecordId = (recordIds) => {
+  if (!Array.isArray(recordIds) || recordIds.length === 0) {
+    return new Map();
+  }
+
+  const uniqueRecordIds = [...new Set(recordIds.map((recordId) => asText(recordId)).filter(Boolean))];
+  const byRecordId = new Map(uniqueRecordIds.map((recordId) => [recordId, []]));
+  const chunkSize = 900;
+
+  for (let index = 0; index < uniqueRecordIds.length; index += chunkSize) {
+    const chunk = uniqueRecordIds.slice(index, index + chunkSize);
+    if (chunk.length === 0) {
+      continue;
+    }
+
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(`
+      SELECT record_id, user_id, assigned_at
+      FROM assignments
+      WHERE record_id IN (${placeholders})
+      ORDER BY assigned_at ASC
+    `).all(...chunk);
+
+    for (const row of rows) {
+      if (!byRecordId.has(row.record_id)) {
+        byRecordId.set(row.record_id, []);
+      }
+      byRecordId.get(row.record_id).push({
+        user_id: row.user_id,
+        assigned_at: row.assigned_at,
+      });
+    }
+  }
+
+  return byRecordId;
+};
+
+const encodeTaskCursor = (row) =>
+  Buffer.from(
+    JSON.stringify({
+      bucket: Number(row.task_sort_bucket) || 0,
+      sort_at: asText(row.task_sort_at),
+      record_id: asText(row.record_id),
+    }),
+  ).toString('base64url');
+
+const decodeTaskCursor = (value) => {
+  const encoded = asText(value);
+  if (!encoded) {
+    return null;
+  }
+  try {
+    const parsed = parseJson(Buffer.from(encoded, 'base64url').toString('utf8'), null);
+    const bucket = Number(parsed?.bucket);
+    const sortAt = asText(parsed?.sort_at);
+    const recordId = asText(parsed?.record_id);
+    if (!Number.isFinite(bucket) || (bucket !== 0 && bucket !== 1) || !sortAt || !recordId) {
+      return null;
+    }
+    return {
+      bucket,
+      sort_at: sortAt,
+      record_id: recordId,
+    };
+  } catch {
+    return null;
+  }
+};
+
+const taskOriginRecord = (recordId) => {
+  const row = taskOriginByRecordStmt.get(recordId);
+  if (!row) {
+    return null;
+  }
+  return {
+    origin_kind: asText(row.origin_kind) || 'project',
+    source_pane_id: asNullableText(row.source_pane_id),
+    source_view_id: asNullableText(row.source_view_id),
+  };
+};
+
+const taskSummaryRecord = (row, assignmentsByRecordId = null, sourcePaneByRecordId = null) => {
+  const originKind = asText(row.task_origin_kind) || 'project';
+  return {
+  record_id: row.record_id,
+  project_id: originKind === 'personal' ? null : row.project_id,
+  project_name: originKind === 'personal' ? null : asNullableText(row.project_name),
+  collection_id: row.collection_id,
+  collection_name: asNullableText(row.collection_name),
+  title: row.title,
+  updated_at: row.updated_at,
+  task_state: {
+    status: row.task_status,
+    priority: row.task_priority,
+    completed_at: row.task_completed_at,
+    updated_at: row.task_updated_at,
+  },
+  assignments:
+    assignmentsByRecordId && assignmentsByRecordId.has(row.record_id)
+      ? assignmentsByRecordId.get(row.record_id)
+      : assignmentsByRecordStmt.all(row.record_id).map((assignment) => ({
+          user_id: assignment.user_id,
+          assigned_at: assignment.assigned_at,
+        })),
+  origin_kind: originKind,
+  source_view_id: asNullableText(row.task_source_view_id),
+  source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, row.record_id),
+  };
+};
+
+const sourcePaneRecord = (row) =>
+  row
+    ? {
+        pane_id: asText(row.pane_id) || null,
+        pane_name: asText(row.pane_name) || null,
+        doc_id: asText(row.doc_id) || null,
+      }
+    : null;
+
+const loadSourcePaneByRecordId = (recordIds) => {
+  if (!Array.isArray(recordIds) || recordIds.length === 0) {
+    return new Map();
+  }
+
+  const uniqueRecordIds = [...new Set(recordIds.map((recordId) => asText(recordId)).filter(Boolean))];
+  const byRecordId = new Map(uniqueRecordIds.map((recordId) => [recordId, null]));
+  const chunkSize = 900;
+
+  for (let index = 0; index < uniqueRecordIds.length; index += chunkSize) {
+    const chunk = uniqueRecordIds.slice(index, index + chunkSize);
+    if (chunk.length === 0) {
+      continue;
+    }
+
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(`
+      SELECT rp.record_id, rp.source_pane_id AS pane_id, p.name AS pane_name, d.doc_id
+      FROM record_provenance rp
+      JOIN panes p ON p.pane_id = rp.source_pane_id
+      LEFT JOIN docs d ON d.pane_id = p.pane_id
+      WHERE rp.record_id IN (${placeholders})
+    `).all(...chunk);
+
+    for (const row of rows) {
+      byRecordId.set(row.record_id, sourcePaneRecord(row));
+    }
+  }
+
+  return byRecordId;
+};
+
+const recordSourcePane = (recordId) => sourcePaneRecord(recordSourcePaneByRecordStmt.get(recordId));
+
+const loadTaskLensPage = ({ projectId = '', assignedUserId = '', sourcePaneId = '', limit = 50, cursor = '' }) => {
+  const safeLimit = Math.min(Math.max(asInteger(limit, 50, 1, 100), 1), 100);
+  const decodedCursor = decodeTaskCursor(cursor);
+  const taskSortBucketSql = `CASE WHEN ts.completed_at IS NULL THEN 0 ELSE 1 END`;
+  const taskSortAtSql = `COALESCE(ts.updated_at, r.updated_at)`;
+  const params = [];
+  const joins = [
+    'JOIN task_state ts ON ts.record_id = r.record_id',
+    'LEFT JOIN projects p ON p.project_id = r.project_id',
+    'LEFT JOIN collections c ON c.collection_id = r.collection_id',
+    'LEFT JOIN task_origins tor ON tor.record_id = r.record_id',
+    'LEFT JOIN record_provenance rp ON rp.record_id = r.record_id',
+  ];
+  const conditions = ['r.archived_at IS NULL'];
+
+  if (assignedUserId) {
+    joins.push('JOIN assignments a_filter ON a_filter.record_id = r.record_id');
+    joins.push('JOIN project_members pm_filter ON pm_filter.project_id = r.project_id AND pm_filter.user_id = a_filter.user_id AND pm_filter.active = 1');
+    conditions.push('a_filter.user_id = ?');
+    params.push(assignedUserId);
+  }
+
+  if (projectId) {
+    conditions.push('r.project_id = ?');
+    params.push(projectId);
+  }
+
+  if (sourcePaneId) {
+    conditions.push('COALESCE(tor.source_pane_id, rp.source_pane_id) = ?');
+    params.push(sourcePaneId);
+  }
+
+  if (decodedCursor) {
+    conditions.push(`(
+      ${taskSortBucketSql} > ?
+      OR (${taskSortBucketSql} = ? AND ${taskSortAtSql} < ?)
+      OR (${taskSortBucketSql} = ? AND ${taskSortAtSql} = ? AND r.record_id < ?)
+    )`);
+    params.push(
+      decodedCursor.bucket,
+      decodedCursor.bucket,
+      decodedCursor.sort_at,
+      decodedCursor.bucket,
+      decodedCursor.sort_at,
+      decodedCursor.record_id,
+    );
+  }
+
+  const rows = db
+    .prepare(`
+      SELECT
+        r.*,
+        p.name AS project_name,
+        c.name AS collection_name,
+        ts.status AS task_status,
+        ts.priority AS task_priority,
+        ts.completed_at AS task_completed_at,
+        ts.updated_at AS task_updated_at,
+        COALESCE(tor.origin_kind, CASE WHEN rp.record_id IS NOT NULL THEN 'pane' ELSE 'project' END) AS task_origin_kind,
+        tor.source_view_id AS task_source_view_id,
+        ${taskSortBucketSql} AS task_sort_bucket,
+        ${taskSortAtSql} AS task_sort_at
+      FROM records r
+      ${joins.join('\n      ')}
+      WHERE ${conditions.join('\n        AND ')}
+      ORDER BY
+        task_sort_bucket ASC,
+        task_sort_at DESC,
+        r.record_id DESC
+      LIMIT ?
+    `)
+    .all(...params, safeLimit + 1);
+
+  const hasMore = rows.length > safeLimit;
+  const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+  return {
+    rows: pageRows,
+    next_cursor: hasMore ? encodeTaskCursor(pageRows[pageRows.length - 1]) : null,
+  };
+};
+
+const decodeValidatedBase64 = (value) => {
+  const normalized = asText(value).replace(/\s+/g, '');
+  if (!normalized || normalized.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
+    return null;
+  }
+  try {
+    const decoded = Buffer.from(normalized, 'base64');
+    if (decoded.length === 0 && normalized !== '') {
+      return null;
+    }
+    return decoded.toString('base64') === normalized ? decoded : null;
+  } catch {
+    return null;
+  }
+};
+
+const signatureMatches = (buffer, bytes) => bytes.every((byte, index) => buffer[index] === byte);
+
+const detectMimeBySignature = (buffer) => {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
+    return null;
+  }
+  if (buffer.length >= 8 && signatureMatches(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return 'image/png';
+  }
+  if (buffer.length >= 3 && signatureMatches(buffer, [0xff, 0xd8, 0xff])) {
+    return 'image/jpeg';
+  }
+  if (buffer.length >= 6) {
+    const gifHeader = buffer.subarray(0, 6).toString('ascii');
+    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+      return 'image/gif';
+    }
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return 'application/pdf';
+  }
+  if (buffer.length >= 4 && (signatureMatches(buffer, [0x50, 0x4b, 0x03, 0x04]) || signatureMatches(buffer, [0x50, 0x4b, 0x05, 0x06]) || signatureMatches(buffer, [0x50, 0x4b, 0x07, 0x08]))) {
+    return 'application/zip';
+  }
+  if (buffer.length >= 2 && signatureMatches(buffer, [0x4d, 0x5a])) {
+    return 'application/x-msdownload';
+  }
+  if (buffer.length >= 4 && signatureMatches(buffer, [0x7f, 0x45, 0x4c, 0x46])) {
+    return 'application/x-executable';
+  }
+  if (
+    buffer.length >= 4 &&
+    (
+      signatureMatches(buffer, [0xfe, 0xed, 0xfa, 0xce]) ||
+      signatureMatches(buffer, [0xfe, 0xed, 0xfa, 0xcf]) ||
+      signatureMatches(buffer, [0xce, 0xfa, 0xed, 0xfe]) ||
+      signatureMatches(buffer, [0xcf, 0xfa, 0xed, 0xfe])
+    )
+  ) {
+    return 'application/x-mach-binary';
+  }
+  return null;
+};
+
+const isMimeCompatibleWithContent = (declaredMimeType, detectedMimeType) => {
+  const declared = asText(declaredMimeType).toLowerCase();
+  if (!declared || !detectedMimeType) {
+    return true;
+  }
+  if (declared === detectedMimeType) {
+    return true;
+  }
+  if (detectedMimeType === 'application/zip') {
+    return [
+      'application/zip',
+      'application/octet-stream',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/java-archive',
+      'application/vnd.android.package-archive',
+    ].includes(declared);
+  }
+  if (
+    ['application/x-msdownload', 'application/x-executable', 'application/x-mach-binary'].includes(detectedMimeType)
+  ) {
+    return declared === detectedMimeType || declared === 'application/octet-stream';
+  }
+  return false;
+};
+
+const safeDownloadFilename = (pathValue) => {
+  const rawName = normalizeAssetRelativePath(pathValue).split('/').filter(Boolean).pop() || 'download';
+  const fallback = rawName.replace(/[^A-Za-z0-9._-]/g, '_') || 'download';
+  return {
+    raw: rawName.replace(/["\\\r\n]/g, '_'),
+    fallback,
+  };
+};
+
+const fetchWithTimeout = async (url, init, timeoutMs = NEXTCLOUD_UPSTREAM_TIMEOUT_MS) => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return { response: await fetch(url, { ...init, signal: controller.signal }) };
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      return {
+        error: {
+          status: 504,
+          code: 'upstream_timeout',
+          message: `Nextcloud request timed out after ${timeoutMs}ms.`,
+        },
+      };
+    }
+    return {
+      error: {
+        status: 502,
+        code: 'upstream_error',
+        message: error instanceof Error ? error.message : 'Nextcloud request failed before a response was received.',
+      },
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+const resolveSourcePaneContextForComment = (commentId) => {
+  const comment = commentByIdStmt.get(commentId);
+  if (!comment) {
+    return null;
+  }
+  if (comment.target_entity_type === 'doc') {
+    return sourcePaneRecord(docSourcePaneByDocStmt.get(comment.target_entity_id));
+  }
+  if (comment.target_entity_type === 'record') {
+    return recordSourcePane(comment.target_entity_id);
+  }
+  return null;
+};
+
+const resolveSourcePaneContextForEntity = (entityType, entityId) => {
+  if (entityType === 'record') {
+    return recordSourcePane(entityId);
+  }
+  if (entityType === 'doc') {
+    return sourcePaneRecord(docSourcePaneByDocStmt.get(entityId));
+  }
+  if (entityType === 'comment') {
+    return resolveSourcePaneContextForComment(entityId);
+  }
+  return null;
+};
+
+const withSourcePanePayload = (entityType, entityId, payload = {}) => {
+  const basePayload = parseJsonObject(payload, {});
+  if (basePayload.source_pane_id) {
+    return basePayload;
+  }
+
+  const sourcePane = resolveSourcePaneContextForEntity(entityType, entityId);
+  if (!sourcePane?.pane_id) {
+    return basePayload;
+  }
+
+  return {
+    ...basePayload,
+    source_pane_id: sourcePane.pane_id,
+    source_pane_name: sourcePane.pane_name,
+    source_doc_id: sourcePane.doc_id,
+  };
+};
+
+const withEntityRoutePayload = (entityType, entityId, payload = {}) => {
+  const routedPayload = withSourcePanePayload(entityType, entityId, payload);
+  if (entityType !== 'record' || routedPayload.origin_kind) {
+    return routedPayload;
+  }
+
+  const taskOrigin = taskOriginRecord(entityId);
+  if (!taskOrigin) {
+    return routedPayload;
+  }
+
+  return {
+    ...routedPayload,
+    origin_kind: taskOrigin.origin_kind,
+    source_view_id: taskOrigin.source_view_id,
+  };
+};
+
+const homeEventRecord = (row, sourcePaneByRecordId = null) => ({
+  record_id: row.record_id,
+  project_id: row.project_id,
+  project_name: asNullableText(row.project_name),
+  collection_id: row.collection_id,
+  collection_name: asNullableText(row.collection_name),
+  title: row.title,
+  updated_at: row.updated_at,
+  event_state: {
+    start_dt: row.start_dt,
+    end_dt: row.end_dt,
+    timezone: row.timezone,
+    location: row.location,
+    updated_at: row.event_updated_at,
+  },
+  participants: participantsByRecordStmt.all(row.record_id).map((participant) => ({
+    user_id: participant.user_id,
+    role: participant.role,
+    added_at: participant.added_at,
+  })),
+  source_pane: sourcePaneFromPrefetch(sourcePaneByRecordId, row.record_id),
+});
+
 const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) => {
   if (!safeNextcloudConfig()) {
     return { error: { status: 503, code: 'nextcloud_unavailable', message: 'Nextcloud runtime credentials are not configured.' } };
@@ -2134,12 +3375,16 @@ const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) 
   for (const segment of directorySegments) {
     currentDir = buildAssetRelativePath(currentDir, segment);
     const mkcolUrl = nextcloudUrl('/', currentDir);
-    const mkcolResponse = await fetch(mkcolUrl, {
+    const mkcolResult = await fetchWithTimeout(mkcolUrl, {
       method: 'MKCOL',
       headers: {
         Authorization: nextcloudAuthHeader(),
       },
     });
+    if (mkcolResult.error) {
+      return { error: mkcolResult.error };
+    }
+    const mkcolResponse = mkcolResult.response;
 
     if (![201, 301, 302, 405].includes(mkcolResponse.status)) {
       return {
@@ -2153,7 +3398,7 @@ const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) 
   }
 
   const targetUrl = nextcloudUrl(rootPath, normalized);
-  const upstream = await fetch(targetUrl, {
+  const uploadResult = await fetchWithTimeout(targetUrl, {
     method: 'PUT',
     headers: {
       Authorization: nextcloudAuthHeader(),
@@ -2161,6 +3406,10 @@ const uploadToNextcloud = async ({ rootPath, relativePath, mimeType, content }) 
     },
     body: content,
   });
+  if (uploadResult.error) {
+    return { error: uploadResult.error };
+  }
+  const upstream = uploadResult.response;
 
   if (![200, 201, 204].includes(upstream.status)) {
     return { error: { status: 502, code: 'upstream_error', message: `Nextcloud upload failed (${upstream.status}).` } };
@@ -2388,7 +3637,7 @@ const server = createServer(async (request, response) => {
       }
 
       const projectId = decodeURIComponent(projectMembersMatch[1]);
-      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      const accessError = ensureProjectAdminMembership(auth.user.user_id, projectId);
       if (accessError) {
         send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
         return;
@@ -2423,6 +3672,12 @@ const server = createServer(async (request, response) => {
         }
       }
 
+      const currentRole = asText(projectMembershipRoleStmt.get(projectId, targetUserId)?.role);
+      if (currentRole === 'owner' && role !== 'owner' && Number(activeOwnerCountByProjectStmt.get(projectId)?.count || 0) <= 1) {
+        send(response, jsonResponse(409, errorEnvelope('last_owner_required', 'Projects must keep at least one active owner.')));
+        return;
+      }
+
       insertProjectMemberStmt.run(projectId, targetUserId, role, nowIso());
 
       send(
@@ -2449,13 +3704,19 @@ const server = createServer(async (request, response) => {
 
       const projectId = decodeURIComponent(projectMemberItemMatch[1]);
       const targetUserId = decodeURIComponent(projectMemberItemMatch[2]);
-      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      const accessError = ensureProjectAdminMembership(auth.user.user_id, projectId);
       if (accessError) {
         send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
         return;
       }
 
-      deleteProjectMemberStmt.run(projectId, targetUserId);
+      const targetRole = asText(projectMembershipRoleStmt.get(projectId, targetUserId)?.role);
+      if (targetRole === 'owner' && Number(activeOwnerCountByProjectStmt.get(projectId)?.count || 0) <= 1) {
+        send(response, jsonResponse(409, errorEnvelope('last_owner_required', 'Projects must keep at least one active owner.')));
+        return;
+      }
+
+      deactivateProjectMemberStmt.run(projectId, targetUserId);
       db.prepare('DELETE FROM pane_members WHERE user_id = ? AND pane_id IN (SELECT pane_id FROM panes WHERE project_id = ?)').run(
         targetUserId,
         projectId,
@@ -2483,7 +3744,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const panes = paneListForUserByProjectStmt.all(projectId, auth.user.user_id).map(paneSummary);
+      const panes = paneListForProjectStmt.all(projectId).map((pane) => paneSummary(pane, auth.user.user_id));
       send(response, jsonResponse(200, okEnvelope({ panes })));
       return;
     }
@@ -2558,7 +3819,7 @@ const server = createServer(async (request, response) => {
       });
 
       const pane = paneByIdStmt.get(paneId);
-      send(response, jsonResponse(201, okEnvelope({ pane: paneSummary(pane) })));
+      send(response, jsonResponse(201, okEnvelope({ pane: paneSummary(pane, auth.user.user_id) })));
       return;
     }
 
@@ -2602,7 +3863,7 @@ const server = createServer(async (request, response) => {
         summary: { message: `Pane updated: ${name}` },
       });
 
-      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(updated) })));
+      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(updated, auth.user.user_id) })));
       return;
     }
 
@@ -2621,6 +3882,7 @@ const server = createServer(async (request, response) => {
       }
       const pane = paneByIdStmt.get(paneId);
 
+      reassignPaneScopedAssetsToProject(pane.project_id, paneId);
       deletePaneStmt.run(paneId);
 
       emitTimelineEvent({
@@ -2684,7 +3946,7 @@ const server = createServer(async (request, response) => {
         summary: { message: 'Pane member added' },
       });
 
-      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(paneByIdStmt.get(paneId)) })));
+      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(paneByIdStmt.get(paneId), auth.user.user_id) })));
       return;
     }
 
@@ -2730,7 +3992,7 @@ const server = createServer(async (request, response) => {
       }
 
       const docId = decodeURIComponent(docItemMatch[1]);
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -2763,7 +4025,7 @@ const server = createServer(async (request, response) => {
       }
 
       const docId = decodeURIComponent(docItemMatch[1]);
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocEditable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -2823,7 +4085,7 @@ const server = createServer(async (request, response) => {
       }
 
       const docId = decodeURIComponent(docPresenceMatch[1]);
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -3029,13 +4291,32 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const sourcePaneId = asText(body.source_pane_id || body.pane_id);
+      if (sourcePaneId) {
+        const sourcePaneGate = requireEditablePaneInProject(projectId, sourcePaneId, auth.user.user_id, {
+          fieldName: 'source_pane_id',
+          forbiddenMessage: 'Only editors of the source pane can create pane-originated records.',
+        });
+        if (sourcePaneGate.error) {
+          send(
+            response,
+            jsonResponse(sourcePaneGate.error.status, errorEnvelope(sourcePaneGate.error.code, sourcePaneGate.error.message)),
+          );
+          return;
+        }
+      }
+
       const recordId = newId('rec');
       const title = asText(body.title) || 'Untitled Record';
       const timestamp = nowIso();
+      const sourceViewId = asNullableText(body.source_view_id);
 
       db.exec('BEGIN');
       try {
         insertRecordStmt.run(recordId, projectId, collectionId, title, auth.user.user_id, timestamp, timestamp);
+        if (sourcePaneId) {
+          insertRecordProvenanceStmt.run(recordId, sourcePaneId, auth.user.user_id, timestamp);
+        }
 
         const values = parseJsonObject(body.values, {});
         for (const [fieldId, value] of Object.entries(values)) {
@@ -3064,6 +4345,14 @@ const server = createServer(async (request, response) => {
             asNullableText(taskState.completed_at),
             timestamp,
           );
+          insertTaskOriginStmt.run(
+            recordId,
+            sourcePaneId ? 'pane' : 'project',
+            sourcePaneId || null,
+            sourceViewId,
+            auth.user.user_id,
+            timestamp,
+          );
         }
 
         const eventState = parseJsonObject(body.event_state, null);
@@ -3072,6 +4361,12 @@ const server = createServer(async (request, response) => {
           const end = asText(eventState.end_dt);
           if (!start || !end) {
             throw new Error('event_state requires start_dt and end_dt.');
+          }
+          if (!isParsableDateTime(start) || !isParsableDateTime(end)) {
+            throw new Error('event_state requires parseable ISO datetimes.');
+          }
+          if (!hasChronologicalDateTimeRange(start, end)) {
+            throw new Error('event_state requires end_dt to be after start_dt.');
           }
 
           insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
@@ -3133,6 +4428,9 @@ const server = createServer(async (request, response) => {
         primaryEntityId: recordId,
         summary: { title },
       });
+      if (taskStateByRecordStmt.get(recordId)) {
+        broadcastTaskChanged(recordId);
+      }
 
       send(response, jsonResponse(201, okEnvelope({ record_id: recordId })));
       return;
@@ -3210,6 +4508,20 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const mutationContextGate = requireRecordMutationContext(
+        record.project_id,
+        recordId,
+        mutationContextPaneIdFromPayload(body),
+        auth.user.user_id,
+      );
+      if (mutationContextGate?.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
+        return;
+      }
+
       const title = body.title !== undefined ? asText(body.title) || record.title : record.title;
       const archivedAt = body.archived === true ? nowIso() : body.archived === false ? null : record.archived_at;
       updateRecordStmt.run(title, nowIso(), archivedAt, recordId);
@@ -3222,6 +4534,9 @@ const server = createServer(async (request, response) => {
         primaryEntityId: recordId,
         summary: { title },
       });
+      if (taskStateByRecordStmt.get(recordId)) {
+        broadcastTaskChanged(recordId);
+      }
 
       send(response, jsonResponse(200, okEnvelope({ record: recordDetail(recordByIdStmt.get(recordId)) })));
       return;
@@ -3278,6 +4593,20 @@ const server = createServer(async (request, response) => {
         return;
       }
 
+      const mutationContextGate = requireRecordMutationContext(
+        record.project_id,
+        recordId,
+        mutationContextPaneIdFromPayload(body),
+        auth.user.user_id,
+      );
+      if (mutationContextGate?.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
+        return;
+      }
+
       const values = parseJsonObject(body.values, {});
       const timestamp = nowIso();
       for (const [fieldId, value] of Object.entries(values)) {
@@ -3298,6 +4627,9 @@ const server = createServer(async (request, response) => {
         primaryEntityId: recordId,
         summary: { message: 'Record values updated' },
       });
+      if (taskStateByRecordStmt.get(recordId)) {
+        broadcastTaskChanged(recordId);
+      }
 
       send(response, jsonResponse(200, okEnvelope({ values: recordValuesMap(recordId) })));
       return;
@@ -3333,6 +4665,20 @@ const server = createServer(async (request, response) => {
         body = await parseBody(request);
       } catch {
         send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+        return;
+      }
+
+      const mutationContextGate = requireRecordMutationContext(
+        fromRecord.project_id,
+        fromRecord.record_id,
+        mutationContextPaneIdFromPayload(body),
+        auth.user.user_id,
+      );
+      if (mutationContextGate?.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
         return;
       }
 
@@ -3426,6 +4772,9 @@ const server = createServer(async (request, response) => {
           created_at: createdAt,
         },
       })));
+      if (taskStateByRecordStmt.get(fromRecordId)) {
+        broadcastTaskChanged(fromRecordId);
+      }
       return;
     }
 
@@ -3446,6 +4795,19 @@ const server = createServer(async (request, response) => {
       }
       if (requestedProjectId && requestedProjectId !== relation.project_id) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must match relation project.')));
+        return;
+      }
+      const mutationContextGate = requireRecordMutationContext(
+        relation.project_id,
+        relation.from_record_id,
+        requestUrl.searchParams.get('mutation_context_pane_id'),
+        auth.user.user_id,
+      );
+      if (mutationContextGate?.error) {
+        send(
+          response,
+          jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+        );
         return;
       }
       const accessError = ensureProjectMembership(auth.user.user_id, relation.project_id);
@@ -3476,6 +4838,9 @@ const server = createServer(async (request, response) => {
         throw error;
       }
 
+      if (taskStateByRecordStmt.get(relation.from_record_id)) {
+        broadcastTaskChanged(relation.from_record_id);
+      }
       send(response, jsonResponse(200, okEnvelope({ deleted: true, relation_id: relationId })));
       return;
     }
@@ -3570,7 +4935,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        const docGate = requireDocReadable(targetEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -3582,7 +4947,7 @@ const server = createServer(async (request, response) => {
       }
 
       const backlinks = mentionsByTargetStmt
-        .all(auth.user.user_id, auth.user.user_id, projectId, targetEntityType, targetEntityId)
+        .all(projectId, targetEntityType, targetEntityId)
         .map(mapMentionRowToBacklink);
 
       send(response, jsonResponse(200, okEnvelope({ backlinks })));
@@ -3711,6 +5076,7 @@ const server = createServer(async (request, response) => {
       const page = filtered.slice(offset, offset + limit);
       const nextOffset = offset + page.length;
       const nextCursor = nextOffset < filtered.length ? encodeCursorOffset(nextOffset) : null;
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(page.map((record) => record.record_id));
 
       send(
         response,
@@ -3718,7 +5084,7 @@ const server = createServer(async (request, response) => {
           200,
           okEnvelope({
             schema,
-            records: page.map(recordSummary),
+            records: page.map((record) => recordSummary(record, sourcePaneByRecordId)),
             next_cursor: nextCursor,
             view: {
               view_id: view.view_id,
@@ -3763,6 +5129,29 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'start_dt and end_dt are required.')));
         return;
       }
+      if (!isParsableDateTime(startDt) || !isParsableDateTime(endDt)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'start_dt and end_dt must be parseable ISO datetimes.')));
+        return;
+      }
+      if (!hasChronologicalDateTimeRange(startDt, endDt)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'end_dt must be after start_dt.')));
+        return;
+      }
+
+      const sourcePaneId = asText(body.source_pane_id || body.pane_id);
+      if (sourcePaneId) {
+        const sourcePaneGate = requireEditablePaneInProject(projectId, sourcePaneId, auth.user.user_id, {
+          fieldName: 'source_pane_id',
+          forbiddenMessage: 'Only editors of the source pane can create pane-originated events.',
+        });
+        if (sourcePaneGate.error) {
+          send(
+            response,
+            jsonResponse(sourcePaneGate.error.status, errorEnvelope(sourcePaneGate.error.code, sourcePaneGate.error.message)),
+          );
+          return;
+        }
+      }
 
       const eventsCollection = findOrCreateEventsCollection(projectId);
       const timestamp = nowIso();
@@ -3772,6 +5161,9 @@ const server = createServer(async (request, response) => {
       db.exec('BEGIN');
       try {
         insertRecordStmt.run(recordId, projectId, eventsCollection.collection_id, title, auth.user.user_id, timestamp, timestamp);
+        if (sourcePaneId) {
+          insertRecordProvenanceStmt.run(recordId, sourcePaneId, auth.user.user_id, timestamp);
+        }
         insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
         upsertEventStateStmt.run(recordId, startDt, endDt, timezone, asNullableText(body.location || nlpFields.location), timestamp);
 
@@ -3891,11 +5283,13 @@ const server = createServer(async (request, response) => {
         });
       }
 
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(filtered.map((record) => record.record_id));
       const events = filtered.map((record) => ({
         record_id: record.record_id,
         title: record.title,
         event_state: eventStateByRecordStmt.get(record.record_id),
         participants: participantsByRecordStmt.all(record.record_id).map((row) => ({ user_id: row.user_id, role: row.role })),
+        source_pane: sourcePaneByRecordId.get(record.record_id) || null,
       }));
 
       send(response, jsonResponse(200, okEnvelope({ mode, events })));
@@ -3933,7 +5327,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        const docGate = requireDocReadable(targetEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4024,7 +5418,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -4085,7 +5479,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (comment.target_entity_type === 'doc') {
-        const docGate = requireDocAccess(comment.target_entity_id, auth.user.user_id);
+        const docGate = requireDocEditable(comment.target_entity_id, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4155,7 +5549,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (docId) {
-        const docGate = requireDocAccess(docId, auth.user.user_id);
+        const docGate = requireDocReadable(docId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4212,7 +5606,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
+        const docGate = requireDocReadable(targetEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4272,7 +5666,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (sourceEntityType === 'doc') {
-        const docGate = requireDocAccess(sourceEntityId, auth.user.user_id);
+        const docGate = requireDocEditable(sourceEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -4297,7 +5691,7 @@ const server = createServer(async (request, response) => {
           return;
         }
         if (comment.target_entity_type === 'doc') {
-          const docGate = requireDocAccess(comment.target_entity_id, auth.user.user_id);
+          const docGate = requireDocReadable(comment.target_entity_id, auth.user.user_id);
           if (docGate.error) {
             send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
             return;
@@ -4343,6 +5737,204 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (request.method === 'POST' && pathname === '/api/hub/tasks') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      let body;
+      try {
+        body = await parseBody(request);
+      } catch {
+        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+        return;
+      }
+
+      const personalSpace = ensurePersonalTaskSpace(auth.user.user_id);
+      const recordId = newId('rec');
+      const timestamp = nowIso();
+      const title = asText(body.title) || 'Untitled Task';
+      const status = asText(body.status) || 'todo';
+      const priority = asNullableText(body.priority);
+
+      db.exec('BEGIN');
+      try {
+        insertRecordStmt.run(
+          recordId,
+          personalSpace.project_id,
+          personalSpace.collection_id,
+          title,
+          auth.user.user_id,
+          timestamp,
+          timestamp,
+        );
+        insertRecordCapabilityStmt.run(recordId, 'task', timestamp);
+        upsertTaskStateStmt.run(recordId, status, priority, null, timestamp);
+        insertTaskOriginStmt.run(recordId, 'personal', null, null, auth.user.user_id, timestamp);
+        insertAssignmentStmt.run(recordId, auth.user.user_id, timestamp);
+        db.exec('COMMIT');
+      } catch (error) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // no-op
+        }
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', error instanceof Error ? error.message : 'Failed to create personal task.')));
+        return;
+      }
+
+      broadcastTaskChanged(recordId);
+      const row = taskSummaryRowByRecordStmt.get(recordId);
+      send(
+        response,
+        jsonResponse(201, okEnvelope({ task: taskSummaryRecord(row, loadAssignmentsByRecordId([recordId]), new Map([[recordId, null]])) })),
+      );
+      return;
+    }
+
+    if (request.method === 'GET' && pathname === '/api/hub/tasks') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const lens = asText(requestUrl.searchParams.get('lens')) || 'assigned';
+      const projectId = asText(requestUrl.searchParams.get('project_id'));
+      const paneId = asText(requestUrl.searchParams.get('pane_id'));
+      const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 100);
+      const cursor = asText(requestUrl.searchParams.get('cursor'));
+
+      if (!['assigned', 'project', 'pane'].includes(lens)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'lens must be assigned, project, or pane.')));
+        return;
+      }
+
+      if (lens === 'project' || lens === 'pane') {
+        if (!projectId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id is required for project and pane task lenses.')));
+          return;
+        }
+        const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+        if (accessError) {
+          send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+          return;
+        }
+      }
+
+      if (lens === 'assigned' && projectId) {
+        const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+        if (accessError) {
+          send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+          return;
+        }
+      }
+
+      if (lens === 'pane') {
+        if (!paneId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'pane_id is required for the pane task lens.')));
+          return;
+        }
+        const paneGate = requirePaneReadable(paneId, auth.user.user_id);
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (projectId && paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+      }
+
+      const page = loadTaskLensPage({
+        projectId,
+        assignedUserId: lens === 'assigned' ? auth.user.user_id : '',
+        sourcePaneId: lens === 'pane' ? paneId : '',
+        limit,
+        cursor,
+      });
+      const assignmentsByRecordId = loadAssignmentsByRecordId(page.rows.map((row) => row.record_id));
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(page.rows.map((row) => row.record_id));
+      const tasks = page.rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId, sourcePaneByRecordId));
+      send(response, jsonResponse(200, okEnvelope({ tasks, next_cursor: page.next_cursor })));
+      return;
+    }
+
+    const projectTasksMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/tasks$/);
+    if (projectTasksMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+      const projectId = decodeURIComponent(projectTasksMatch[1]);
+      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      if (accessError) {
+        send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 100);
+      const cursor = asText(requestUrl.searchParams.get('cursor'));
+      const sourcePaneId = asText(requestUrl.searchParams.get('source_pane_id'));
+      if (sourcePaneId) {
+        const paneGate = requirePaneReadable(sourcePaneId, auth.user.user_id);
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+      }
+
+      const page = loadTaskLensPage({
+        projectId,
+        sourcePaneId,
+        limit,
+        cursor,
+      });
+      const assignmentsByRecordId = loadAssignmentsByRecordId(page.rows.map((row) => row.record_id));
+      const sourcePaneByRecordId = loadSourcePaneByRecordId(page.rows.map((row) => row.record_id));
+      const tasks = page.rows.map((row) => taskSummaryRecord(row, assignmentsByRecordId, sourcePaneByRecordId));
+      send(response, jsonResponse(200, okEnvelope({ tasks, next_cursor: page.next_cursor })));
+      return;
+    }
+
+    if (request.method === 'GET' && pathname === '/api/hub/home') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const tasksLimit = asInteger(requestUrl.searchParams.get('tasks_limit'), 12, 1, 100);
+      const eventsLimit = asInteger(requestUrl.searchParams.get('events_limit'), 12, 1, 100);
+      const notificationsLimit = asInteger(requestUrl.searchParams.get('notifications_limit'), 10, 1, 100);
+      const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
+
+      const taskPage = loadTaskLensPage({
+        assignedUserId: auth.user.user_id,
+        limit: tasksLimit,
+      });
+      const taskAssignmentsByRecordId = loadAssignmentsByRecordId(taskPage.rows.map((row) => row.record_id));
+      const taskSourcePaneByRecordId = loadSourcePaneByRecordId(taskPage.rows.map((row) => row.record_id));
+      const tasks = taskPage.rows.map((row) => taskSummaryRecord(row, taskAssignmentsByRecordId, taskSourcePaneByRecordId));
+      const eventRows = eventRowsByParticipantStmt.all(auth.user.user_id, nowIso(), eventsLimit);
+      const eventSourcePaneByRecordId = loadSourcePaneByRecordId(eventRows.map((row) => row.record_id));
+      const events = eventRows.map((row) => homeEventRecord(row, eventSourcePaneByRecordId));
+      const notificationRows = unreadOnly
+        ? unreadNotificationsByUserStmt.all(auth.user.user_id, notificationsLimit)
+        : notificationsByUserStmt.all(auth.user.user_id, notificationsLimit);
+      const notifications = notificationRows.map(notificationRecord);
+
+      send(response, jsonResponse(200, okEnvelope({ home: { tasks, tasks_next_cursor: taskPage.next_cursor, events, notifications } })));
+      return;
+    }
+
     if (request.method === 'GET' && pathname === '/api/hub/notifications') {
       const auth = await withAuth(request);
       if (auth.error) {
@@ -4352,10 +5944,10 @@ const server = createServer(async (request, response) => {
 
       const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
       const limit = asInteger(requestUrl.searchParams.get('limit'), 100, 1, 250);
-      const notifications = notificationsByUserStmt
-        .all(auth.user.user_id, limit)
-        .map(notificationRecord)
-        .filter((item) => (unreadOnly ? !item.read_at : true));
+      const notificationRows = unreadOnly
+        ? unreadNotificationsByUserStmt.all(auth.user.user_id, limit)
+        : notificationsByUserStmt.all(auth.user.user_id, limit);
+      const notifications = notificationRows.map(notificationRecord);
 
       send(response, jsonResponse(200, okEnvelope({ notifications })));
       return;
@@ -4399,6 +5991,7 @@ const server = createServer(async (request, response) => {
       const name = asText(body.name);
       const mimeType = asText(body.mime_type) || 'application/octet-stream';
       const contentBase64 = asText(body.content_base64);
+      const metadata = parseJsonObject(body.metadata, {});
 
       if (!projectId || !name || !contentBase64) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id, name, content_base64 are required.')));
@@ -4411,11 +6004,67 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      let content;
-      try {
-        content = Buffer.from(contentBase64, 'base64');
-      } catch {
+      const requestedScope = asText(metadata.scope);
+      const requestedPaneId = asText(metadata.pane_id);
+      const mutationContextPaneId = mutationContextPaneIdFromPayload(body);
+      let trackedMetadata = { ...metadata };
+      if (requestedScope === 'pane') {
+        if (!requestedPaneId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'metadata.pane_id is required for pane-scoped uploads.')));
+          return;
+        }
+        const paneGate = requireEditablePaneInProject(projectId, requestedPaneId, auth.user.user_id, {
+          fieldName: 'metadata.pane_id',
+          forbiddenMessage: 'Only editors of the target pane can upload files there.',
+        });
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+        trackedMetadata = {
+          ...trackedMetadata,
+          scope: 'pane',
+          pane_id: requestedPaneId,
+        };
+      } else {
+        const { pane_id: _paneId, pane_name: _paneName, ...restMetadata } = trackedMetadata;
+        trackedMetadata = {
+          ...restMetadata,
+          scope: 'project',
+        };
+      }
+
+      if (asText(metadata.attached_entity_type) === 'record') {
+        const attachedEntityId = asText(metadata.attached_entity_id);
+        const sourcePane = attachedEntityId ? recordSourcePane(attachedEntityId) : null;
+        const mutationContextGate = attachedEntityId
+          ? requireRecordMutationContext(projectId, attachedEntityId, mutationContextPaneId, auth.user.user_id)
+          : null;
+        if (mutationContextGate?.error) {
+          send(
+            response,
+            jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+          );
+          return;
+        }
+        if (requestedPaneId && sourcePane?.pane_id && requestedPaneId !== sourcePane.pane_id) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'metadata.pane_id must match the record source pane.')));
+          return;
+        }
+      }
+
+      const content = decodeValidatedBase64(contentBase64);
+      if (!content) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'content_base64 must be valid base64.')));
+        return;
+      }
+      const detectedMimeType = detectMimeBySignature(content);
+      if (!isMimeCompatibleWithContent(mimeType, detectedMimeType)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'mime_type does not match the uploaded file content.')));
         return;
       }
 
@@ -4462,7 +6111,7 @@ const server = createServer(async (request, response) => {
         mimeType,
         content.byteLength,
         null,
-        toJson({}),
+        toJson(trackedMetadata),
         auth.user.user_id,
         createdAt,
       );
@@ -4505,6 +6154,7 @@ const server = createServer(async (request, response) => {
               name,
               mime_type: mimeType,
               size_bytes: content.byteLength,
+              metadata: trackedMetadata,
               proxy_url: buildAssetProxyPath({
                 projectId,
                 assetRootId: root.asset_root_id,
@@ -4573,6 +6223,40 @@ const server = createServer(async (request, response) => {
       const mimeType = asText(body.mime_type) || 'application/octet-stream';
       const sizeBytes = asInteger(body.size_bytes, 0, 0);
       const metadata = parseJsonObject(body.metadata, {});
+      const targetPaneId = asText(metadata.pane_id);
+      if (entityType === 'record') {
+        const sourcePane = recordSourcePane(entityId);
+        const mutationContextGate = requireRecordMutationContext(
+          projectId,
+          entityId,
+          mutationContextPaneIdFromPayload(body),
+          auth.user.user_id,
+        );
+        if (mutationContextGate?.error) {
+          send(
+            response,
+            jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+          );
+          return;
+        }
+        if (targetPaneId && sourcePane?.pane_id && targetPaneId !== sourcePane.pane_id) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'metadata.pane_id must match the record source pane.')));
+          return;
+        }
+      }
+      if (targetPaneId) {
+        const targetPaneGate = requireEditablePaneInProject(projectId, targetPaneId, auth.user.user_id, {
+          fieldName: 'metadata.pane_id',
+          forbiddenMessage: 'Only editors of the target pane can attach files there.',
+        });
+        if (targetPaneGate.error) {
+          send(
+            response,
+            jsonResponse(targetPaneGate.error.status, errorEnvelope(targetPaneGate.error.code, targetPaneGate.error.message)),
+          );
+          return;
+        }
+      }
 
       const attachmentId = newId('att');
       insertAttachmentStmt.run(
@@ -4649,6 +6333,36 @@ const server = createServer(async (request, response) => {
       if (!attachment) {
         send(response, jsonResponse(404, errorEnvelope('not_found', 'Attachment not found.')));
         return;
+      }
+      const attachmentMetadata = parseJsonObject(attachment.metadata_json, {});
+      const attachmentPaneId = asText(attachmentMetadata.pane_id);
+      const attachmentPaneExists = attachmentPaneId ? Boolean(paneByIdStmt.get(attachmentPaneId)) : false;
+      if (attachmentPaneId && attachmentPaneExists) {
+        const attachmentPaneGate = requireEditablePaneInProject(attachment.project_id, attachmentPaneId, auth.user.user_id, {
+          fieldName: 'attachment.metadata.pane_id',
+          forbiddenMessage: 'Only editors of the attachment pane can remove this file.',
+        });
+        if (attachmentPaneGate.error) {
+          send(
+            response,
+            jsonResponse(attachmentPaneGate.error.status, errorEnvelope(attachmentPaneGate.error.code, attachmentPaneGate.error.message)),
+          );
+          return;
+        }
+      } else if (attachment.entity_type === 'record') {
+        const mutationContextGate = requireRecordMutationContext(
+          attachment.project_id,
+          attachment.entity_id,
+          requestUrl.searchParams.get('mutation_context_pane_id'),
+          auth.user.user_id,
+        );
+        if (mutationContextGate?.error) {
+          send(
+            response,
+            jsonResponse(mutationContextGate.error.status, errorEnvelope(mutationContextGate.error.code, mutationContextGate.error.message)),
+          );
+          return;
+        }
       }
 
       const accessError = ensureProjectMembership(auth.user.user_id, attachment.project_id);
@@ -4744,6 +6458,54 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    const projectFilesMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/files$/);
+    if (projectFilesMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+      const projectId = decodeURIComponent(projectFilesMatch[1]);
+      const accessError = ensureProjectMembership(auth.user.user_id, projectId);
+      if (accessError) {
+        send(response, jsonResponse(accessError.status, errorEnvelope(accessError.code, accessError.message)));
+        return;
+      }
+
+      const scope = asText(requestUrl.searchParams.get('scope')) || 'all';
+      const paneId = asText(requestUrl.searchParams.get('pane_id'));
+      if (!['all', 'project', 'pane'].includes(scope)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'scope must be all, project, or pane.')));
+        return;
+      }
+      if (scope === 'pane') {
+        if (!paneId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'pane_id is required when scope=pane.')));
+          return;
+        }
+        const paneGate = requirePaneReadable(paneId, auth.user.user_id);
+        if (paneGate.error) {
+          send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
+          return;
+        }
+        if (paneGate.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+      }
+
+      const fileRows =
+        scope === 'pane'
+          ? paneScopedFilesByProjectStmt.all(projectId, paneId)
+          : scope === 'project'
+            ? projectScopedFilesByProjectStmt.all(projectId)
+            : filesByProjectStmt.all(projectId);
+      const files = fileRows.map(trackedFileRecord);
+
+      send(response, jsonResponse(200, okEnvelope({ files })));
+      return;
+    }
+
     const projectAssetsListMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/assets\/list$/);
     if (projectAssetsListMatch && request.method === 'GET') {
       const auth = await withAuth(request);
@@ -4783,7 +6545,7 @@ const server = createServer(async (request, response) => {
       const propfindBody =
         '<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>';
 
-      const upstream = await fetch(targetUrl, {
+      const upstreamResult = await fetchWithTimeout(targetUrl, {
         method: 'PROPFIND',
         headers: {
           Authorization: nextcloudAuthHeader(),
@@ -4792,6 +6554,14 @@ const server = createServer(async (request, response) => {
         },
         body: propfindBody,
       });
+      if (upstreamResult.error) {
+        send(
+          response,
+          jsonResponse(upstreamResult.error.status, errorEnvelope(upstreamResult.error.code, upstreamResult.error.message)),
+        );
+        return;
+      }
+      const upstream = upstreamResult.response;
 
       if (![200, 207].includes(upstream.status)) {
         send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud list failed (${upstream.status}).`)));
@@ -4869,11 +6639,21 @@ const server = createServer(async (request, response) => {
         return;
       }
       const relativePath = buildAssetRelativePath(body.path || 'Uploads', name);
-      const content = Buffer.from(contentBase64, 'base64');
+      const content = decodeValidatedBase64(contentBase64);
+      if (!content) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'content_base64 must be valid base64.')));
+        return;
+      }
+      const detectedMimeType = detectMimeBySignature(content);
+      const declaredMimeType = asText(body.mime_type) || 'application/octet-stream';
+      if (!isMimeCompatibleWithContent(declaredMimeType, detectedMimeType)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'mime_type does not match the uploaded file content.')));
+        return;
+      }
       const uploadResult = await uploadToNextcloud({
         rootPath: root.root_path,
         relativePath,
-        mimeType: asText(body.mime_type) || 'application/octet-stream',
+        mimeType: declaredMimeType,
         content,
       });
       if (uploadResult.error) {
@@ -4941,12 +6721,20 @@ const server = createServer(async (request, response) => {
       }
 
       const targetUrl = nextcloudUrl(root.root_path, relativePath);
-      const upstream = await fetch(targetUrl, {
+      const upstreamResult = await fetchWithTimeout(targetUrl, {
         method: 'DELETE',
         headers: {
           Authorization: nextcloudAuthHeader(),
         },
       });
+      if (upstreamResult.error) {
+        send(
+          response,
+          jsonResponse(upstreamResult.error.status, errorEnvelope(upstreamResult.error.code, upstreamResult.error.message)),
+        );
+        return;
+      }
+      const upstream = upstreamResult.response;
 
       if (![200, 204].includes(upstream.status)) {
         send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud delete failed (${upstream.status}).`)));
@@ -4994,12 +6782,20 @@ const server = createServer(async (request, response) => {
       }
 
       const targetUrl = nextcloudUrl(root.root_path, relativePath);
-      const upstream = await fetch(targetUrl, {
+      const upstreamResult = await fetchWithTimeout(targetUrl, {
         method: 'GET',
         headers: {
           Authorization: nextcloudAuthHeader(),
         },
       });
+      if (upstreamResult.error) {
+        send(
+          response,
+          jsonResponse(upstreamResult.error.status, errorEnvelope(upstreamResult.error.code, upstreamResult.error.message)),
+        );
+        return;
+      }
+      const upstream = upstreamResult.response;
 
       if (!upstream.ok) {
         send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud proxy failed (${upstream.status}).`)));
@@ -5007,10 +6803,14 @@ const server = createServer(async (request, response) => {
       }
 
       const payload = Buffer.from(await upstream.arrayBuffer());
+      const downloadName = safeDownloadFilename(relativePath);
       response.writeHead(200, {
         'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
         'Cache-Control': 'private, max-age=30',
+        'Content-Disposition': `attachment; filename="${downloadName.fallback}"; filename*=UTF-8''${encodeURIComponent(downloadName.raw)}`,
         'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
       });
       response.end(payload);
       return;
@@ -5212,7 +7012,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const docGate = requireDocAccess(docId, auth.user.user_id);
+      const docGate = requireDocReadable(docId, auth.user.user_id);
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
@@ -5225,6 +7025,7 @@ const server = createServer(async (request, response) => {
         userId: auth.user.user_id,
         displayName: auth.user.display_name,
         accessToken: auth.token,
+        canEdit: docGate.can_edit,
       });
 
       send(
@@ -5238,12 +7039,41 @@ const server = createServer(async (request, response) => {
               project_id: docGate.project_id,
               user_id: auth.user.user_id,
               display_name: auth.user.display_name,
+              can_edit: docGate.can_edit,
               ws_ticket: ticket.ws_ticket,
               ticket_issued_at: ticket.issued_at,
               ticket_expires_at: ticket.expires_at,
               ticket_expires_in_ms: ticket.expires_in_ms,
             },
           }),
+          { 'Cache-Control': 'no-store' },
+        ),
+      );
+      return;
+    }
+
+    if (request.method === 'GET' && pathname === '/api/hub/live/authorize') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+
+      const ticket = issueLiveTicket({ userId: auth.user.user_id });
+      send(
+        response,
+        jsonResponse(
+          200,
+          okEnvelope({
+            authorization: {
+              user_id: auth.user.user_id,
+              ws_ticket: ticket.ws_ticket,
+              ticket_issued_at: ticket.issued_at,
+              ticket_expires_at: ticket.expires_at,
+              ticket_expires_in_ms: ticket.expires_in_ms,
+            },
+          }),
+          { 'Cache-Control': 'no-store' },
         ),
       );
       return;
@@ -5275,7 +7105,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      send(response, jsonResponse(200, okEnvelope({ ticket: consumed.ticket })));
+      send(response, jsonResponse(200, okEnvelope({ ticket: consumed.ticket }), { 'Cache-Control': 'no-store' }));
       return;
     }
 
@@ -5289,6 +7119,72 @@ const server = createServer(async (request, response) => {
       ),
     );
   }
+});
+
+const liveWsServer = new WebSocketServer({ noServer: true });
+
+liveWsServer.on('connection', (socket, _request, identity) => {
+  const userId = identity?.user?.user_id;
+  if (!userId) {
+    socket.close(1008, 'Unauthorized');
+    return;
+  }
+
+  const sockets = hubLiveSocketsByUserId.get(userId) || new Set();
+  sockets.add(socket);
+  hubLiveSocketsByUserId.set(userId, sockets);
+  sendLiveMessage(socket, { type: 'ready', user_id: userId });
+
+  const removeSocket = () => {
+    const current = hubLiveSocketsByUserId.get(userId);
+    if (!current) {
+      return;
+    }
+    current.delete(socket);
+    if (current.size === 0) {
+      hubLiveSocketsByUserId.delete(userId);
+    }
+  };
+
+  socket.on('close', removeSocket);
+  socket.on('error', () => {
+    removeSocket();
+  });
+});
+
+server.on('upgrade', async (request, socket, head) => {
+  let requestUrl;
+  try {
+    requestUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+  } catch {
+    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  if (requestUrl.pathname !== '/api/hub/live') {
+    socket.destroy();
+    return;
+  }
+
+  const wsTicket = asText(requestUrl.searchParams.get('ws_ticket'));
+  const consumed = consumeLiveTicket(wsTicket);
+  if (consumed.error) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const user = userByIdStmt.get(consumed.ticket.user_id);
+  if (!user) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  const identity = { user };
+
+  liveWsServer.handleUpgrade(request, socket, head, (ws) => {
+    liveWsServer.emit('connection', ws, request, identity);
+  });
 });
 
 server.listen(PORT, '0.0.0.0', () => {

@@ -4,6 +4,7 @@ import { useAuthz } from '../../context/AuthzContext';
 import { appTabs } from '../../lib/policy';
 import { useProjects } from '../../context/ProjectsContext';
 import { listNotifications, markNotificationRead } from '../../services/hubContractApi';
+import { buildNotificationDestinationHref } from '../../lib/hubRoutes';
 
 interface ToolbarNotification {
   id: string;
@@ -14,6 +15,7 @@ interface ToolbarNotification {
   projectId: string | null;
   createdAt: string;
   read: boolean;
+  payload: Record<string, unknown>;
   href: string;
 }
 
@@ -92,13 +94,6 @@ const buildBreadcrumb = (pathname: string, projects: Array<{ id: string; name: s
   }
 
   return crumb;
-};
-
-const buildNotificationHref = (projectId: string | null): string => {
-  if (!projectId) {
-    return '/projects';
-  }
-  return `/projects/${projectId}/work`;
 };
 
 const NOTIFICATION_AVATAR_COLORS = [
@@ -203,8 +198,8 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
       const next = await listNotifications(accessToken);
       return next.map((entry) => {
         const payloadMessage =
-          typeof entry.payload_json?.message === 'string'
-            ? entry.payload_json.message
+          typeof entry.payload?.message === 'string'
+            ? entry.payload.message
             : `Entity ${entry.entity_type}:${entry.entity_id}`;
         return {
           id: entry.notification_id,
@@ -215,7 +210,14 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
           projectId: entry.project_id || null,
           createdAt: entry.created_at,
           read: Boolean(entry.read_at),
-          href: buildNotificationHref(entry.project_id || null),
+          payload: entry.payload || {},
+          href: buildNotificationDestinationHref({
+            projectId: entry.project_id || null,
+            entityType: entry.entity_type,
+            entityId: entry.entity_id,
+            payload: entry.payload || {},
+            fallbackHref: entry.project_id ? `/projects/${encodeURIComponent(entry.project_id)}/work` : '/projects',
+          }),
         };
       });
     } catch {

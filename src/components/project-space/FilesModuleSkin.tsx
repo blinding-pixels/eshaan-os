@@ -18,6 +18,7 @@ interface FilesModuleSkinProps {
   files: FilesModuleItem[];
   onUpload: (files: File[]) => void;
   onOpenFile: (file: FilesModuleItem) => void;
+  readOnly?: boolean;
 }
 
 type SortKey = 'name' | 'date' | 'size' | 'type';
@@ -192,7 +193,7 @@ const UploadProgressBar = ({ progress }: { progress: number }) => {
   );
 };
 
-const DropZone = ({ compact, onFiles }: { compact?: boolean; onFiles: (files: File[]) => void }) => {
+const DropZone = ({ compact, onFiles, readOnly = false }: { compact?: boolean; onFiles: (files: File[]) => void; readOnly?: boolean }) => {
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -207,11 +208,17 @@ const DropZone = ({ compact, onFiles }: { compact?: boolean; onFiles: (files: Fi
     <div
       onDragOver={(event) => {
         event.preventDefault();
+        if (readOnly) {
+          return;
+        }
         setDragOver(true);
       }}
       onDragLeave={() => setDragOver(false)}
       onDrop={(event) => {
         event.preventDefault();
+        if (readOnly) {
+          return;
+        }
         setDragOver(false);
         readFiles(event.dataTransfer.files);
       }}
@@ -223,9 +230,10 @@ const DropZone = ({ compact, onFiles }: { compact?: boolean; onFiles: (files: Fi
         background: dragOver ? 'color-mix(in srgb, var(--color-primary) 5%, transparent)' : 'transparent',
       }}
     >
-      <span className="text-xs text-muted">{compact ? 'Drop files here' : 'Drag and drop files, or use +'} </span>
+      <span className="text-xs text-muted">{readOnly ? 'Read-only file view' : compact ? 'Drop files here' : 'Drag and drop files, or use +'}</span>
       <button
         type="button"
+        disabled={readOnly}
         className="h-7 w-7 rounded-control border border-border-muted bg-surface text-lg text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         onClick={() => inputRef.current?.click()}
         aria-label="Upload files"
@@ -306,7 +314,17 @@ const ToolbarButton = ({
   </button>
 );
 
-const FilesModuleSmall = ({ files, onUpload, onOpenFile }: { files: FilesModuleItem[]; onUpload: (files: File[]) => void; onOpenFile: (file: FilesModuleItem) => void }) => {
+const FilesModuleSmall = ({
+  files,
+  onUpload,
+  onOpenFile,
+  readOnly = false,
+}: {
+  files: FilesModuleItem[];
+  onUpload: (files: File[]) => void;
+  onOpenFile: (file: FilesModuleItem) => void;
+  readOnly?: boolean;
+}) => {
   const [query, setQuery] = useState('');
 
   const visible = useMemo(() => {
@@ -319,11 +337,13 @@ const FilesModuleSmall = ({ files, onUpload, onOpenFile }: { files: FilesModuleI
 
   return (
     <div className="flex flex-col gap-xs rounded-panel border border-border-muted bg-surface-elevated p-sm">
-      <DropZone compact onFiles={onUpload} />
+      <DropZone compact onFiles={onUpload} readOnly={readOnly} />
 
       <div className="flex flex-col gap-[2px]">
         {visible.length === 0 ? (
-          <p className="m-0 py-sm text-center text-xs text-muted">{query ? 'No files match' : 'Add files to this pane'}</p>
+          <p className="m-0 py-sm text-center text-xs text-muted">
+            {query ? 'No files match' : readOnly ? 'No files in this pane (read-only)' : 'Add files to this pane'}
+          </p>
         ) : null}
         {visible.map((file) => (
           <FileRow key={file.id} file={file} onOpen={onOpenFile} />
@@ -342,13 +362,23 @@ const FilesModuleSmall = ({ files, onUpload, onOpenFile }: { files: FilesModuleI
   );
 };
 
-const FilesModuleMedium = ({ files, onUpload, onOpenFile }: { files: FilesModuleItem[]; onUpload: (files: File[]) => void; onOpenFile: (file: FilesModuleItem) => void }) => {
+const FilesModuleMedium = ({
+  files,
+  onUpload,
+  onOpenFile,
+  readOnly = false,
+}: {
+  files: FilesModuleItem[];
+  onUpload: (files: File[]) => void;
+  onOpenFile: (file: FilesModuleItem) => void;
+  readOnly?: boolean;
+}) => {
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const sorted = useMemo(() => sortFiles(files, sortKey), [files, sortKey]);
 
   return (
     <div className="flex flex-col gap-sm rounded-panel border border-border-muted bg-surface-elevated p-md">
-      <DropZone onFiles={onUpload} />
+      <DropZone onFiles={onUpload} readOnly={readOnly} />
 
       <div role="toolbar" aria-label="Sort files" className="flex items-center gap-1">
         <span className="mr-1 text-xs text-muted">Sort:</span>
@@ -358,7 +388,11 @@ const FilesModuleMedium = ({ files, onUpload, onOpenFile }: { files: FilesModule
       </div>
 
       <div role="list" aria-label="Files" className="flex flex-col gap-[2px]">
-        {sorted.length === 0 ? <p className="m-0 py-lg text-center text-sm text-muted">Add files to this pane</p> : null}
+        {sorted.length === 0 ? (
+          <p className="m-0 py-lg text-center text-sm text-muted">
+            {readOnly ? 'No files in this pane (read-only)' : 'Add files to this pane'}
+          </p>
+        ) : null}
         {sorted.map((file) => (
           <div role="listitem" key={file.id}>
             <FileRow file={file} onOpen={onOpenFile} />
@@ -369,7 +403,17 @@ const FilesModuleMedium = ({ files, onUpload, onOpenFile }: { files: FilesModule
   );
 };
 
-const FilesModuleLarge = ({ files, onUpload, onOpenFile }: { files: FilesModuleItem[]; onUpload: (files: File[]) => void; onOpenFile: (file: FilesModuleItem) => void }) => {
+const FilesModuleLarge = ({
+  files,
+  onUpload,
+  onOpenFile,
+  readOnly = false,
+}: {
+  files: FilesModuleItem[];
+  onUpload: (files: File[]) => void;
+  onOpenFile: (file: FilesModuleItem) => void;
+  readOnly?: boolean;
+}) => {
   const [filterKey, setFilterKey] = useState<FilterKey>('all');
   const [sortKey, setSortKey] = useState<SortKey>('date');
 
@@ -377,7 +421,7 @@ const FilesModuleLarge = ({ files, onUpload, onOpenFile }: { files: FilesModuleI
 
   return (
     <div className="flex flex-col gap-md rounded-panel border border-border-muted bg-surface-elevated p-md">
-      <DropZone onFiles={onUpload} />
+      <DropZone onFiles={onUpload} readOnly={readOnly} />
 
       <div className="flex flex-wrap items-center justify-between gap-sm">
         <div role="toolbar" aria-label="Filter by file type" className="flex flex-wrap gap-1">
@@ -400,7 +444,9 @@ const FilesModuleLarge = ({ files, onUpload, onOpenFile }: { files: FilesModuleI
       </div>
 
       {visible.length === 0 ? (
-        <p className="m-0 py-xl text-center text-sm text-muted">{filterKey === 'all' ? 'Add files to this pane' : `No ${filterKey} files`}</p>
+        <p className="m-0 py-xl text-center text-sm text-muted">
+          {filterKey === 'all' ? (readOnly ? 'No files in this pane (read-only)' : 'Add files to this pane') : `No ${filterKey} files`}
+        </p>
       ) : (
         <div role="list" aria-label="Files" className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-sm">
           {visible.map((file) => {
@@ -450,7 +496,7 @@ const FilesModuleLarge = ({ files, onUpload, onOpenFile }: { files: FilesModuleI
   );
 };
 
-export const FilesModuleSkin = ({ sizeTier, files, onUpload, onOpenFile }: FilesModuleSkinProps) => {
+export const FilesModuleSkin = ({ sizeTier, files, onUpload, onOpenFile, readOnly = false }: FilesModuleSkinProps) => {
   const liveMessage = useMemo(() => {
     const uploading = files.filter((file) => file.uploadProgress !== undefined && file.uploadProgress < 100);
     if (uploading.length > 0) {
@@ -464,9 +510,9 @@ export const FilesModuleSkin = ({ sizeTier, files, onUpload, onOpenFile }: Files
       <p className="sr-only" aria-live="polite">
         {liveMessage}
       </p>
-      {sizeTier === 'S' ? <FilesModuleSmall files={files} onUpload={onUpload} onOpenFile={onOpenFile} /> : null}
-      {sizeTier === 'M' ? <FilesModuleMedium files={files} onUpload={onUpload} onOpenFile={onOpenFile} /> : null}
-      {sizeTier === 'L' ? <FilesModuleLarge files={files} onUpload={onUpload} onOpenFile={onOpenFile} /> : null}
+      {sizeTier === 'S' ? <FilesModuleSmall files={files} onUpload={onUpload} onOpenFile={onOpenFile} readOnly={readOnly} /> : null}
+      {sizeTier === 'M' ? <FilesModuleMedium files={files} onUpload={onUpload} onOpenFile={onOpenFile} readOnly={readOnly} /> : null}
+      {sizeTier === 'L' ? <FilesModuleLarge files={files} onUpload={onUpload} onOpenFile={onOpenFile} readOnly={readOnly} /> : null}
     </section>
   );
 };

@@ -272,9 +272,7 @@ const authorizeConnection = async (token, docId) => {
   }
 
   const paneMembership = paneMembershipStmt.get(doc.pane_id, user.user_id);
-  if (!paneMembership?.ok) {
-    throw new Error('pane_membership_required');
-  }
+  const canEdit = Boolean(paneMembership?.ok);
 
   const displayName = asText(claims.name) || asText(claims.preferred_username) || user.display_name || 'Collaborator';
 
@@ -285,6 +283,7 @@ const authorizeConnection = async (token, docId) => {
     user_id: user.user_id,
     display_name: displayName,
     access_token: token,
+    can_edit: canEdit,
   };
 };
 
@@ -446,13 +445,27 @@ const sendInitialSync = (state, ws) => {
   }
 };
 
-const handleSyncMessage = (state, ws, decoder, messageType) => {
+const handleSyncMessage = (state, ws, decoder) => {
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, messageSync);
+  const syncType = decoding.readVarUint(decoder);
+  const connection = state.clients.get(ws);
+  const canEdit = Boolean(connection?.canEdit);
 
-  const syncType = syncProtocol.readSyncMessage(decoder, encoder, state.ydoc, ws);
-  if (syncType === syncProtocol.messageYjsUpdate) {
-    schedulePersist(state);
+  if (syncType === syncProtocol.messageYjsSyncStep1) {
+    syncProtocol.readSyncStep1(decoder, encoder, state.ydoc);
+  } else if (syncType === syncProtocol.messageYjsSyncStep2) {
+    if (canEdit) {
+      syncProtocol.readSyncStep2(decoder, state.ydoc, ws);
+      schedulePersist(state);
+    }
+  } else if (syncType === syncProtocol.messageYjsUpdate) {
+    if (canEdit) {
+      syncProtocol.readUpdate(decoder, state.ydoc, ws);
+      schedulePersist(state);
+    }
+  } else {
+    throw new Error('Unknown message type');
   }
 
   if (encoding.length(encoder) > 1) {
@@ -473,7 +486,7 @@ const server = createServer((request, response) => {
 const wss = new WebSocketServer({ noServer: true, maxPayload: 50 * 1024 * 1024 });
 
 wss.on('connection', async (ws, request, context) => {
-  const { docId, token, projectId, paneId, userId, displayName } = context;
+  const { docId, token, projectId, paneId, userId, displayName, canEdit } = context;
 
   ws.docId = docId;
   ws.userId = userId;
@@ -488,7 +501,9 @@ wss.on('connection', async (ws, request, context) => {
 
   state.projectId = projectId;
   state.paneId = paneId;
-  state.lastKnownToken = token;
+  if (canEdit) {
+    state.lastKnownToken = token;
+  }
 
   try {
     await loadDocSnapshot(state, token);
@@ -500,6 +515,7 @@ wss.on('connection', async (ws, request, context) => {
   state.clients.set(ws, {
     userId,
     displayName,
+    canEdit: Boolean(canEdit),
     connectedAt: nowIso(),
     awarenessClientIds: new Set(),
   });
@@ -519,13 +535,23 @@ wss.on('connection', async (ws, request, context) => {
     const decoder = decoding.createDecoder(message);
     const messageType = decoding.readVarUint(decoder);
 
-    if (messageType === messageSync) {
-      handleSyncMessage(state, ws, decoder, messageType);
-      return;
-    }
+    try {
+      if (messageType === messageSync) {
+        handleSyncMessage(state, ws, decoder);
+        return;
+      }
 
-    if (messageType === messageAwareness) {
-      handleAwarenessMessage(state, ws, decoder);
+      if (messageType === messageAwareness) {
+        handleAwarenessMessage(state, ws, decoder);
+      }
+    } catch (error) {
+      const clientMeta = state.clients.get(ws);
+      console.warn(
+        `[hub-collab] failed to process websocket message for doc ${docId} client ${clientMeta?.userId || 'unknown'}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      ws.close(1008, 'invalid_sync_message');
     }
   });
 
@@ -583,6 +609,7 @@ server.on('upgrade', async (request, socket, head) => {
       userId: authorization.user_id,
       displayName: authorization.display_name || 'Collaborator',
       token: authorization.access_token || token,
+      canEdit: Boolean(authorization.can_edit),
     };
 
     wss.handleUpgrade(request, socket, head, (ws) => {

@@ -11,6 +11,7 @@ interface RelationsSectionProps {
   incoming: HubRecordDetail['relations']['incoming'];
   removingRelationId: string | null;
   mutationError: string | null;
+  readOnly?: boolean;
   onAddRelation: (payload: { to_record_id: string; via_field_id: string }) => Promise<void>;
   onRemoveRelation: (relationId: string) => Promise<void>;
 }
@@ -24,6 +25,7 @@ export const RelationsSection = ({
   incoming,
   removingRelationId,
   mutationError,
+  readOnly = false,
   onAddRelation,
   onRemoveRelation,
 }: RelationsSectionProps) => {
@@ -39,13 +41,14 @@ export const RelationsSection = ({
           fromRecordId={recordId}
           relationFields={relationFields}
           onAddRelation={onAddRelation}
-          disabled={relationFields.length === 0}
+          disabled={readOnly || relationFields.length === 0}
         />
       </div>
 
       {relationFields.length === 0 ? (
         <p className="mt-2 text-xs text-muted">No relation fields are configured for this collection.</p>
       ) : null}
+      {readOnly ? <p className="mt-2 text-xs text-muted">Relations are read-only in this pane.</p> : null}
       {mutationError ? <p className="mt-2 text-xs text-danger">{mutationError}</p> : null}
 
       <div className="mt-3 space-y-3">
@@ -63,11 +66,13 @@ export const RelationsSection = ({
                   viaFieldLabel={fieldLabelById.get(relation.via_field_id) || relation.via_field_id}
                   removeLabel={`Remove relation to ${relation.to_record?.title || relation.to_record_id}`}
                   onRemove={() => {
-                    void onRemoveRelation(relation.relation_id).catch(() => {
-                      // Error state is handled by parent.
-                    });
+                    if (!readOnly) {
+                      void onRemoveRelation(relation.relation_id).catch(() => {
+                        // Error state is handled by parent.
+                      });
+                    }
                   }}
-                  removeDisabled={removingRelationId === relation.relation_id}
+                  removeDisabled={readOnly || removingRelationId === relation.relation_id}
                 />
               ))}
             </ul>
@@ -88,11 +93,13 @@ export const RelationsSection = ({
                   viaFieldLabel={fieldLabelById.get(relation.via_field_id) || relation.via_field_id}
                   removeLabel={`Remove relation from ${relation.from_record?.title || relation.from_record_id}`}
                   onRemove={() => {
-                    void onRemoveRelation(relation.relation_id).catch(() => {
-                      // Error state is handled by parent.
-                    });
+                    if (!readOnly) {
+                      void onRemoveRelation(relation.relation_id).catch(() => {
+                        // Error state is handled by parent.
+                      });
+                    }
                   }}
-                  removeDisabled={removingRelationId === relation.relation_id}
+                  removeDisabled={readOnly || removingRelationId === relation.relation_id}
                 />
               ))}
             </ul>

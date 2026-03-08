@@ -42,6 +42,13 @@ export interface HubPaneSummary {
   layout_config: Record<string, unknown>;
   doc_id: string | null;
   members: Array<{ user_id: string; display_name: string }>;
+  can_edit?: boolean;
+}
+
+export interface HubSourcePaneContext {
+  pane_id: string | null;
+  pane_name: string | null;
+  doc_id: string | null;
 }
 
 export interface HubCollabAuthorization {
@@ -50,6 +57,15 @@ export interface HubCollabAuthorization {
   project_id: string;
   user_id: string;
   display_name: string;
+  can_edit?: boolean;
+  ws_ticket: string;
+  ticket_issued_at: string;
+  ticket_expires_at: string;
+  ticket_expires_in_ms: number;
+}
+
+export interface HubLiveAuthorization {
+  user_id: string;
   ws_ticket: string;
   ticket_issued_at: string;
   ticket_expires_at: string;
@@ -132,6 +148,7 @@ export interface HubRecordSummary {
   title: string;
   fields: Record<string, unknown>;
   updated_at: string;
+  source_pane: HubSourcePaneContext | null;
 }
 
 export interface HubRecordDetail {
@@ -139,6 +156,9 @@ export interface HubRecordDetail {
   project_id: string;
   collection_id: string;
   title: string;
+  origin_kind: 'pane' | 'project' | 'personal' | null;
+  source_view_id: string | null;
+  source_pane: HubSourcePaneContext | null;
   schema: {
     collection_id: string;
     name: string;
@@ -210,6 +230,80 @@ export interface HubRecordDetail {
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+}
+
+export interface HubTrackedFile {
+  file_id: string;
+  project_id: string;
+  asset_root_id: string;
+  provider: string;
+  asset_path: string;
+  provider_path: string;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_by: string;
+  created_at: string;
+  scope: 'project' | 'pane';
+  pane_id: string | null;
+  metadata: Record<string, unknown>;
+  proxy_url: string;
+}
+
+export interface HubTaskSummary {
+  record_id: string;
+  project_id: string | null;
+  project_name: string | null;
+  collection_id: string;
+  collection_name: string | null;
+  title: string;
+  updated_at: string;
+  task_state: {
+    status: string;
+    priority: string | null;
+    completed_at: string | null;
+    updated_at: string;
+  };
+  assignments: Array<{ user_id: string; assigned_at: string }>;
+  origin_kind: 'pane' | 'project' | 'personal';
+  source_view_id: string | null;
+  source_pane: HubSourcePaneContext | null;
+}
+
+export interface HubTaskPage {
+  tasks: HubTaskSummary[];
+  next_cursor: string | null;
+}
+
+export interface HubHomeEvent {
+  record_id: string;
+  project_id: string;
+  project_name: string | null;
+  collection_id: string;
+  collection_name: string | null;
+  title: string;
+  updated_at: string;
+  event_state: {
+    start_dt: string;
+    end_dt: string;
+    timezone: string;
+    location: string | null;
+    updated_at: string;
+  };
+  participants: Array<{ user_id: string; role: string | null; added_at: string }>;
+  source_pane: HubSourcePaneContext | null;
+}
+
+export interface HubNotification {
+  notification_id: string;
+  project_id: string | null;
+  user_id: string;
+  reason: string;
+  entity_type: string;
+  entity_id: string;
+  payload: Record<string, unknown>;
+  read_at: string | null;
+  created_at: string;
 }
 
 const authHeaders = (accessToken: string, hasBody = false): HeadersInit => {
@@ -364,6 +458,13 @@ export const authorizeCollabDoc = async (accessToken: string, docId: string): Pr
   return data.authorization;
 };
 
+export const authorizeHubLive = async (accessToken: string): Promise<HubLiveAuthorization> => {
+  const data = await hubRequest<{ authorization: HubLiveAuthorization }>(accessToken, '/api/hub/live/authorize', {
+    method: 'GET',
+  });
+  return data.authorization;
+};
+
 export const updatePane = async (
   accessToken: string,
   paneId: string,
@@ -484,6 +585,8 @@ export const createRecord = async (
   payload: {
     collection_id: string;
     title: string;
+    source_pane_id?: string;
+    source_view_id?: string;
     values?: Record<string, unknown>;
     capability_types?: string[];
     task_state?: Record<string, unknown>;
@@ -522,13 +625,14 @@ export const setRecordValues = async (
   accessToken: string,
   recordId: string,
   values: Record<string, unknown>,
+  options: { mutation_context_pane_id: string },
 ): Promise<Record<string, unknown>> => {
   const data = await hubRequest<{ values: Record<string, unknown> }>(
     accessToken,
     `/api/hub/records/${encodeURIComponent(recordId)}/values`,
     {
       method: 'POST',
-      body: JSON.stringify({ values }),
+      body: JSON.stringify({ values, mutation_context_pane_id: options.mutation_context_pane_id }),
     },
   );
   return data.values;
@@ -537,7 +641,13 @@ export const setRecordValues = async (
 export const addRelation = async (
   accessToken: string,
   recordId: string,
-  payload: { project_id?: string; from_record_id?: string; to_record_id: string; via_field_id: string },
+  payload: {
+    project_id?: string;
+    from_record_id?: string;
+    to_record_id: string;
+    via_field_id: string;
+    mutation_context_pane_id: string;
+  },
 ): Promise<{
   relation: {
     relation_id: string;
@@ -565,10 +675,21 @@ export const addRelation = async (
   });
 };
 
-export const removeRelation = async (accessToken: string, relationId: string): Promise<void> => {
-  await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/relations/${encodeURIComponent(relationId)}`, {
-    method: 'DELETE',
-  });
+export const removeRelation = async (
+  accessToken: string,
+  relationId: string,
+  options: { mutation_context_pane_id: string },
+): Promise<void> => {
+  const params = new URLSearchParams();
+  params.set('mutation_context_pane_id', options.mutation_context_pane_id);
+  const query = params.toString();
+  await hubRequest<{ deleted: boolean }>(
+    accessToken,
+    `/api/hub/relations/${encodeURIComponent(relationId)}${query ? `?${query}` : ''}`,
+    {
+      method: 'DELETE',
+    },
+  );
 };
 
 export interface HubRelationSearchRecord {
@@ -689,6 +810,7 @@ export const createEventFromNlp = async (
   projectId: string,
   payload: {
     pane_id?: string;
+    source_pane_id?: string;
     nlp_fields_json?: Record<string, unknown>;
     title?: string;
     start_dt?: string;
@@ -727,6 +849,7 @@ export const queryCalendar = async (
       updated_at: string;
     };
     participants: Array<{ user_id: string; role: string | null }>;
+    source_pane: HubSourcePaneContext | null;
   }>;
 }> => {
   return hubRequest<{
@@ -742,6 +865,7 @@ export const queryCalendar = async (
         updated_at: string;
       };
       participants: Array<{ user_id: string; role: string | null }>;
+      source_pane: HubSourcePaneContext | null;
     }>;
   }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/calendar?mode=${encodeURIComponent(mode)}`, {
     method: 'GET',
@@ -972,35 +1096,111 @@ export const listTimeline = async (
 export const listNotifications = async (
   accessToken: string,
   unreadOnly = false,
-): Promise<
-  Array<{
-    notification_id: string;
-    project_id: string;
-    user_id: string;
-    reason: string;
-    entity_type: string;
-    entity_id: string;
-    payload_json: Record<string, unknown>;
-    read_at: string | null;
-    created_at: string;
-  }>
-> => {
+): Promise<HubNotification[]> => {
+  const data = await hubRequest<{ notifications: HubNotification[] }>(
+    accessToken,
+    `/api/hub/notifications?unread=${unreadOnly ? '1' : '0'}`,
+    {
+      method: 'GET',
+    },
+  );
+  return data.notifications;
+};
+
+export const listProjectTasks = async (
+  accessToken: string,
+  projectId: string,
+  options?: { limit?: number; cursor?: string; source_pane_id?: string },
+): Promise<HubTaskPage> => {
+  const params = new URLSearchParams();
+  if (typeof options?.limit === 'number') {
+    params.set('limit', String(options.limit));
+  }
+  if (options?.cursor) {
+    params.set('cursor', options.cursor);
+  }
+  if (options?.source_pane_id) {
+    params.set('source_pane_id', options.source_pane_id);
+  }
+  const query = params.toString();
+  return hubRequest<HubTaskPage>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/tasks${query ? `?${query}` : ''}`,
+    { method: 'GET' },
+  );
+};
+
+export const queryTasks = async (
+  accessToken: string,
+  options:
+    | { lens: 'project'; project_id: string; limit?: number; cursor?: string; source_pane_id?: string }
+    | { lens: 'assigned'; limit?: number; cursor?: string; project_id?: string }
+    | { lens: 'pane'; project_id: string; pane_id: string; limit?: number; cursor?: string },
+): Promise<HubTaskPage> => {
+  const params = new URLSearchParams();
+  params.set('lens', options.lens);
+  if ('project_id' in options && options.project_id) {
+    params.set('project_id', options.project_id);
+  }
+  if ('pane_id' in options && options.pane_id) {
+    params.set('pane_id', options.pane_id);
+  }
+  if ('source_pane_id' in options && options.source_pane_id) {
+    params.set('source_pane_id', options.source_pane_id);
+  }
+  if (typeof options.limit === 'number') {
+    params.set('limit', String(options.limit));
+  }
+  if (options.cursor) {
+    params.set('cursor', options.cursor);
+  }
+  return hubRequest<HubTaskPage>(accessToken, `/api/hub/tasks?${params.toString()}`, { method: 'GET' });
+};
+
+export const createPersonalTask = async (
+  accessToken: string,
+  payload: { title: string; status?: string; priority?: string | null },
+): Promise<{ task: HubTaskSummary }> => {
+  return hubRequest<{ task: HubTaskSummary }>(accessToken, '/api/hub/tasks', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+};
+
+export const getHubHome = async (
+  accessToken: string,
+  options?: { tasks_limit?: number; events_limit?: number; notifications_limit?: number; unread?: boolean },
+): Promise<{
+  tasks: HubTaskSummary[];
+  tasks_next_cursor: string | null;
+  events: HubHomeEvent[];
+  notifications: HubNotification[];
+}> => {
+  const params = new URLSearchParams();
+  if (typeof options?.tasks_limit === 'number') {
+    params.set('tasks_limit', String(options.tasks_limit));
+  }
+  if (typeof options?.events_limit === 'number') {
+    params.set('events_limit', String(options.events_limit));
+  }
+  if (typeof options?.notifications_limit === 'number') {
+    params.set('notifications_limit', String(options.notifications_limit));
+  }
+  if (options?.unread) {
+    params.set('unread', '1');
+  }
+  const query = params.toString();
   const data = await hubRequest<{
-    notifications: Array<{
-      notification_id: string;
-      project_id: string;
-      user_id: string;
-      reason: string;
-      entity_type: string;
-      entity_id: string;
-      payload_json: Record<string, unknown>;
-      read_at: string | null;
-      created_at: string;
-    }>;
-  }>(accessToken, `/api/hub/notifications?unread=${unreadOnly ? '1' : '0'}`, {
+    home: {
+      tasks: HubTaskSummary[];
+      tasks_next_cursor: string | null;
+      events: HubHomeEvent[];
+      notifications: HubNotification[];
+    };
+  }>(accessToken, `/api/hub/home${query ? `?${query}` : ''}`, {
     method: 'GET',
   });
-  return data.notifications;
+  return data.home;
 };
 
 export const markNotificationRead = async (accessToken: string, notificationId: string): Promise<void> => {
@@ -1023,6 +1223,8 @@ export const uploadFile = async (
     content_base64: string;
     asset_root_id?: string;
     path?: string;
+    mutation_context_pane_id?: string;
+    metadata?: Record<string, unknown>;
   },
 ): Promise<{
   file: {
@@ -1034,6 +1236,7 @@ export const uploadFile = async (
     name: string;
     mime_type: string;
     size_bytes: number;
+    metadata?: Record<string, unknown>;
     proxy_url: string;
   };
 }> => {
@@ -1047,12 +1250,34 @@ export const uploadFile = async (
       name: string;
       mime_type: string;
       size_bytes: number;
+      metadata?: Record<string, unknown>;
       proxy_url: string;
     };
   }>(accessToken, '/api/hub/files/upload', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+};
+
+export const listTrackedFiles = async (
+  accessToken: string,
+  projectId: string,
+  options?: { scope?: 'all' | 'project' } | { scope: 'pane'; pane_id: string },
+): Promise<HubTrackedFile[]> => {
+  const params = new URLSearchParams();
+  if (options?.scope) {
+    params.set('scope', options.scope);
+  }
+  if (options?.pane_id) {
+    params.set('pane_id', options.pane_id);
+  }
+  const query = params.toString();
+  const data = await hubRequest<{ files: HubTrackedFile[] }>(
+    accessToken,
+    `/api/hub/projects/${encodeURIComponent(projectId)}/files${query ? `?${query}` : ''}`,
+    { method: 'GET' },
+  );
+  return data.files;
 };
 
 export const attachFile = async (
@@ -1067,6 +1292,7 @@ export const attachFile = async (
     name: string;
     mime_type: string;
     size_bytes: number;
+    mutation_context_pane_id: string;
     metadata?: Record<string, unknown>;
   },
 ): Promise<{ attachment_id: string }> => {
@@ -1079,10 +1305,21 @@ export const attachFile = async (
   return { attachment_id: data.attachment_id };
 };
 
-export const detachFile = async (accessToken: string, attachmentId: string): Promise<void> => {
-  await hubRequest<{ deleted: boolean }>(accessToken, `/api/hub/attachments/${encodeURIComponent(attachmentId)}`, {
-    method: 'DELETE',
-  });
+export const detachFile = async (
+  accessToken: string,
+  attachmentId: string,
+  options: { mutation_context_pane_id: string },
+): Promise<void> => {
+  const params = new URLSearchParams();
+  params.set('mutation_context_pane_id', options.mutation_context_pane_id);
+  const query = params.toString();
+  await hubRequest<{ deleted: boolean }>(
+    accessToken,
+    `/api/hub/attachments/${encodeURIComponent(attachmentId)}${query ? `?${query}` : ''}`,
+    {
+      method: 'DELETE',
+    },
+  );
 };
 
 export const listAssetRoots = async (

@@ -29,6 +29,8 @@ import {
   listNotifications,
   listPanes,
   listProjectMembers,
+  listProjectTasks,
+  listTrackedFiles,
   listTimeline,
   listViews,
   markNotificationRead,
@@ -48,16 +50,20 @@ import {
   type HubCollectionField,
   type HubCollection,
   type HubMentionTarget,
+  type HubNotification,
   type HubPaneSummary,
   type HubProject,
   type HubProjectMember,
   type HubRecordDetail,
   type HubRecordSummary,
+  type HubTrackedFile,
   type HubView,
 } from '../services/hubContractApi';
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
+import { buildNotificationDestinationHref, buildPaneContextHref } from '../lib/hubRoutes';
+import { subscribeHubLive } from '../services/hubLive';
 import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import {
   Dialog,
@@ -93,6 +99,16 @@ const CalendarModuleSkin = lazy(async () => {
   return { default: module.CalendarModuleSkin };
 });
 
+const KanbanModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/KanbanModuleSkin');
+  return { default: module.KanbanModuleSkin };
+});
+
+const TableModuleSkin = lazy(async () => {
+  const module = await import('../components/project-space/TableModuleSkin');
+  return { default: module.TableModuleSkin };
+});
+
 const CollaborativeLexicalEditor = lazy(async () => {
   const module = await import('../features/notes/CollaborativeLexicalEditor');
   return { default: module.CollaborativeLexicalEditor };
@@ -120,7 +136,7 @@ const defaultLexicalState = {
 };
 
 type TopLevelProjectTab = 'overview' | 'work' | 'tools';
-type OverviewView = 'timeline' | 'calendar' | 'tasks';
+type OverviewView = 'timeline' | 'calendar' | 'tasks' | 'kanban';
 
 interface ProjectSpacePageProps {
   activeTab: TopLevelProjectTab;
@@ -137,12 +153,20 @@ interface CalendarEventSummary {
     updated_at: string;
   };
   participants: Array<{ user_id: string; role: string | null }>;
+  source_pane: { pane_id: string | null; pane_name: string | null; doc_id: string | null } | null;
 }
 
 interface TableSchema {
   collection_id: string;
   name: string;
   fields: HubCollectionField[];
+}
+
+interface TableViewRuntimeState {
+  schema: TableSchema | null;
+  records: HubRecordSummary[];
+  loading: boolean;
+  error?: string;
 }
 
 interface KanbanRuntimeState {
@@ -156,9 +180,13 @@ interface KanbanRuntimeState {
     assignee?: string | null;
     dueDate?: string | null;
   };
+  loading?: boolean;
+  error?: string;
 }
 
 const KANBAN_UNASSIGNED_ID = '__unassigned__';
+const PROJECT_TASK_PAGE_SIZE = 50;
+const MAX_VIEW_QUERY_PAGES = 250;
 
 const EMPTY_KANBAN_RUNTIME: KanbanRuntimeState = {
   groups: [],
@@ -337,6 +365,28 @@ const fileExt = (name: string): string => {
   return parts[parts.length - 1]?.toLowerCase() || '';
 };
 
+const slugifyPathSegment = (value: string): string =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'project';
+
+const trackedFileToModuleItem = (file: HubTrackedFile): FilesModuleItem => {
+  const uploadedAtTimestamp = Number(new Date(file.created_at));
+  return {
+    id: file.file_id,
+    name: file.name,
+    ext: fileExt(file.name),
+    sizeLabel: formatFileSize(file.size_bytes),
+    uploadedAt: new Date(file.created_at).toLocaleString(),
+    uploadedAtTimestamp: Number.isFinite(uploadedAtTimestamp) ? uploadedAtTimestamp : undefined,
+    openUrl: file.proxy_url,
+    thumbnailUrl: file.proxy_url,
+    sizeBytes: file.size_bytes,
+  };
+};
+
 const readPlainComment = (bodyJson: Record<string, unknown>): string => {
   const text = bodyJson.text;
   if (typeof text === 'string') {
@@ -360,6 +410,60 @@ const readFocusNodeKeyFromLocationState = (state: unknown): string | null => {
   const trimmed = focusNodeKey.trim();
   return trimmed.length > 0 ? trimmed : null;
 };
+
+const readFocusNodeKeyFromSearchParams = (params: URLSearchParams): string | null => {
+  const value = params.get('focus_node_key');
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const paneCanEditForUser = (pane: HubPaneSummary | null | undefined, _userId: string): boolean => pane?.can_edit === true;
+
+function readOverviewView(searchParams: URLSearchParams): OverviewView {
+  const value = searchParams.get('view');
+  if (value === 'calendar' || value === 'tasks' || value === 'kanban') {
+    return value;
+  }
+  return 'timeline';
+}
+
+async function loadCompleteViewQuery(accessToken: string, viewId: string): Promise<Awaited<ReturnType<typeof queryView>> | null> {
+  let cursor: string | null = null;
+  let pageCount = 0;
+  let latestResult: Awaited<ReturnType<typeof queryView>> | null = null;
+  const records: HubRecordSummary[] = [];
+
+  do {
+    if (pageCount >= MAX_VIEW_QUERY_PAGES) {
+      throw new Error(`View ${viewId} exceeded ${MAX_VIEW_QUERY_PAGES} pages while loading records.`);
+    }
+
+    const result = await queryView(accessToken, {
+      view_id: viewId,
+      pagination: {
+        cursor,
+        limit: 200,
+      },
+    });
+    latestResult = result;
+    records.push(...result.records);
+    cursor = result.next_cursor;
+    pageCount += 1;
+  } while (cursor);
+
+  if (!latestResult) {
+    return null;
+  }
+
+  return {
+    ...latestResult,
+    records,
+    next_cursor: null,
+  };
+}
 
 const relationFieldTargetCollectionId = (config: Record<string, unknown>): string | null => {
   const directTarget = config.target_collection_id;
@@ -510,6 +614,14 @@ const captureTitleFromSeed = (seedText: string | undefined, intent: string | nul
 
 const PENDING_CAPTURE_DRAFT_KEY = 'hub:pending-project-capture';
 
+const readLayoutBool = (config: Record<string, unknown> | null | undefined, key: string, fallback: boolean): boolean => {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return fallback;
+  }
+  const value = config[key];
+  return typeof value === 'boolean' ? value : fallback;
+};
+
 const selectCaptureCollection = (allCollections: HubCollection[], intent: string | null): HubCollection | null => {
   if (allCollections.length === 0) {
     return null;
@@ -637,13 +749,8 @@ const ProjectSpaceWorkspace = ({
   const location = useLocation();
   const navigate = useNavigate();
 
-  const [overviewView, setOverviewView] = useState<OverviewView>(() => {
-    const value = searchParams.get('view');
-    if (value === 'calendar' || value === 'tasks') {
-      return value;
-    }
-    return 'timeline';
-  });
+  const [overviewView, setOverviewView] = useState<OverviewView>(() => readOverviewView(searchParams));
+  const [selectedOverviewKanbanViewId, setSelectedOverviewKanbanViewId] = useState('');
   const [timelineFilters, setTimelineFilters] = useState<TimelineEventType[]>([
     'task',
     'event',
@@ -654,22 +761,32 @@ const ProjectSpaceWorkspace = ({
 
   const [creatingPaneName, setCreatingPaneName] = useState('');
   const [showPaneSwitcher, setShowPaneSwitcher] = useState(searchParams.get('pinned') !== '1');
+  const [showOtherPanes, setShowOtherPanes] = useState(false);
+  const [otherPaneQuery, setOtherPaneQuery] = useState('');
   const [paneMutationError, setPaneMutationError] = useState<string | null>(null);
 
   const [collections, setCollections] = useState<HubCollection[]>([]);
   const [views, setViews] = useState<HubView[]>([]);
-  const [tableSchema, setTableSchema] = useState<TableSchema | null>(null);
-  const [tableRecords, setTableRecords] = useState<HubRecordSummary[]>([]);
+  const [tableViewDataById, setTableViewDataById] = useState<Record<string, TableViewRuntimeState>>({});
   const [tableLoading, setTableLoading] = useState(false);
-  const [kanbanRuntime, setKanbanRuntime] = useState<KanbanRuntimeState>(EMPTY_KANBAN_RUNTIME);
+  const [kanbanRuntimeByViewId, setKanbanRuntimeByViewId] = useState<Record<string, KanbanRuntimeState>>({});
   const [kanbanLoading, setKanbanLoading] = useState(false);
   const [recordsError, setRecordsError] = useState<string | null>(null);
 
   const [calendarMode, setCalendarMode] = useState<'relevant' | 'all'>('relevant');
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventSummary[]>([]);
   const [calendarLoading, setCalendarLoading] = useState(false);
+  const [projectTasks, setProjectTasks] = useState<Awaited<ReturnType<typeof listProjectTasks>>>({
+    tasks: [],
+    next_cursor: null,
+  });
+  const [projectTasksLoading, setProjectTasksLoading] = useState(false);
+  const [projectTasksLoadingMore, setProjectTasksLoadingMore] = useState(false);
+  const [projectTasksError, setProjectTasksError] = useState<string | null>(null);
+  const projectTasksSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const [inspectorRecordId, setInspectorRecordId] = useState<string | null>(null);
+  const [inspectorMutationPaneId, setInspectorMutationPaneId] = useState<string | null>(null);
   const [inspectorRecord, setInspectorRecord] = useState<HubRecordDetail | null>(null);
   const [inspectorLoading, setInspectorLoading] = useState(false);
   const [inspectorError, setInspectorError] = useState<string | null>(null);
@@ -728,20 +845,11 @@ const ProjectSpaceWorkspace = ({
   const [pendingViewEmbedInsert, setPendingViewEmbedInsert] = useState<{ insert_id: string; view_id: string } | null>(null);
   const [pendingDocFocusNodeKey, setPendingDocFocusNodeKey] = useState<string | null>(null);
   const [selectedEmbedViewId, setSelectedEmbedViewId] = useState('');
+  const [focusedWorkViewData, setFocusedWorkViewData] = useState<Awaited<ReturnType<typeof queryView>> | null>(null);
+  const [focusedWorkViewLoading, setFocusedWorkViewLoading] = useState(false);
+  const [focusedWorkViewError, setFocusedWorkViewError] = useState<string | null>(null);
 
-  const [notifications, setNotifications] = useState<
-    Array<{
-      notification_id: string;
-      project_id: string;
-      user_id: string;
-      reason: string;
-      entity_type: string;
-      entity_id: string;
-      payload_json: Record<string, unknown>;
-      read_at: string | null;
-      created_at: string;
-    }>
-  >([]);
+  const [notifications, setNotifications] = useState<HubNotification[]>([]);
   const [assetRoots, setAssetRoots] = useState<
     Array<{
       asset_root_id: string;
@@ -770,20 +878,57 @@ const ProjectSpaceWorkspace = ({
     expiresAt: string;
   } | null>(null);
   const [collabSessionError, setCollabSessionError] = useState<string | null>(null);
-  const [paneFilesByPaneId, setPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
+  const [pendingProjectFiles, setPendingProjectFiles] = useState<FilesModuleItem[]>([]);
+  const [trackedProjectFiles, setTrackedProjectFiles] = useState<FilesModuleItem[]>([]);
+  const [pendingPaneFilesByPaneId, setPendingPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
+  const [trackedPaneFilesByPaneId, setTrackedPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
   const fileUploadTimersRef = useRef<Record<string, number>>({});
+  const pendingAssetRootRef = useRef<Promise<string> | null>(null);
 
   const activePane = useMemo(
     () => panes.find((pane) => pane.pane_id === paneId) || panes[0] || null,
     [paneId, panes],
   );
+  const focusedWorkViewId = activeTab === 'work' ? searchParams.get('view_id') || '' : '';
+  const focusedWorkView = useMemo(
+    () => (focusedWorkViewId ? views.find((view) => view.view_id === focusedWorkViewId) || null : null),
+    [focusedWorkViewId, views],
+  );
   const hasRequestedPane = useMemo(
     () => (paneId ? panes.some((pane) => pane.pane_id === paneId) : false),
     [paneId, panes],
   );
+  const editablePanes = useMemo(
+    () => panes.filter((pane) => paneCanEditForUser(pane, sessionUserId)),
+    [panes, sessionUserId],
+  );
+  const readOnlyPanes = useMemo(
+    () => panes.filter((pane) => !paneCanEditForUser(pane, sessionUserId)),
+    [panes, sessionUserId],
+  );
+  const filteredReadOnlyPanes = useMemo(() => {
+    const query = otherPaneQuery.trim().toLowerCase();
+    if (!query) {
+      return readOnlyPanes;
+    }
+    return readOnlyPanes.filter((pane) => pane.name.toLowerCase().includes(query));
+  }, [otherPaneQuery, readOnlyPanes]);
+  const activePaneCanEdit = useMemo(
+    () => paneCanEditForUser(activePane, sessionUserId),
+    [activePane, sessionUserId],
+  );
+  const inspectorMutationPane = useMemo(
+    () => (inspectorMutationPaneId ? panes.find((pane) => pane.pane_id === inspectorMutationPaneId) || null : null),
+    [inspectorMutationPaneId, panes],
+  );
+  const inspectorMutationPaneCanEdit = useMemo(
+    () => paneCanEditForUser(inspectorMutationPane, sessionUserId),
+    [inspectorMutationPane, sessionUserId],
+  );
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
+  const previousOpenedFromPinnedRef = useRef(openedFromPinned);
   const inspectorRelationFields = useMemo<RelationFieldOption[]>(() => {
     if (!inspectorRecord?.schema?.fields) {
       return [];
@@ -797,17 +942,101 @@ const ProjectSpaceWorkspace = ({
       }));
   }, [inspectorRecord?.schema?.fields]);
 
+  useEffect(() => {
+    if (previousOpenedFromPinnedRef.current !== openedFromPinned) {
+      setShowPaneSwitcher(!openedFromPinned);
+    }
+    previousOpenedFromPinnedRef.current = openedFromPinned;
+  }, [openedFromPinned]);
+
+  useEffect(() => {
+    setOverviewView(readOverviewView(searchParams));
+  }, [searchParams]);
+
   const activePaneDocId = activePane?.doc_id || null;
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
   const inspectorRequestVersionRef = useRef(0);
   const quickCaptureInFlightRef = useRef(false);
+  const projectTasksInFlightCursorRef = useRef<string | null>(null);
+
+  const loadProjectTaskPage = useCallback(
+    async ({ cursor = '', append = false }: { cursor?: string; append?: boolean } = {}) => {
+      const requestedCursor = cursor || '';
+      if (append && requestedCursor && projectTasksInFlightCursorRef.current === requestedCursor) {
+        return;
+      }
+      if (append && requestedCursor) {
+        projectTasksInFlightCursorRef.current = requestedCursor;
+      }
+      if (append) {
+        setProjectTasksLoadingMore(true);
+      } else {
+        setProjectTasksLoading(true);
+      }
+
+      try {
+        const page = await listProjectTasks(accessToken, project.project_id, {
+          limit: PROJECT_TASK_PAGE_SIZE,
+          cursor: requestedCursor || undefined,
+        });
+        setProjectTasks((current) => ({
+          tasks: append ? [...current.tasks, ...page.tasks] : page.tasks,
+          next_cursor: page.next_cursor,
+        }));
+        setProjectTasksError(null);
+      } catch (error) {
+        if (!append) {
+          setProjectTasks({ tasks: [], next_cursor: null });
+        }
+        setProjectTasksError(error instanceof Error ? error.message : 'Failed to load project tasks.');
+        if (!append) {
+          console.warn('[project-space] failed to load project tasks', error);
+        }
+      } finally {
+        if (append && projectTasksInFlightCursorRef.current === requestedCursor) {
+          projectTasksInFlightCursorRef.current = null;
+        }
+        if (append) {
+          setProjectTasksLoadingMore(false);
+        } else {
+          setProjectTasksLoading(false);
+        }
+      }
+    },
+    [accessToken, project.project_id],
+  );
+
+  useEffect(() => {
+    if (overviewView !== 'tasks' || !projectTasks.next_cursor || projectTasksLoading || projectTasksLoadingMore) {
+      return;
+    }
+    const sentinel = projectTasksSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadProjectTaskPage({ cursor: projectTasks.next_cursor || '', append: true });
+        }
+      },
+      { rootMargin: '240px 0px' },
+    );
+
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+    };
+  }, [loadProjectTaskPage, overviewView, projectTasks.next_cursor, projectTasksLoading, projectTasksLoadingMore]);
 
   const refreshViewsAndRecords = useCallback(async () => {
     setRecordsError(null);
     setTableLoading(true);
     setKanbanLoading(true);
+    let loadedViews = false;
     try {
       const nextCollections = await listCollections(accessToken, project.project_id);
       setCollections(nextCollections);
@@ -823,68 +1052,82 @@ const ProjectSpaceWorkspace = ({
         return nextViews[0]?.view_id || '';
       });
 
-      const nextTableView = nextViews.find((view) => view.type === 'table');
-      const nextKanbanView = nextViews.find((view) => view.type === 'kanban');
+      const nextTableViews = nextViews.filter((view) => view.type === 'table');
+      const nextKanbanViews = nextViews.filter((view) => view.type === 'kanban');
 
-      const loadFullViewQuery = async (viewId: string) => {
-        let cursor: string | null = null;
-        let remainingPages = 20;
-        let latestResult: Awaited<ReturnType<typeof queryView>> | null = null;
-        const records: HubRecordSummary[] = [];
-
-        do {
-          const result = await queryView(accessToken, {
-            view_id: viewId,
-            pagination: {
-              cursor,
-              limit: 200,
-            },
-          });
-          latestResult = result;
-          records.push(...result.records);
-          cursor = result.next_cursor;
-          remainingPages -= 1;
-        } while (cursor && remainingPages > 0);
-
-        if (!latestResult) {
-          return null;
-        }
-
-        return {
-          ...latestResult,
-          records,
-          next_cursor: cursor,
-        };
-      };
-
-      const [tableQuery, kanbanQuery] = await Promise.all([
-        nextTableView ? loadFullViewQuery(nextTableView.view_id) : Promise.resolve(null),
-        nextKanbanView ? loadFullViewQuery(nextKanbanView.view_id) : Promise.resolve(null),
+      const [tableEntries, kanbanEntries] = await Promise.all([
+        Promise.all(
+          nextTableViews.map(async (view) => {
+            try {
+              const query = await loadCompleteViewQuery(accessToken, view.view_id);
+              return [
+                view.view_id,
+                {
+                  schema: query?.schema || null,
+                  records: query?.records || [],
+                  loading: false,
+                } satisfies TableViewRuntimeState,
+              ] as const;
+            } catch (error) {
+              return [
+                view.view_id,
+                {
+                  schema: null,
+                  records: [],
+                  loading: false,
+                  error: error instanceof Error ? error.message : `Failed to load table view ${view.name}.`,
+                } satisfies TableViewRuntimeState,
+              ] as const;
+            }
+          }),
+        ),
+        Promise.all(
+          nextKanbanViews.map(async (view) => {
+            try {
+              const query = await loadCompleteViewQuery(accessToken, view.view_id);
+              return [
+                view.view_id,
+                {
+                  ...buildKanbanRuntime(query ?? { view, schema: null, records: [], next_cursor: null }),
+                  loading: false,
+                } satisfies KanbanRuntimeState,
+              ] as const;
+            } catch (error) {
+              return [
+                view.view_id,
+                {
+                  ...EMPTY_KANBAN_RUNTIME,
+                  loading: false,
+                  error: error instanceof Error ? error.message : `Failed to load kanban view ${view.name}.`,
+                } satisfies KanbanRuntimeState,
+              ] as const;
+            }
+          }),
+        ),
       ]);
 
-      if (tableQuery) {
-        setTableSchema(tableQuery.schema);
-        setTableRecords(tableQuery.records);
-      } else {
-        setTableSchema(null);
-        setTableRecords([]);
-      }
-
-      if (kanbanQuery) {
-        setKanbanRuntime(buildKanbanRuntime(kanbanQuery));
-      } else {
-        setKanbanRuntime(EMPTY_KANBAN_RUNTIME);
-      }
+      setTableViewDataById(Object.fromEntries(tableEntries));
+      setKanbanRuntimeByViewId(Object.fromEntries(kanbanEntries));
+      loadedViews = true;
     } catch (error) {
-      setTableSchema(null);
-      setTableRecords([]);
-      setKanbanRuntime(EMPTY_KANBAN_RUNTIME);
+      setTableViewDataById({});
+      setKanbanRuntimeByViewId({});
       setRecordsError(error instanceof Error ? error.message : 'Failed to load collections, views, and records.');
     } finally {
       setTableLoading(false);
       setKanbanLoading(false);
     }
-  }, [accessToken, project.project_id]);
+
+    if (!loadedViews) {
+      return;
+    }
+
+    try {
+      await loadProjectTaskPage();
+    } catch (error) {
+      setRecordsError(error instanceof Error ? error.message : 'Failed to load project tasks.');
+    }
+  }, [accessToken, loadProjectTaskPage, project.project_id]);
 
   const refreshCalendar = useCallback(async () => {
     setCalendarLoading(true);
@@ -961,16 +1204,6 @@ const ProjectSpaceWorkspace = ({
   }, [activePane, activeTab, hasRequestedPane, navigate, paneId, project.project_id, searchParams]);
 
   useEffect(() => {
-    if (activeTab === 'overview') {
-      setSearchParams((current) => {
-        const next = new URLSearchParams(current);
-        next.set('view', overviewView);
-        return next;
-      }, { replace: true });
-    }
-  }, [activeTab, overviewView, setSearchParams]);
-
-  useEffect(() => {
     lastDocSnapshotHashRef.current = '';
     setSelectedDocNodeKey(null);
     setPendingDocFocusNodeKey(null);
@@ -987,13 +1220,16 @@ const ProjectSpaceWorkspace = ({
     if (!activePaneDocId) {
       return;
     }
-    const focusNodeKey = readFocusNodeKeyFromLocationState(location.state);
+    const focusNodeKey = readFocusNodeKeyFromLocationState(location.state) || readFocusNodeKeyFromSearchParams(searchParams);
     if (!focusNodeKey) {
       return;
     }
     setPendingDocFocusNodeKey(focusNodeKey);
-    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
-  }, [activePaneDocId, location.pathname, location.search, location.state, navigate]);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('focus_node_key');
+    const query = nextParams.toString();
+    navigate(query ? `${location.pathname}?${query}` : location.pathname, { replace: true, state: null });
+  }, [activePaneDocId, location.pathname, location.state, navigate, searchParams]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1047,6 +1283,18 @@ const ProjectSpaceWorkspace = ({
   }, [refreshToolsData]);
 
   useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    return subscribeHubLive(accessToken, (message) => {
+      if (message.type !== 'task.changed' || message.task.project_id !== project.project_id) {
+        return;
+      }
+      void refreshViewsAndRecords();
+    });
+  }, [accessToken, project.project_id, refreshViewsAndRecords]);
+
+  useEffect(() => {
     if (!activePaneDocId) {
       return;
     }
@@ -1078,9 +1326,11 @@ const ProjectSpaceWorkspace = ({
     };
   }, [accessToken, activePane?.pane_id, activePaneDocId, activeTab]);
 
-  const openInspector = useCallback(async (recordId: string) => {
+  const openInspector = useCallback(async (recordId: string, options?: { mutationPaneId?: string | null }) => {
     const reqVer = ++inspectorRequestVersionRef.current;
+    const mutationPaneId = options?.mutationPaneId ?? (activeTab === 'work' ? activePane?.pane_id || null : null);
     setInspectorRecordId(recordId);
+    setInspectorMutationPaneId(mutationPaneId);
     setInspectorLoading(true);
     setInspectorError(null);
     setInspectorBacklinksLoading(true);
@@ -1129,11 +1379,12 @@ const ProjectSpaceWorkspace = ({
         setInspectorBacklinksLoading(false);
       }
     }
-  }, [accessToken, project.project_id]);
+  }, [accessToken, activePane?.pane_id, activeTab, project.project_id]);
 
   const closeInspector = () => {
     inspectorRequestVersionRef.current += 1;
     setInspectorRecordId(null);
+    setInspectorMutationPaneId(null);
     setInspectorRecord(null);
     setInspectorCommentText('');
     setInspectorBacklinks([]);
@@ -1146,6 +1397,15 @@ const ProjectSpaceWorkspace = ({
   const createAndOpenCaptureRecord = useCallback(
     async (intent: string | null, seedText?: string) => {
       if (quickCaptureInFlightRef.current) {
+        return false;
+      }
+      const shouldUsePaneContext = activeTab === 'work';
+      if (shouldUsePaneContext && !activePane) {
+        setPaneMutationError('Open a pane before creating pane-local structured work.');
+        return false;
+      }
+      if (shouldUsePaneContext && !activePaneCanEdit) {
+        setPaneMutationError('Read-only pane. Only pane editors can create pane-originated structured work.');
         return false;
       }
       if (collections.length === 0) {
@@ -1166,6 +1426,17 @@ const ProjectSpaceWorkspace = ({
         created = await createRecord(accessToken, project.project_id, {
           collection_id: targetCollection.collection_id,
           title: captureTitleFromSeed(seedText, intent),
+          source_pane_id: shouldUsePaneContext ? activePane?.pane_id : undefined,
+          source_view_id: shouldUsePaneContext ? focusedWorkViewId || undefined : undefined,
+          ...(intent === 'project-task'
+            ? {
+                capability_types: ['task'],
+                task_state: {
+                  status: 'todo',
+                  priority: null,
+                },
+              }
+            : {}),
         });
       } catch (error) {
         quickCaptureInFlightRef.current = false;
@@ -1183,7 +1454,7 @@ const ProjectSpaceWorkspace = ({
       }
       return true;
     },
-    [accessToken, collections, openInspector, project.project_id, refreshViewsAndRecords],
+    [accessToken, activePane, activePaneCanEdit, activeTab, collections, focusedWorkViewId, openInspector, project.project_id, refreshViewsAndRecords],
   );
 
   useEffect(() => {
@@ -1489,17 +1760,24 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setInspectorError('Read-only pane. Only pane editors can change record fields.');
+      return;
+    }
 
     setSavingValues(true);
     try {
+      setInspectorError(null);
       await setRecordValues(accessToken, inspectorRecord.record_id, {
         [fieldId]: rawValue,
-      });
+      }, { mutation_context_pane_id: inspectorMutationPaneId });
       const refreshed = await getRecordDetail(accessToken, inspectorRecord.record_id);
       setInspectorRecord(refreshed);
       await refreshViewsAndRecords();
       const nextTimeline = await listTimeline(accessToken, project.project_id);
       setTimeline(nextTimeline);
+    } catch (error) {
+      setInspectorError(error instanceof Error ? error.message : 'Failed to save field.');
     } finally {
       setSavingValues(false);
     }
@@ -1547,6 +1825,10 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setRelationMutationError('Read-only pane. Only pane editors can change relations.');
+      return;
+    }
     const requestVersion = inspectorRequestVersionRef.current;
     const recordId = inspectorRecord.record_id;
     setRelationMutationError(null);
@@ -1556,6 +1838,7 @@ const ProjectSpaceWorkspace = ({
         from_record_id: recordId,
         to_record_id: payload.to_record_id,
         via_field_id: payload.via_field_id,
+        mutation_context_pane_id: inspectorMutationPaneId,
       });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
@@ -1588,12 +1871,16 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setRelationMutationError('Read-only pane. Only pane editors can change relations.');
+      return;
+    }
     const requestVersion = inspectorRequestVersionRef.current;
     const recordId = inspectorRecord.record_id;
     setRelationMutationError(null);
     setRemovingRelationId(relationId);
     try {
-      await removeRelation(accessToken, relationId);
+      await removeRelation(accessToken, relationId, { mutation_context_pane_id: inspectorMutationPaneId });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
       }
@@ -1629,6 +1916,10 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
+      return;
+    }
     const requestVersion = inspectorRequestVersionRef.current;
     const recordId = inspectorRecord.record_id;
 
@@ -1639,16 +1930,22 @@ const ProjectSpaceWorkspace = ({
       return;
     }
 
-    const base64 = await toBase64(file);
-
     setUploadingAttachment(true);
     try {
+      const [base64, assetRootId] = await Promise.all([toBase64(file), ensureProjectAssetRoot()]);
       const uploaded = await uploadFile(accessToken, {
         project_id: project.project_id,
+        asset_root_id: assetRootId,
         name: file.name,
         mime_type: file.type || 'application/octet-stream',
         content_base64: base64,
         path: 'Uploads',
+        mutation_context_pane_id: inspectorMutationPaneId,
+        metadata: {
+          scope: 'project',
+          attached_entity_type: 'record',
+          attached_entity_id: recordId,
+        },
       });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
@@ -1664,6 +1961,7 @@ const ProjectSpaceWorkspace = ({
         name: uploaded.file.name,
         mime_type: uploaded.file.mime_type,
         size_bytes: uploaded.file.size_bytes,
+        mutation_context_pane_id: inspectorMutationPaneId,
         metadata: {},
       });
       if (inspectorRequestVersionRef.current !== requestVersion) {
@@ -1675,6 +1973,7 @@ const ProjectSpaceWorkspace = ({
         return;
       }
       setInspectorRecord(refreshed);
+      await refreshTrackedProjectFiles();
       const nextTimeline = await listTimeline(accessToken, project.project_id);
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
@@ -1695,11 +1994,15 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
+      return;
+    }
     const requestVersion = inspectorRequestVersionRef.current;
     const recordId = inspectorRecord.record_id;
     setInspectorError(null);
     try {
-      await detachFile(accessToken, attachmentId);
+      await detachFile(accessToken, attachmentId, { mutation_context_pane_id: inspectorMutationPaneId });
       if (inspectorRequestVersionRef.current !== requestVersion) {
         return;
       }
@@ -1731,6 +2034,10 @@ const ProjectSpaceWorkspace = ({
     if (!inspectorRecord) {
       return;
     }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
+      return;
+    }
 
     const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
     if (!attachment) {
@@ -1751,21 +2058,22 @@ const ProjectSpaceWorkspace = ({
       name: options?.name || attachment.name,
       mime_type: attachment.mime_type,
       size_bytes: attachment.size_bytes,
+      mutation_context_pane_id: inspectorMutationPaneId,
       metadata: options?.metadata || attachment.metadata || {},
     });
     if (inspectorRequestVersionRef.current !== requestVersion) {
       try {
-        await detachFile(accessToken, attached.attachment_id);
+        await detachFile(accessToken, attached.attachment_id, { mutation_context_pane_id: inspectorMutationPaneId });
       } catch {
         // Best-effort rollback for stale inspector state.
       }
       return;
     }
     try {
-      await detachFile(accessToken, attachmentId);
+      await detachFile(accessToken, attachmentId, { mutation_context_pane_id: inspectorMutationPaneId });
     } catch (error) {
       try {
-        await detachFile(accessToken, attached.attachment_id);
+        await detachFile(accessToken, attached.attachment_id, { mutation_context_pane_id: inspectorMutationPaneId });
       } catch {
         throw new Error('Failed to update attachment and roll back the replacement copy.');
       }
@@ -1793,6 +2101,10 @@ const ProjectSpaceWorkspace = ({
     if (!trimmed || !inspectorRecord) {
       return;
     }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
+      return;
+    }
     const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
     if (!attachment || attachment.name === trimmed) {
       return;
@@ -1810,6 +2122,10 @@ const ProjectSpaceWorkspace = ({
   const onMoveInspectorAttachment = async (attachmentId: string, paneIdToMove: string) => {
     const requestVersion = inspectorRequestVersionRef.current;
     if (!inspectorRecord) {
+      return;
+    }
+    if (!inspectorMutationPaneCanEdit || !inspectorMutationPaneId) {
+      setInspectorError('Read-only pane. Only pane editors can manage attachments.');
       return;
     }
     const attachment = inspectorRecord.attachments.find((entry) => entry.attachment_id === attachmentId);
@@ -1845,15 +2161,22 @@ const ProjectSpaceWorkspace = ({
       return;
     }
 
-    const base64 = await toBase64(file);
     setUploadingDocAsset(true);
     try {
+      const [base64, assetRootId] = await Promise.all([toBase64(file), ensureProjectAssetRoot()]);
       const uploaded = await uploadFile(accessToken, {
         project_id: project.project_id,
+        asset_root_id: assetRootId,
         name: file.name,
         mime_type: file.type || 'application/octet-stream',
         content_base64: base64,
         path: 'Uploads',
+        mutation_context_pane_id: activePane?.pane_id || undefined,
+        metadata: {
+          scope: 'project',
+          attached_entity_type: 'doc',
+          attached_entity_id: activePaneDocId,
+        },
       });
 
       setPendingDocAssetEmbed({
@@ -1861,6 +2184,7 @@ const ProjectSpaceWorkspace = ({
         label: uploaded.file.name,
         reference: uploaded.file.proxy_url,
       });
+      await refreshTrackedProjectFiles();
       const nextTimeline = await listTimeline(accessToken, project.project_id);
       setTimeline(nextTimeline);
     } finally {
@@ -1922,6 +2246,24 @@ const ProjectSpaceWorkspace = ({
   const onResolveDocComment = async (commentId: string, nextStatus: 'open' | 'resolved') => {
     await setCommentStatus(accessToken, commentId, nextStatus);
     await refreshDocComments();
+  };
+
+  const onOpenNotification = (notification: (typeof notifications)[number]) => {
+    const destination = buildNotificationDestinationHref({
+      projectId: notification.project_id || null,
+      entityType: notification.entity_type,
+      entityId: notification.entity_id,
+      payload: notification.payload || {},
+      fallbackHref: notification.project_id ? `/projects/${encodeURIComponent(notification.project_id)}/work` : '/projects',
+    });
+    const hasPaneDestination = destination.includes('/work/');
+    const routesToHubTask = destination.startsWith('/projects?task_id=');
+    const matchesCurrentProject = notification.project_id === project.project_id;
+    if (notification.entity_type === 'record' && matchesCurrentProject && !hasPaneDestination && !routesToHubTask) {
+      void openInspector(notification.entity_id);
+      return;
+    }
+    navigate(destination);
   };
 
   const onMarkNotificationRead = async (notificationId: string) => {
@@ -2012,6 +2354,58 @@ const ProjectSpaceWorkspace = ({
     await refreshToolsData();
   };
 
+  const ensureProjectAssetRoot = useCallback(async () => {
+    const existing = assetRoots[0];
+    if (existing) {
+      return existing.asset_root_id;
+    }
+
+    if (pendingAssetRootRef.current) {
+      return pendingAssetRootRef.current;
+    }
+
+    pendingAssetRootRef.current = (async () => {
+      const refreshedRoots = await listAssetRoots(accessToken, project.project_id);
+      if (refreshedRoots[0]) {
+        setAssetRoots(refreshedRoots);
+        return refreshedRoots[0].asset_root_id;
+      }
+
+      const created = await createAssetRoot(accessToken, project.project_id, {
+        provider: 'nextcloud',
+        root_path: `/Projects/${slugifyPathSegment(project.name)}-${project.project_id.slice(-6)}`,
+      });
+      const nextRoots = await listAssetRoots(accessToken, project.project_id);
+      setAssetRoots(nextRoots);
+      return nextRoots[0]?.asset_root_id || created.asset_root_id;
+    })();
+
+    try {
+      return await pendingAssetRootRef.current;
+    } finally {
+      pendingAssetRootRef.current = null;
+    }
+  }, [accessToken, assetRoots, project.name, project.project_id]);
+
+  const refreshTrackedProjectFiles = useCallback(async () => {
+    const files = await listTrackedFiles(accessToken, project.project_id, { scope: 'project' });
+    setTrackedProjectFiles(files.map(trackedFileToModuleItem));
+  }, [accessToken, project.project_id]);
+
+  const refreshTrackedPaneFiles = useCallback(
+    async (paneIdToLoad: string) => {
+      const files = await listTrackedFiles(accessToken, project.project_id, {
+        scope: 'pane',
+        pane_id: paneIdToLoad,
+      });
+      setTrackedPaneFilesByPaneId((current) => ({
+        ...current,
+        [paneIdToLoad]: files.map(trackedFileToModuleItem),
+      }));
+    },
+    [accessToken, project.project_id],
+  );
+
   useEffect(() => {
     return () => {
       for (const timer of Object.values(fileUploadTimersRef.current)) {
@@ -2021,9 +2415,9 @@ const ProjectSpaceWorkspace = ({
     };
   }, []);
 
-  const updatePaneFile = useCallback(
+  const updatePendingPaneFile = useCallback(
     (paneIdToUpdate: string, fileId: string, mapFn: (current: FilesModuleItem) => FilesModuleItem) => {
-      setPaneFilesByPaneId((current) => {
+      setPendingPaneFilesByPaneId((current) => {
         const paneFiles = current[paneIdToUpdate] ?? [];
         const nextPaneFiles = paneFiles.map((item) => (item.id === fileId ? mapFn(item) : item));
         return {
@@ -2035,20 +2429,97 @@ const ProjectSpaceWorkspace = ({
     [],
   );
 
-  const onUploadPaneFiles = useCallback(
+  const updatePendingProjectFile = useCallback((fileId: string, mapFn: (current: FilesModuleItem) => FilesModuleItem) => {
+    setPendingProjectFiles((current) => current.map((item) => (item.id === fileId ? mapFn(item) : item)));
+  }, []);
+
+  const removePendingPaneFile = useCallback((paneIdToUpdate: string, fileId: string) => {
+    setPendingPaneFilesByPaneId((current) => ({
+      ...current,
+      [paneIdToUpdate]: (current[paneIdToUpdate] ?? []).filter((item) => item.id !== fileId),
+    }));
+  }, []);
+
+  const removePendingProjectFile = useCallback((fileId: string) => {
+    setPendingProjectFiles((current) => current.filter((item) => item.id !== fileId));
+  }, []);
+
+  useEffect(() => {
+    void refreshTrackedProjectFiles();
+  }, [refreshTrackedProjectFiles]);
+
+  useEffect(() => {
+    if (!activePane) {
+      return;
+    }
+    void refreshTrackedPaneFiles(activePane.pane_id);
+  }, [activePane, refreshTrackedPaneFiles]);
+
+  useEffect(() => {
+    if (activeTab !== 'work' || !focusedWorkViewId || !focusedWorkView) {
+      setFocusedWorkViewData(null);
+      setFocusedWorkViewError(null);
+      setFocusedWorkViewLoading(false);
+      return;
+    }
+    if (focusedWorkView.type === 'kanban') {
+      setFocusedWorkViewData(null);
+      setFocusedWorkViewError(null);
+      setFocusedWorkViewLoading(false);
+      return;
+    }
+
+    const cachedTableView = tableViewDataById[focusedWorkViewId];
+    if (focusedWorkView.type === 'table' && cachedTableView) {
+      setFocusedWorkViewData({
+        view: focusedWorkView,
+        schema: cachedTableView.schema,
+        records: cachedTableView.records,
+        next_cursor: null,
+      });
+      setFocusedWorkViewError(cachedTableView.error ?? null);
+      setFocusedWorkViewLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setFocusedWorkViewLoading(true);
+    setFocusedWorkViewError(null);
+    void loadCompleteViewQuery(accessToken, focusedWorkViewId)
+      .then((result) => {
+        if (!cancelled) {
+          setFocusedWorkViewData(result);
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setFocusedWorkViewData(null);
+          setFocusedWorkViewError(error instanceof Error ? error.message : 'Failed to load the selected view.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setFocusedWorkViewLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, activeTab, focusedWorkView, focusedWorkViewId, tableViewDataById]);
+
+  const onUploadProjectFiles = useCallback(
     (nextFiles: File[]) => {
-      if (!activePane || nextFiles.length === 0) {
+      if (nextFiles.length === 0) {
         return;
       }
 
-      const paneIdForUpload = activePane.pane_id;
-      const panePath = `Pane Files/${activePane.name}`;
       const startedAt = new Date().toLocaleString();
       const startedAtTimestamp = Date.now();
       const queued = nextFiles.map((file) => ({
         localFile: file,
         item: {
-          id: `pane-file-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+          id: `project-file-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
           name: file.name,
           ext: fileExt(file.name),
           sizeLabel: formatFileSize(file.size),
@@ -2059,14 +2530,11 @@ const ProjectSpaceWorkspace = ({
         } satisfies FilesModuleItem,
       }));
 
-      setPaneFilesByPaneId((current) => ({
-        ...current,
-        [paneIdForUpload]: [...queued.map((entry) => entry.item), ...(current[paneIdForUpload] ?? [])],
-      }));
+      setPendingProjectFiles((current) => [...queued.map((entry) => entry.item), ...current]);
 
       for (const entry of queued) {
         const timer = window.setInterval(() => {
-          updatePaneFile(paneIdForUpload, entry.item.id, (current) => {
+          updatePendingProjectFile(entry.item.id, (current) => {
             if (current.uploadProgress === undefined || current.uploadProgress >= 90) {
               return current;
             }
@@ -2080,16 +2548,21 @@ const ProjectSpaceWorkspace = ({
 
         void (async () => {
           try {
-            const base64 = await toBase64(entry.localFile);
+            const [base64, assetRootId] = await Promise.all([toBase64(entry.localFile), ensureProjectAssetRoot()]);
             const uploaded = await uploadFile(accessToken, {
               project_id: project.project_id,
+              asset_root_id: assetRootId,
               name: entry.localFile.name,
               mime_type: entry.localFile.type || 'application/octet-stream',
               content_base64: base64,
-              path: panePath,
+              path: 'Project Files',
+              mutation_context_pane_id: activePane?.pane_id || undefined,
+              metadata: {
+                scope: 'project',
+              },
             });
 
-            updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
+            updatePendingProjectFile(entry.item.id, (current) => ({
               ...current,
               uploadProgress: 100,
               uploadedAt: new Date().toLocaleString(),
@@ -2100,14 +2573,12 @@ const ProjectSpaceWorkspace = ({
               thumbnailUrl: uploaded.file.proxy_url,
             }));
 
+            await refreshTrackedProjectFiles();
             window.setTimeout(() => {
-              updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
-                ...current,
-                uploadProgress: undefined,
-              }));
-            }, 2200);
+              removePendingProjectFile(entry.item.id);
+            }, 450);
           } catch (error) {
-            updatePaneFile(paneIdForUpload, entry.item.id, (current) => ({
+            updatePendingProjectFile(entry.item.id, (current) => ({
               ...current,
               uploadProgress: undefined,
               uploadedAt: 'Upload failed',
@@ -2124,7 +2595,121 @@ const ProjectSpaceWorkspace = ({
         })();
       }
     },
-    [accessToken, activePane, project.project_id, updatePaneFile],
+    [
+      accessToken,
+      activePane?.pane_id,
+      ensureProjectAssetRoot,
+      refreshTrackedProjectFiles,
+      removePendingProjectFile,
+      project.project_id,
+      updatePendingProjectFile,
+    ],
+  );
+
+  const onUploadPaneFiles = useCallback(
+    (nextFiles: File[]) => {
+      if (!activePane || nextFiles.length === 0) {
+        return;
+      }
+
+      const paneIdForUpload = activePane.pane_id;
+      const panePath = `Pane Files/${paneIdForUpload}`;
+      const startedAt = new Date().toLocaleString();
+      const startedAtTimestamp = Date.now();
+      const queued = nextFiles.map((file) => ({
+        localFile: file,
+        item: {
+          id: `pane-file-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+          name: file.name,
+          ext: fileExt(file.name),
+          sizeLabel: formatFileSize(file.size),
+          uploadedAt: startedAt,
+          uploadedAtTimestamp: startedAtTimestamp,
+          uploadProgress: 1,
+          sizeBytes: file.size,
+        } satisfies FilesModuleItem,
+      }));
+
+      setPendingPaneFilesByPaneId((current) => ({
+        ...current,
+        [paneIdForUpload]: [...queued.map((entry) => entry.item), ...(current[paneIdForUpload] ?? [])],
+      }));
+
+      for (const entry of queued) {
+        const timer = window.setInterval(() => {
+          updatePendingPaneFile(paneIdForUpload, entry.item.id, (current) => {
+            if (current.uploadProgress === undefined || current.uploadProgress >= 90) {
+              return current;
+            }
+            return {
+              ...current,
+              uploadProgress: Math.min(90, current.uploadProgress + 4 + Math.floor(Math.random() * 8)),
+            };
+          });
+        }, 180);
+        fileUploadTimersRef.current[entry.item.id] = timer;
+
+        void (async () => {
+          try {
+            const [base64, assetRootId] = await Promise.all([toBase64(entry.localFile), ensureProjectAssetRoot()]);
+            const uploaded = await uploadFile(accessToken, {
+              project_id: project.project_id,
+              asset_root_id: assetRootId,
+              name: entry.localFile.name,
+              mime_type: entry.localFile.type || 'application/octet-stream',
+              content_base64: base64,
+              path: panePath,
+              mutation_context_pane_id: paneIdForUpload,
+              metadata: {
+                scope: 'pane',
+                pane_id: paneIdForUpload,
+                pane_name: activePane.name,
+              },
+            });
+
+            updatePendingPaneFile(paneIdForUpload, entry.item.id, (current) => ({
+              ...current,
+              uploadProgress: 100,
+              uploadedAt: new Date().toLocaleString(),
+              uploadedAtTimestamp: Date.now(),
+              sizeLabel: formatFileSize(uploaded.file.size_bytes),
+              sizeBytes: uploaded.file.size_bytes,
+              openUrl: uploaded.file.proxy_url,
+              thumbnailUrl: uploaded.file.proxy_url,
+            }));
+
+            await Promise.all([refreshTrackedProjectFiles(), refreshTrackedPaneFiles(paneIdForUpload)]);
+            window.setTimeout(() => {
+              removePendingPaneFile(paneIdForUpload, entry.item.id);
+            }, 450);
+          } catch (error) {
+            updatePendingPaneFile(paneIdForUpload, entry.item.id, (current) => ({
+              ...current,
+              uploadProgress: undefined,
+              uploadedAt: 'Upload failed',
+              uploadedAtTimestamp: current.uploadedAtTimestamp ?? Date.now(),
+            }));
+            setRecordsError(error instanceof Error ? error.message : 'File upload failed.');
+          } finally {
+            const trackedTimer = fileUploadTimersRef.current[entry.item.id];
+            if (trackedTimer) {
+              window.clearInterval(trackedTimer);
+              delete fileUploadTimersRef.current[entry.item.id];
+            }
+          }
+        })();
+      }
+    },
+    [
+      accessToken,
+      activePane,
+      ensureProjectAssetRoot,
+      project.project_id,
+      refreshTrackedPaneFiles,
+      refreshTrackedProjectFiles,
+      removePendingPaneFile,
+      updatePendingPaneFile,
+    ],
   );
 
   const onOpenPaneFile = useCallback(
@@ -2137,15 +2722,21 @@ const ProjectSpaceWorkspace = ({
   );
 
   const onMoveKanbanRecord = useCallback(
-    async (recordId: string, nextGroup: string) => {
-      if (!kanbanRuntime.groupFieldId) {
+    async (viewId: string, recordId: string, nextGroup: string, mutationPaneId: string | null) => {
+      const mutationPane = mutationPaneId ? panes.find((pane) => pane.pane_id === mutationPaneId) || null : null;
+      if (!mutationPane || !paneCanEditForUser(mutationPane, sessionUserId)) {
+        setRecordsError('Open an editable pane before moving cards.');
+        return;
+      }
+      const groupFieldId = kanbanRuntimeByViewId[viewId]?.groupFieldId;
+      if (!groupFieldId) {
         return;
       }
       try {
         const nextGroupValue = nextGroup === KANBAN_UNASSIGNED_ID ? null : nextGroup || null;
         await setRecordValues(accessToken, recordId, {
-          [kanbanRuntime.groupFieldId]: nextGroupValue,
-        });
+          [groupFieldId]: nextGroupValue,
+        }, { mutation_context_pane_id: mutationPane.pane_id });
         await refreshViewsAndRecords();
         const nextTimeline = await listTimeline(accessToken, project.project_id);
         setTimeline(nextTimeline);
@@ -2153,20 +2744,34 @@ const ProjectSpaceWorkspace = ({
         setRecordsError(error instanceof Error ? error.message : 'Failed to move kanban card.');
       }
     },
-    [accessToken, kanbanRuntime.groupFieldId, project.project_id, refreshViewsAndRecords, setTimeline],
+    [accessToken, kanbanRuntimeByViewId, panes, project.project_id, refreshViewsAndRecords, sessionUserId, setTimeline],
   );
 
   const paneFiles = useMemo(() => {
     if (!activePane) {
       return [];
     }
-    return paneFilesByPaneId[activePane.pane_id] ?? [];
-  }, [activePane, paneFilesByPaneId]);
+    const combined = [...(pendingPaneFilesByPaneId[activePane.pane_id] ?? []), ...(trackedPaneFilesByPaneId[activePane.pane_id] ?? [])];
+    return combined.sort((left, right) => {
+      const leftTime = left.uploadedAtTimestamp ?? Number(new Date(left.uploadedAt));
+      const rightTime = right.uploadedAtTimestamp ?? Number(new Date(right.uploadedAt));
+      const safeLeft = Number.isFinite(leftTime) ? leftTime : Number.NEGATIVE_INFINITY;
+      const safeRight = Number.isFinite(rightTime) ? rightTime : Number.NEGATIVE_INFINITY;
+      return safeRight - safeLeft;
+    });
+  }, [activePane, pendingPaneFilesByPaneId, trackedPaneFilesByPaneId]);
+  const modulesEnabled = useMemo(
+    () => (activePane ? readLayoutBool(activePane.layout_config, 'modules_enabled', true) : true),
+    [activePane],
+  );
+  const workspaceEnabled = useMemo(
+    () => (activePane ? readLayoutBool(activePane.layout_config, 'workspace_enabled', true) : true),
+    [activePane],
+  );
 
   const projectFiles = useMemo(
     () =>
-      Object.values(paneFilesByPaneId)
-        .flat()
+      [...pendingProjectFiles, ...trackedProjectFiles]
         .sort((left, right) => {
           const leftTime = left.uploadedAtTimestamp ?? Number(new Date(left.uploadedAt));
           const rightTime = right.uploadedAtTimestamp ?? Number(new Date(right.uploadedAt));
@@ -2174,7 +2779,7 @@ const ProjectSpaceWorkspace = ({
           const safeRight = Number.isFinite(rightTime) ? rightTime : Number.NEGATIVE_INFINITY;
           return safeRight - safeLeft;
         }),
-    [paneFilesByPaneId],
+    [pendingProjectFiles, trackedProjectFiles],
   );
 
   const timelineClusters = useMemo<TimelineCluster[]>(() => {
@@ -2216,22 +2821,93 @@ const ProjectSpaceWorkspace = ({
     setTimelineFilters((current) => (current.includes(type) ? current.filter((item) => item !== type) : [...current, type]));
   }, []);
 
+  const tableViews = useMemo(
+    () => views.filter((view) => view.type === 'table').map((view) => ({ view_id: view.view_id, name: view.name })),
+    [views],
+  );
+  const kanbanViews = useMemo(
+    () => views.filter((view) => view.type === 'kanban').map((view) => ({ view_id: view.view_id, name: view.name })),
+    [views],
+  );
+  useEffect(() => {
+    const requestedKanbanViewId = searchParams.get('kanban_view_id') || '';
+    if (requestedKanbanViewId && kanbanViews.some((view) => view.view_id === requestedKanbanViewId)) {
+      setSelectedOverviewKanbanViewId(requestedKanbanViewId);
+    }
+  }, [kanbanViews, searchParams]);
+  useEffect(() => {
+    setSelectedOverviewKanbanViewId((current) => {
+      if (current && kanbanViews.some((view) => view.view_id === current)) {
+        return current;
+      }
+      return kanbanViews[0]?.view_id || '';
+    });
+  }, [kanbanViews]);
+  const tableViewRuntimeDataById = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(tableViewDataById).map(([viewId, data]) => [
+          viewId,
+          {
+            ...data,
+            loading: tableLoading || data.loading,
+          },
+        ]),
+      ),
+    [tableLoading, tableViewDataById],
+  );
+  const kanbanRuntimeDataByViewId = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(kanbanRuntimeByViewId).map(([viewId, data]) => [
+          viewId,
+          {
+            ...data,
+            loading: kanbanLoading || data.loading,
+          },
+        ]),
+      ),
+    [kanbanLoading, kanbanRuntimeByViewId],
+  );
+  const overviewKanbanViewId = selectedOverviewKanbanViewId || kanbanViews[0]?.view_id || '';
+  const overviewKanbanRuntime = overviewKanbanViewId ? kanbanRuntimeDataByViewId[overviewKanbanViewId] : undefined;
+  useEffect(() => {
+    if (activeTab === 'overview') {
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        next.set('view', overviewView);
+        if (overviewView === 'kanban' && overviewKanbanViewId) {
+          next.set('kanban_view_id', overviewKanbanViewId);
+        } else {
+          next.delete('kanban_view_id');
+        }
+        return next;
+      }, { replace: true });
+    }
+  }, [activeTab, overviewKanbanViewId, overviewView, setSearchParams]);
+  const allTableRecords = useMemo(() => {
+    const byId = new Map<string, HubRecordSummary>();
+    for (const data of Object.values(tableViewRuntimeDataById)) {
+      for (const record of data.records) {
+        byId.set(record.record_id, record);
+      }
+    }
+    return [...byId.values()];
+  }, [tableViewRuntimeDataById]);
+
   const workViewModuleRuntime = useMemo<WorkViewModuleRuntime>(
     () => ({
       table: {
-        schema: tableSchema,
-        records: tableRecords,
-        loading: tableLoading,
+        views: tableViews,
+        defaultViewId: tableViews[0]?.view_id || null,
+        dataByViewId: tableViewRuntimeDataById,
       },
       kanban: {
-        groups: kanbanRuntime.groups,
-        groupOptions: kanbanRuntime.groupOptions,
-        loading: kanbanLoading,
-        groupingConfigured: kanbanRuntime.groupingConfigured,
-        groupingMessage: kanbanRuntime.groupingMessage,
-        metadataFieldIds: kanbanRuntime.metadataFieldIds,
-        onMoveRecord: (recordId, nextGroup) => {
-          void onMoveKanbanRecord(recordId, nextGroup);
+        views: kanbanViews,
+        defaultViewId: kanbanViews[0]?.view_id || null,
+        dataByViewId: kanbanRuntimeDataByViewId,
+        onMoveRecord: (viewId, recordId, nextGroup) => {
+          void onMoveKanbanRecord(viewId, recordId, nextGroup, activePane?.pane_id ?? null);
         },
       },
       calendar: {
@@ -2243,14 +2919,13 @@ const ProjectSpaceWorkspace = ({
       files: {
         paneFiles,
         projectFiles,
-        onUpload: onUploadPaneFiles,
+        onUploadPaneFiles,
+        onUploadProjectFiles,
         onOpenFile: onOpenPaneFile,
       },
-      inbox: {
-        storageKey: `hub:capture:${project.project_id}`,
-        onCreateCapture: (intent, seedText) => {
-          void createAndOpenCaptureRecord(intent === 'inbox' ? null : intent, seedText);
-        },
+      quickThoughts: {
+        storageKeyBase: `hub:quick-thoughts:${project.project_id}`,
+        legacyStorageKeyBase: `hub:capture:${project.project_id}`,
       },
       timeline: {
         clusters: timelineClusters,
@@ -2270,22 +2945,18 @@ const ProjectSpaceWorkspace = ({
       calendarEvents,
       calendarLoading,
       calendarMode,
-      createAndOpenCaptureRecord,
-      kanbanLoading,
-      kanbanRuntime.groupOptions,
-      kanbanRuntime.groupingConfigured,
-      kanbanRuntime.groupingMessage,
-      kanbanRuntime.groups,
-      kanbanRuntime.metadataFieldIds,
+      kanbanRuntimeDataByViewId,
+      kanbanViews,
+      activePane?.pane_id,
       onMoveKanbanRecord,
       onOpenPaneFile,
       onUploadPaneFiles,
+      onUploadProjectFiles,
       paneFiles,
       project.project_id,
       projectFiles,
-      tableLoading,
-      tableRecords,
-      tableSchema,
+      tableViewRuntimeDataById,
+      tableViews,
       timelineClusters,
       timelineFilters,
       toggleTimelineFilter,
@@ -2294,13 +2965,7 @@ const ProjectSpaceWorkspace = ({
     ],
   );
 
-  const tasksOverviewRows = useMemo(() => {
-    const taskCollectionIds = collections
-      .filter((collection) => collection.name.toLowerCase().includes('task'))
-      .map((collection) => collection.collection_id);
-
-    return tableRecords.filter((record) => taskCollectionIds.includes(record.collection_id));
-  }, [collections, tableRecords]);
+  const tasksOverviewRows = projectTasks.tasks;
 
   const availableRecordTypes = useMemo(() => {
     const names = collections.map((collection) => collection.name.trim()).filter((name) => name.length > 0);
@@ -2451,6 +3116,15 @@ const ProjectSpaceWorkspace = ({
               >
                 Tasks
               </button>
+              <button
+                type="button"
+                className={`rounded-panel px-3 py-1.5 text-sm font-semibold ${
+                  overviewView === 'kanban' ? 'bg-primary text-on-primary' : 'border border-border-muted text-primary'
+                }`}
+                onClick={() => setOverviewView('kanban')}
+              >
+                Kanban
+              </button>
             </div>
           </div>
 
@@ -2496,23 +3170,92 @@ const ProjectSpaceWorkspace = ({
 
           {overviewView === 'tasks' ? (
             <section className="rounded-panel border border-subtle bg-elevated p-4">
-              <h2 className="heading-3 text-primary">Project Tasks</h2>
-              {tasksOverviewRows.length === 0 ? (
-                <p className="mt-2 text-sm text-muted">No task rows yet. Use Work to create tasks collection and records.</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="heading-3 text-primary">Project Tasks</h2>
+                <span className="text-xs text-muted">
+                  {projectTasksLoading && tasksOverviewRows.length === 0
+                    ? 'Loading...'
+                    : `${tasksOverviewRows.length}${projectTasks.next_cursor ? '+' : ''} loaded`}
+                </span>
+              </div>
+              {projectTasksError ? (
+                <p className="mt-2 text-sm text-danger" role="alert">
+                  {projectTasksError}
+                </p>
+              ) : null}
+              {tasksOverviewRows.length === 0 && projectTasksLoading ? (
+                <p className="mt-2 text-sm text-muted">Loading structured tasks...</p>
+              ) : tasksOverviewRows.length === 0 ? (
+                <p className="mt-2 text-sm text-muted">No structured tasks yet. Create a task record from Work or quick capture.</p>
               ) : (
-                <ul className="mt-2 space-y-2">
-                  {tasksOverviewRows.map((record) => (
-                    <li key={record.record_id} className="rounded-panel border border-border-muted p-2">
+                <div className="mt-2 space-y-2">
+                  <ul className="space-y-2">
+                  {tasksOverviewRows.map((task) => (
+                    <li key={task.record_id} className="rounded-panel border border-border-muted p-2">
                       <button
                         type="button"
-                        className="w-full text-left text-sm text-text"
-                        onClick={() => void openInspector(record.record_id)}
+                        className="w-full text-left"
+                        onClick={() => void openInspector(task.record_id)}
                       >
-                        {record.title}
+                        <span className="block text-sm font-semibold text-text">{task.title}</span>
+                        <span className="mt-1 block text-xs text-muted">
+                          {task.task_state.status}
+                          {task.task_state.priority ? ` · ${task.task_state.priority}` : ''}
+                          {task.origin_kind !== 'project' ? ` · ${task.origin_kind}` : ''}
+                          {task.assignments.length > 0 ? ` · ${task.assignments.length} assignee${task.assignments.length === 1 ? '' : 's'}` : ''}
+                        </span>
                       </button>
                     </li>
                   ))}
-                </ul>
+                  </ul>
+                  {projectTasksLoadingMore ? <p className="text-xs text-muted">Loading the next task batch...</p> : null}
+                  {projectTasks.next_cursor ? <div ref={projectTasksSentinelRef} className="h-2 w-full" aria-hidden="true" /> : null}
+                </div>
+              )}
+            </section>
+          ) : null}
+
+          {overviewView === 'kanban' ? (
+            <section className="rounded-panel border border-subtle bg-elevated p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="heading-3 text-primary">Project Kanban</h2>
+                {kanbanViews.length > 0 ? (
+                  <label className="text-xs text-muted">
+                    Source view
+                    <select
+                      value={overviewKanbanViewId}
+                      onChange={(event) => setSelectedOverviewKanbanViewId(event.target.value)}
+                      className="ml-2 rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                    >
+                      {kanbanViews.map((view) => (
+                        <option key={view.view_id} value={view.view_id}>
+                          {view.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+              {kanbanViews.length === 0 ? (
+                <p className="mt-2 text-sm text-muted">No kanban views are configured for this project yet.</p>
+              ) : (
+                <div className="mt-3">
+                  <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
+                    <KanbanModuleSkin
+                      groups={overviewKanbanRuntime?.groups || []}
+                      groupOptions={overviewKanbanRuntime?.groupOptions || []}
+                      loading={overviewKanbanRuntime?.loading ?? false}
+                      groupingConfigured={overviewKanbanRuntime?.groupingConfigured ?? false}
+                      readOnly
+                      groupingMessage={overviewKanbanRuntime?.groupingMessage}
+                      metadataFieldIds={overviewKanbanRuntime?.metadataFieldIds}
+                      onOpenRecord={(recordId) => {
+                        void openInspector(recordId);
+                      }}
+                      onMoveRecord={() => {}}
+                    />
+                  </Suspense>
+                </div>
               )}
             </section>
           ) : null}
@@ -2523,23 +3266,37 @@ const ProjectSpaceWorkspace = ({
         <section className="space-y-4">
           <div className="rounded-panel border border-subtle bg-elevated p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="heading-3 text-primary">Work Panes</h2>
-              {openedFromPinned ? (
-                <button
-                  type="button"
-                  className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                  onClick={() => setShowPaneSwitcher((current) => !current)}
-                  aria-label={showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
-                >
-                  {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
-                </button>
-              ) : null}
+              <div>
+                <h2 className="heading-3 text-primary">Work Panes</h2>
+                <p className="mt-1 text-sm text-muted">Editable panes stay in the main list. Read-only panes stay available behind Other panes.</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {openedFromPinned ? (
+                  <button
+                    type="button"
+                    className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    onClick={() => setShowPaneSwitcher((current) => !current)}
+                    aria-label={showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
+                  >
+                    {showPaneSwitcher ? 'Hide pane switcher' : 'Show pane switcher'}
+                  </button>
+                ) : null}
+                {readOnlyPanes.length > 0 ? (
+                  <button
+                    type="button"
+                    className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    onClick={() => setShowOtherPanes((current) => !current)}
+                  >
+                    {showOtherPanes ? 'Hide other panes' : `Other panes (${readOnlyPanes.length})`}
+                  </button>
+                ) : null}
+              </div>
             </div>
 
             {showPaneSwitcher ? (
               <div className="mt-3 space-y-3">
                 <PaneSwitcher
-                  panes={panes.map((pane, index) => ({
+                  panes={editablePanes.map((pane, index) => ({
                     id: pane.pane_id,
                     label: pane.name,
                     shortcutNumber: index + 1,
@@ -2556,10 +3313,42 @@ const ProjectSpaceWorkspace = ({
                   }}
                 />
 
+                {showOtherPanes ? (
+                  <div className="rounded-panel border border-border-muted bg-surface p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Other panes</h3>
+                      <input
+                        value={otherPaneQuery}
+                        onChange={(event) => setOtherPaneQuery(event.target.value)}
+                        className="rounded-panel border border-border-muted bg-surface-elevated px-2 py-1 text-xs text-text"
+                        placeholder="Search panes"
+                        aria-label="Search read-only panes"
+                      />
+                    </div>
+                    <div className="mt-3 space-y-2">
+                      {filteredReadOnlyPanes.length === 0 ? (
+                        <p className="text-sm text-muted">No matching read-only panes.</p>
+                      ) : (
+                        filteredReadOnlyPanes.map((pane) => (
+                          <button
+                            key={pane.pane_id}
+                            type="button"
+                            onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}`)}
+                            className="flex w-full items-center justify-between rounded-panel border border-border-muted px-3 py-2 text-left"
+                          >
+                            <span className="text-sm font-medium text-text">{pane.name}</span>
+                            <span className="text-xs text-muted">Read only</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
                 <details className="rounded-panel border border-border-muted bg-surface p-3">
-                  <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted">Pane management</summary>
+                  <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted">Editable pane management</summary>
                   <div className="mt-3 space-y-2">
-                    {panes.map((pane) => (
+                    {editablePanes.map((pane) => (
                       <article key={pane.pane_id} className="rounded-panel border border-border-muted p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <button
@@ -2603,7 +3392,7 @@ const ProjectSpaceWorkspace = ({
                             >
                               Rename
                             </button>
-                            {panes.length > 1 ? (
+                            {editablePanes.length > 1 ? (
                               <button
                                 type="button"
                                 className="rounded-panel border border-danger px-2 py-1 text-xs font-semibold text-danger"
@@ -2668,11 +3457,76 @@ const ProjectSpaceWorkspace = ({
           </div>
 
           {paneId && !hasRequestedPane ? (
-            <AccessDeniedView message="Pane membership is required for this workspace." />
+            <AccessDeniedView message="Pane not found in this project." />
           ) : (
             <>
+              {focusedWorkView ? (
+                <section className="rounded-panel border border-subtle bg-elevated p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="heading-3 text-primary">Focused View: {focusedWorkView.name}</h3>
+                      <p className="text-sm text-muted">Opened from an embedded doc view.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => {
+                        setSearchParams((current) => {
+                          const next = new URLSearchParams(current);
+                          next.delete('view_id');
+                          return next;
+                        }, { replace: true });
+                      }}
+                    >
+                      Close focused view
+                    </button>
+                  </div>
+
+                  {focusedWorkView.type === 'kanban' ? (
+                    <div className="mt-3">
+                      <Suspense fallback={<ModuleLoadingState label="Loading kanban module" rows={5} />}>
+                        <KanbanModuleSkin
+                          groups={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groups || []}
+                          groupOptions={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupOptions || []}
+                          loading={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.loading ?? false}
+                          groupingConfigured={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupingConfigured ?? false}
+                          readOnly={!activePaneCanEdit}
+                          groupingMessage={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.groupingMessage}
+                          metadataFieldIds={kanbanRuntimeDataByViewId[focusedWorkView.view_id]?.metadataFieldIds}
+                          onOpenRecord={(recordId) => {
+                            void openInspector(recordId);
+                          }}
+                          onMoveRecord={(recordId, nextGroup) => {
+                            if (activePaneCanEdit) {
+                              void onMoveKanbanRecord(focusedWorkView.view_id, recordId, nextGroup, activePane?.pane_id ?? null);
+                            }
+                          }}
+                        />
+                      </Suspense>
+                    </div>
+                  ) : (
+                    <div className="mt-3">
+                      {focusedWorkViewError ? <InlineNotice variant="danger" title="Focused view unavailable">{focusedWorkViewError}</InlineNotice> : null}
+                      <Suspense fallback={<ModuleLoadingState label="Loading table module" rows={6} />}>
+                        <TableModuleSkin
+                          schema={focusedWorkViewData?.schema || null}
+                          records={focusedWorkViewData?.records || []}
+                          loading={focusedWorkViewLoading}
+                          onOpenRecord={(recordId) => {
+                            void openInspector(recordId);
+                          }}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                </section>
+              ) : null}
+
               <WorkView
                 pane={activePane ?? null}
+                canEditPane={activePaneCanEdit}
+                modulesEnabled={modulesEnabled}
+                workspaceEnabled={workspaceEnabled}
                 showWorkspaceDocPlaceholder={false}
                 onSelectPane={(nextPaneId) => {
                   navigate(`/projects/${project.project_id}/work/${nextPaneId}`);
@@ -2683,7 +3537,7 @@ const ProjectSpaceWorkspace = ({
                 }}
                 moduleRuntime={workViewModuleRuntime}
               />
-              {activePane ? (
+              {activePane && workspaceEnabled ? (
                 <>
                   {recordsError ? (
                     <InlineNotice variant="danger" title="Views and records unavailable">
@@ -2701,7 +3555,7 @@ const ProjectSpaceWorkspace = ({
                         initialLexicalState={defaultLexicalState}
                         collaborationSession={collabSession}
                         userName={projectMembers.find((member) => member.user_id === sessionUserId)?.display_name || 'Current user'}
-                        editable
+                        editable={activePaneCanEdit}
                         onDocumentChange={onDocEditorChange}
                         onSelectedNodeChange={setSelectedDocNodeKey}
                         focusNodeKey={pendingDocFocusNodeKey}
@@ -2729,57 +3583,80 @@ const ProjectSpaceWorkspace = ({
                           onOpenRecord: (recordId) => {
                             void openInspector(recordId);
                           },
-                          onOpenView: () => {
-                            navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
+                          onOpenView: (viewId) => {
+                            const targetView = views.find((view) => view.view_id === viewId);
+                            if (!targetView) {
+                              navigate(`/projects/${project.project_id}/work/${activePane.pane_id}`);
+                              return;
+                            }
+                            if (targetView.type === 'kanban') {
+                              navigate(`/projects/${project.project_id}/overview?view=kanban&kanban_view_id=${encodeURIComponent(viewId)}`);
+                              return;
+                            }
+                            if (targetView.type === 'calendar') {
+                              navigate(`/projects/${project.project_id}/overview?view=calendar`);
+                              return;
+                            }
+                            if (targetView.type === 'timeline') {
+                              navigate(`/projects/${project.project_id}/overview?view=timeline`);
+                              return;
+                            }
+                            navigate(`/projects/${project.project_id}/work/${activePane.pane_id}?view_id=${encodeURIComponent(viewId)}`);
                           },
                         }}
                       />
                     </Suspense>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <MentionPicker
-                        accessToken={accessToken}
-                        projectId={project.project_id}
-                        onSelect={onInsertDocMention}
-                        buttonLabel="Insert mention"
-                        ariaLabel="Insert mention into doc"
-                      />
-                      <label className="text-xs text-muted" htmlFor="embed-view-picker">
-                        View
-                      </label>
-                      <select
-                        id="embed-view-picker"
-                        value={selectedEmbedViewId}
-                        onChange={(event) => setSelectedEmbedViewId(event.target.value)}
-                        className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
-                        aria-label="View embed picker"
-                      >
-                        <option value="">Select a view</option>
-                        {views.map((view) => (
-                          <option key={view.view_id} value={view.view_id}>
-                            {view.name} ({view.type})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={onInsertViewEmbed}
-                        disabled={!selectedEmbedViewId}
-                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:opacity-60"
-                        aria-label="Insert selected view embed"
-                      >
-                        Insert view block
-                      </button>
-                    </div>
-                    <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={onUploadDocAsset}>
-                      <input name="doc-asset-file" type="file" className="text-xs text-muted" aria-label="Upload doc asset" />
-                      <button
-                        type="submit"
-                        disabled={uploadingDocAsset}
-                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {uploadingDocAsset ? 'Uploading...' : 'Upload + embed'}
-                      </button>
-                    </form>
+                    {activePaneCanEdit ? (
+                      <>
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          <MentionPicker
+                            accessToken={accessToken}
+                            projectId={project.project_id}
+                            onSelect={onInsertDocMention}
+                            buttonLabel="Insert mention"
+                            ariaLabel="Insert mention into doc"
+                          />
+                          <label className="text-xs text-muted" htmlFor="embed-view-picker">
+                            View
+                          </label>
+                          <select
+                            id="embed-view-picker"
+                            value={selectedEmbedViewId}
+                            onChange={(event) => setSelectedEmbedViewId(event.target.value)}
+                            className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-xs text-text"
+                            aria-label="View embed picker"
+                          >
+                            <option value="">Select a view</option>
+                            {views.map((view) => (
+                              <option key={view.view_id} value={view.view_id}>
+                                {view.name} ({view.type})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={onInsertViewEmbed}
+                            disabled={!selectedEmbedViewId}
+                            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:opacity-60"
+                            aria-label="Insert selected view embed"
+                          >
+                            Insert view block
+                          </button>
+                        </div>
+                        <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={onUploadDocAsset}>
+                          <input name="doc-asset-file" type="file" className="text-xs text-muted" aria-label="Upload doc asset" />
+                          <button
+                            type="submit"
+                            disabled={uploadingDocAsset}
+                            className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {uploadingDocAsset ? 'Uploading...' : 'Upload + embed'}
+                          </button>
+                        </form>
+                      </>
+                    ) : (
+                      <p className="mt-3 text-xs text-muted">Read-only doc mode. You can review the pane and leave comments below.</p>
+                    )}
                   </>
                 ) : collabSessionError ? (
                   <InlineNotice variant="danger" className="mt-2" title="Collaboration unavailable">
@@ -2844,6 +3721,11 @@ const ProjectSpaceWorkspace = ({
                 </DialogContent>
               </Dialog>
                 </>
+              ) : activePane ? (
+                <section className="rounded-panel border border-subtle bg-elevated p-4">
+                  <h3 className="heading-3 text-primary">Workspace Doc</h3>
+                  <p className="mt-2 text-sm text-muted">This pane is set to modules-only mode. The workspace doc is hidden here.</p>
+                </section>
               ) : null}
             </>
           )}
@@ -2859,20 +3741,22 @@ const ProjectSpaceWorkspace = ({
                 <li key={notification.notification_id} className="rounded-panel border border-border-muted p-3">
                   <p className="text-sm text-text">
                     <span className="font-semibold text-primary">{notification.reason}</span>{' '}
-                    {typeof notification.payload_json?.message === 'string'
-                      ? notification.payload_json.message
+                    {typeof notification.payload?.message === 'string'
+                      ? notification.payload.message
                       : `Entity ${notification.entity_type}:${notification.entity_id}`}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    {notification.entity_type === 'record' ? (
-                      <button
-                        type="button"
-                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                        onClick={() => void openInspector(notification.entity_id)}
-                      >
-                        Open record
-                      </button>
-                    ) : null}
+                    <button
+                      type="button"
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => onOpenNotification(notification)}
+                    >
+                      {typeof notification.payload?.source_pane_id === 'string' && notification.payload.source_pane_id.trim()
+                        ? 'Open source pane'
+                        : notification.entity_type === 'record'
+                          ? 'Open record'
+                          : 'Open notification'}
+                    </button>
                     {!notification.read_at ? (
                       <button
                         type="button"
@@ -2967,15 +3851,46 @@ const ProjectSpaceWorkspace = ({
               <section className="rounded-panel border border-border-muted p-3">
                 <h3 className="text-sm font-semibold text-primary">{inspectorRecord.title}</h3>
                 <p className="mt-1 text-xs text-muted">Collection: {inspectorRecord.schema?.name || inspectorRecord.collection_id}</p>
+                {inspectorRecord.source_pane?.pane_id ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                    <span>Origin: {inspectorRecord.source_pane.pane_name || inspectorRecord.source_pane.pane_id}</span>
+                    <button
+                      type="button"
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                      onClick={() => {
+                        navigate(
+                          buildPaneContextHref({
+                            projectId: project.project_id,
+                            sourcePane: inspectorRecord.source_pane,
+                            fallbackHref: `/projects/${encodeURIComponent(project.project_id)}/work`,
+                          }),
+                        );
+                      }}
+                    >
+                      Open source pane
+                    </button>
+                  </div>
+                ) : null}
+                {!inspectorMutationPaneCanEdit ? (
+                  <p className="mt-2 text-xs text-muted">
+                    {inspectorMutationPane?.pane_id
+                      ? `Opened in read-only pane ${inspectorMutationPane.pane_name || inspectorMutationPane.pane_id}.`
+                      : 'Opened outside a pane edit context.'}{' '}
+                    You can review this record and add comments, but only pane editors can change fields, attachments, or relations.
+                  </p>
+                ) : null}
                 <div className="mt-2 space-y-2">
                   {inspectorRecord.schema?.fields.map((field) => (
                     <label key={field.field_id} className="flex flex-col gap-1 text-xs text-muted">
                       {field.name}
                       <input
                         defaultValue={String(inspectorRecord.values[field.field_id] || '')}
+                        disabled={!inspectorMutationPaneCanEdit}
                         className="rounded-panel border border-border-muted bg-surface px-2 py-1 text-sm text-text"
                         onBlur={(event) => {
-                          void onSaveRecordField(field.field_id, event.target.value);
+                          if (inspectorMutationPaneCanEdit) {
+                            void onSaveRecordField(field.field_id, event.target.value);
+                          }
                         }}
                       />
                     </label>
@@ -3023,6 +3938,7 @@ const ProjectSpaceWorkspace = ({
                           inspectorRecord.attachments.find((attachment) => attachment.attachment_id === selectedAttachmentId)?.proxy_url || ''
                         }
                         panes={panes.map((pane) => ({ id: pane.pane_id, name: pane.name }))}
+                        readOnly={!inspectorMutationPaneCanEdit}
                         onRename={(nextName) => {
                           void onRenameInspectorAttachment(selectedAttachmentId, nextName);
                         }}
@@ -3046,16 +3962,20 @@ const ProjectSpaceWorkspace = ({
                 ) : (
                   <p className="mt-2 text-sm text-muted">No attachments yet.</p>
                 )}
-                <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={onAttachFile}>
-                  <input name="attachment-file" type="file" className="text-xs text-muted" aria-label="Attach file" />
-                  <button
-                    type="submit"
-                    disabled={uploadingAttachment}
-                    className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {uploadingAttachment ? 'Uploading...' : 'Attach'}
-                  </button>
-                </form>
+                {inspectorMutationPaneCanEdit ? (
+                  <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={onAttachFile}>
+                    <input name="attachment-file" type="file" className="text-xs text-muted" aria-label="Attach file" />
+                    <button
+                      type="submit"
+                      disabled={uploadingAttachment}
+                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {uploadingAttachment ? 'Uploading...' : 'Attach'}
+                    </button>
+                  </form>
+                ) : (
+                  <p className="mt-2 text-xs text-muted">Attachments are read-only in this pane.</p>
+                )}
               </section>
 
               <RelationsSection
@@ -3067,6 +3987,7 @@ const ProjectSpaceWorkspace = ({
                 incoming={inspectorRecord.relations.incoming}
                 removingRelationId={removingRelationId}
                 mutationError={relationMutationError}
+                readOnly={!inspectorMutationPaneCanEdit}
                 onAddRelation={onAddRelation}
                 onRemoveRelation={onRemoveRelation}
               />

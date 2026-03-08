@@ -1,80 +1,85 @@
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-type CaptureDestination = 'tasks' | 'reminder' | 'calendar';
-
-interface CaptureEntry {
+interface QuickThoughtEntry {
   id: string;
-  previewText: string;
+  text: string;
   createdAt: string;
-  actioned: boolean;
-  actionedAt: string | null;
-  actionedDestination: CaptureDestination | null;
+  updatedAt: string | null;
   archived: boolean;
 }
 
-interface InboxCaptureModuleSkinProps {
+interface QuickThoughtsModuleSkinProps {
   sizeTier: 'S' | 'M' | 'L';
   storageKey: string;
-  onCreateCapture: (intent: 'inbox' | 'project-task' | 'reminder' | 'event', seedText?: string) => void;
+  legacyStorageKey?: string;
+  readOnly?: boolean;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-const parseEntries = (raw: string | null): CaptureEntry[] => {
+const parseEntries = (raw: string | null): QuickThoughtEntry[] => {
   if (!raw) {
     return [];
   }
+
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
       return [];
     }
+
     return parsed
-      .map((item): CaptureEntry | null => {
+      .map((item): QuickThoughtEntry | null => {
         if (!item || typeof item !== 'object') {
           return null;
         }
+
         const value = item as Record<string, unknown>;
-        if (typeof value.id !== 'string' || typeof value.previewText !== 'string' || typeof value.createdAt !== 'string') {
+        const rawText =
+          typeof value.text === 'string'
+            ? value.text
+            : typeof value.previewText === 'string'
+              ? value.previewText
+              : '';
+        const text = rawText.trim();
+        if (!text || typeof value.id !== 'string' || typeof value.createdAt !== 'string') {
           return null;
         }
-        const actionedDestination = value.actionedDestination;
-        const destination =
-          actionedDestination === 'tasks' || actionedDestination === 'reminder' || actionedDestination === 'calendar'
-            ? actionedDestination
-            : null;
+
         return {
           id: value.id,
-          previewText: value.previewText,
+          text,
           createdAt: value.createdAt,
-          actioned: Boolean(value.actioned),
-          actionedAt: typeof value.actionedAt === 'string' ? value.actionedAt : null,
-          actionedDestination: destination,
-          archived: Boolean(value.archived),
+          updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
+          archived: Boolean(value.archived || value.actioned),
         };
       })
-      .filter((entry): entry is CaptureEntry => Boolean(entry));
+      .filter((entry): entry is QuickThoughtEntry => Boolean(entry));
   } catch {
     return [];
   }
 };
 
-const destinationLabel: Record<CaptureDestination, string> = {
-  tasks: 'Tasks',
-  reminder: 'Reminder',
-  calendar: 'Calendar',
-};
+function readEntriesForStorageKey(storageKey: string, legacyStorageKey?: string): QuickThoughtEntry[] {
+  if (typeof window === 'undefined') {
+    return [];
+  }
 
-const destinationIntent: Record<CaptureDestination, 'project-task' | 'reminder' | 'event'> = {
-  tasks: 'project-task',
-  reminder: 'reminder',
-  calendar: 'event',
-};
+  const current = window.localStorage.getItem(storageKey);
+  if (current) {
+    return parseEntries(current);
+  }
+
+  if (!legacyStorageKey) {
+    return [];
+  }
+
+  const legacy = window.localStorage.getItem(legacyStorageKey);
+  return parseEntries(legacy);
+}
 
 const clipPreview = (value: string): string => {
   const trimmed = value.trim().replace(/\s+/g, ' ');
   if (!trimmed) {
-    return 'Untitled capture';
+    return 'Untitled thought';
   }
   if (trimmed.length <= 120) {
     return trimmed;
@@ -82,310 +87,325 @@ const clipPreview = (value: string): string => {
   return `${trimmed.slice(0, 117)}...`;
 };
 
-const isActionedPastThreshold = (entry: CaptureEntry, nowMs: number): boolean => {
-  if (!entry.actioned || !entry.actionedAt) {
-    return false;
-  }
-  const stamp = Number(new Date(entry.actionedAt));
-  if (!Number.isFinite(stamp)) {
-    return false;
-  }
-  return nowMs - stamp >= DAY_MS;
-};
-
-const InlineEditor = ({
-  onSave,
+const QuickThoughtEditor = ({
+  value,
   rows,
+  placeholder,
+  saveLabel,
+  readOnly = false,
+  onChange,
+  onSave,
+  onCancel,
 }: {
-  onSave: (text: string) => void;
+  value: string;
   rows: number;
-}) => {
-  const [text, setText] = useState('');
-
-  return (
-    <div className="rounded-control border border-border-muted bg-surface">
-      <textarea
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        rows={rows}
-        className="w-full resize-y border-0 bg-transparent px-sm py-sm text-sm text-text outline-none"
-        placeholder="Write what you need to capture..."
-        aria-label="Capture editor"
-      />
-      <div className="flex justify-end border-t border-border-muted px-xs py-1">
+  placeholder: string;
+  saveLabel: string;
+  readOnly?: boolean;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  onCancel?: () => void;
+}) => (
+  <div className="rounded-control border border-border-muted bg-surface">
+    <textarea
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      rows={rows}
+      readOnly={readOnly}
+      className="w-full resize-y border-0 bg-transparent px-sm py-sm text-sm text-text outline-none"
+      placeholder={placeholder}
+      aria-label="Quick Thought editor"
+    />
+    <div className="flex justify-between gap-2 border-t border-border-muted px-xs py-1">
+      {onCancel ? (
         <button
           type="button"
-          onClick={() => {
-            const next = text.trim();
-            if (!next) {
-              return;
-            }
-            onSave(next);
-            setText('');
-          }}
-          className="rounded-control bg-primary px-sm py-1 text-xs font-medium text-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          disabled={readOnly}
+          onClick={onCancel}
+          className="rounded-control border border-border-muted px-sm py-1 text-xs font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
-          Save
+          Cancel
         </button>
-      </div>
+      ) : (
+        <span />
+      )}
+      <button
+        type="button"
+        disabled={readOnly}
+        onClick={onSave}
+        className="rounded-control bg-primary px-sm py-1 text-xs font-medium text-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+      >
+        {saveLabel}
+      </button>
     </div>
-  );
-};
+  </div>
+);
 
-const CaptureBar = ({
+const ThoughtRow = ({
   entry,
-  onOpen,
-  onAction,
+  isEditing,
+  draftText,
+  onSelect,
+  onDraftChange,
+  onSaveEdit,
   onArchive,
+  onRestore,
   onDelete,
+  onCancelEdit,
   showDelete,
+  readOnly = false,
 }: {
-  entry: CaptureEntry;
-  onOpen: (entry: CaptureEntry) => void;
-  onAction: (entryId: string, destination: CaptureDestination) => void;
-  onArchive: (entryId: string) => void;
-  onDelete: (entryId: string) => void;
+  entry: QuickThoughtEntry;
+  isEditing: boolean;
+  draftText: string;
+  onSelect: () => void;
+  onDraftChange: (value: string) => void;
+  onSaveEdit: () => void;
+  onArchive: () => void;
+  onRestore: () => void;
+  onDelete: () => void;
+  onCancelEdit: () => void;
   showDelete: boolean;
+  readOnly?: boolean;
 }) => {
-  const [hovered, setHovered] = useState(false);
-  const [focusWithin, setFocusWithin] = useState(false);
-  const [supportsHover, setSupportsHover] = useState(true);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return;
-    }
-
-    const mediaQuery = window.matchMedia('(hover: hover)');
-    const update = () => setSupportsHover(mediaQuery.matches);
-    update();
-
-    if (typeof mediaQuery.addEventListener === 'function') {
-      mediaQuery.addEventListener('change', update);
-      return () => {
-        mediaQuery.removeEventListener('change', update);
-      };
-    }
-
-    mediaQuery.addListener(update);
-    return () => {
-      mediaQuery.removeListener(update);
-    };
-  }, []);
-
-  const actionsVisible = hovered || focusWithin || !supportsHover;
-  const onBlurWithin = (nextTarget: EventTarget | null) => {
-    if (!containerRef.current?.contains(nextTarget as Node | null)) {
-      setFocusWithin(false);
-      setHovered(false);
-    }
-  };
-
-  const onEscapeKey = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'Escape') {
-      setHovered(false);
-      event.currentTarget.blur();
-    }
-  };
+  const preview = clipPreview(entry.text);
 
   return (
     <div
-      ref={containerRef}
       className="relative rounded-control bg-surface-elevated px-sm py-xs"
-      style={{ paddingLeft: 'calc(var(--space-sm) + 6px)', opacity: entry.archived ? 0.5 : 1 }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => {
-        if (containerRef.current?.contains(document.activeElement)) {
-          return;
-        }
-        setHovered(false);
-      }}
+      style={{ paddingLeft: 'calc(var(--space-sm) + 6px)', opacity: entry.archived ? 0.6 : 1 }}
     >
       <div
         aria-hidden="true"
         className="absolute bottom-0 left-0 top-0 w-[3px] rounded-l-control"
-        style={{ background: entry.actioned ? 'var(--color-capture-rail-actioned)' : 'var(--color-capture-rail)' }}
+        style={{ background: entry.archived ? 'var(--color-border-muted)' : 'var(--color-capture-rail)' }}
       />
 
-      <button
-        type="button"
-        onClick={() => onOpen(entry)}
-        onFocus={() => {
-          setHovered(true);
-          setFocusWithin(true);
-        }}
-        onBlur={(event) => onBlurWithin(event.relatedTarget)}
-        onKeyDown={onEscapeKey}
-        className="w-full text-left text-[13px] font-medium text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-        style={{
-          display: '-webkit-box',
-          WebkitLineClamp: 2,
-          WebkitBoxOrient: 'vertical',
-          overflow: 'hidden',
-        }}
-      >
-        {entry.previewText}
-      </button>
-
-      <div className="mt-1 flex items-center justify-between gap-xs">
-        <span className="text-[11px] text-text-secondary">{entry.createdAt}</span>
-        {showDelete ? (
+      {isEditing ? (
+        <QuickThoughtEditor
+          value={draftText}
+          rows={4}
+          placeholder="Refine this thought..."
+          saveLabel="Save"
+          readOnly={readOnly}
+          onChange={onDraftChange}
+          onSave={onSaveEdit}
+          onCancel={onCancelEdit}
+        />
+      ) : (
+        <>
           <button
             type="button"
-            onClick={() => onDelete(entry.id)}
-            className="text-[11px] text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            disabled={readOnly}
+            onClick={onSelect}
+            className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            aria-label={entry.archived ? `Archived thought: ${preview}` : `Open thought: ${preview}`}
           >
-            Delete
+            <p className="text-[13px] font-medium text-text">{preview}</p>
+            <p className="mt-1 text-[11px] text-text-secondary">
+              {entry.updatedAt ? `Updated ${entry.updatedAt}` : entry.createdAt}
+            </p>
           </button>
-        ) : entry.actioned ? (
-          <span className="inline-flex items-center gap-1 text-[11px] text-primary" aria-label={entry.actionedDestination ? `Sent to ${destinationLabel[entry.actionedDestination]}` : 'Actioned'}>
-            <span aria-hidden="true">✓</span>
-            {entry.actionedDestination ? destinationLabel[entry.actionedDestination] : 'Actioned'}
-          </span>
-        ) : (
-          <div
-            className="flex items-center gap-1"
-            style={{ opacity: actionsVisible ? 1 : 0, pointerEvents: actionsVisible ? 'auto' : 'none' }}
-          >
-            {(['tasks', 'reminder', 'calendar'] as CaptureDestination[]).map((destination) => (
+
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+            {!entry.archived ? (
+              <>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={onSelect}
+                  className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  disabled={readOnly}
+                  onClick={onArchive}
+                  className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  Archive
+                </button>
+              </>
+            ) : (
               <button
-                key={destination}
                 type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onAction(entry.id, destination);
-                }}
-                onFocus={() => {
-                  setHovered(true);
-                  setFocusWithin(true);
-                }}
-                onBlur={(event) => onBlurWithin(event.relatedTarget)}
-                onKeyDown={onEscapeKey}
-                tabIndex={actionsVisible ? 0 : -1}
-                className="rounded-control border border-border-muted px-1 py-[2px] text-[11px] text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                disabled={readOnly}
+                onClick={onRestore}
+                className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
-                To {destinationLabel[destination]}
+                Restore
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onArchive(entry.id);
-              }}
-              onFocus={() => {
-                setHovered(true);
-                setFocusWithin(true);
-              }}
-              onBlur={(event) => onBlurWithin(event.relatedTarget)}
-              onKeyDown={onEscapeKey}
-              tabIndex={actionsVisible ? 0 : -1}
-              className="text-[11px] text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-            >
-              Archive
-            </button>
+            )}
+            {showDelete ? (
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={onDelete}
+                className="rounded-control border border-border-muted px-2 py-[2px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              >
+                Delete
+              </button>
+            ) : null}
           </div>
-        )}
-      </div>
+        </>
+      )}
     </div>
   );
 };
 
-export const InboxCaptureModuleSkin = ({ sizeTier, storageKey, onCreateCapture }: InboxCaptureModuleSkinProps) => {
-  const [entries, setEntries] = useState<CaptureEntry[]>(() => {
-    if (typeof window === 'undefined') {
-      return [];
-    }
-    return parseEntries(window.localStorage.getItem(storageKey));
-  });
+export const QuickThoughtsModuleSkin = ({
+  sizeTier,
+  storageKey,
+  legacyStorageKey,
+  readOnly = false,
+}: QuickThoughtsModuleSkinProps) => {
+  const persistStorageKeyRef = useRef(storageKey);
+  const skipNextPersistRef = useRef(true);
+  const [entries, setEntries] = useState<QuickThoughtEntry[]>(() => readEntriesForStorageKey(storageKey, legacyStorageKey));
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [draftText, setDraftText] = useState('');
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [hydratedStorageKey, setHydratedStorageKey] = useState(storageKey);
+  const [isHydrating, setIsHydrating] = useState(false);
+
+  const isStorageReady = hydratedStorageKey === storageKey && !isHydrating;
+  const isInteractive = !readOnly && isStorageReady;
+
+  useEffect(() => {
+    persistStorageKeyRef.current = storageKey;
+    skipNextPersistRef.current = true;
+    setIsHydrating(true);
+    setArchiveOpen(false);
+    setAnnouncement('');
+    setDraftText('');
+    setEditingEntryId(null);
+    setEntries(readEntriesForStorageKey(storageKey, legacyStorageKey));
+    setHydratedStorageKey(storageKey);
+    setIsHydrating(false);
+  }, [legacyStorageKey, storageKey]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
       return;
     }
-    window.localStorage.setItem(storageKey, JSON.stringify(entries));
-  }, [entries, storageKey]);
+    if (!isStorageReady) {
+      return;
+    }
+    if (skipNextPersistRef.current) {
+      skipNextPersistRef.current = false;
+      return;
+    }
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      setEntries((current) =>
-        current.map((entry) =>
-          !entry.archived && isActionedPastThreshold(entry, now)
-            ? {
-                ...entry,
-                archived: true,
-              }
-            : entry,
-        ),
-      );
-    }, 60_000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, []);
+    const lockedStorageKey = persistStorageKeyRef.current;
+    window.localStorage.setItem(lockedStorageKey, JSON.stringify(entries));
+    if (legacyStorageKey && legacyStorageKey !== lockedStorageKey) {
+      window.localStorage.removeItem(legacyStorageKey);
+    }
+  }, [entries, isStorageReady, legacyStorageKey]);
 
   const liveEntries = useMemo(() => entries.filter((entry) => !entry.archived), [entries]);
   const archivedEntries = useMemo(() => entries.filter((entry) => entry.archived), [entries]);
 
-  const addEntry = (text: string) => {
-    const preview = clipPreview(text);
+  const addEntry = () => {
+    if (!isInteractive) {
+      return;
+    }
+    const text = draftText.trim();
+    if (!text) {
+      return;
+    }
+
     const now = new Date().toLocaleString();
     setEntries((current) => [
       {
-        id: `capture-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-        previewText: preview,
+        id: `quick-thought-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+        text,
         createdAt: now,
-        actioned: false,
-        actionedAt: null,
-        actionedDestination: null,
+        updatedAt: null,
         archived: false,
       },
       ...current,
     ]);
-    setAnnouncement('Capture saved.');
+    setDraftText('');
+    setAnnouncement('Quick Thought saved to this pane.');
   };
 
-  const onAction = (entryId: string, destination: CaptureDestination) => {
-    const nowIso = new Date().toISOString();
-    const target = entries.find((entry) => entry.id === entryId);
+  const startEditing = (entry: QuickThoughtEntry) => {
+    if (!isInteractive) {
+      return;
+    }
+    setEditingEntryId(entry.id);
+    setDraftText(entry.text);
+  };
+
+  const saveEdit = (entryId: string) => {
+    if (!isInteractive) {
+      return;
+    }
+    const nextText = draftText.trim();
+    if (!nextText) {
+      return;
+    }
+
+    const nextUpdatedAt = new Date().toLocaleString();
     setEntries((current) =>
       current.map((entry) =>
         entry.id === entryId
           ? {
               ...entry,
-              actioned: true,
-              actionedAt: nowIso,
-              actionedDestination: destination,
+              text: nextText,
+              updatedAt: nextUpdatedAt,
             }
           : entry,
       ),
     );
-    if (target) {
-      onCreateCapture(destinationIntent[destination], target.previewText);
-      setAnnouncement(`Capture sent to ${destinationLabel[destination]}.`);
+    setEditingEntryId(null);
+    setDraftText('');
+    setAnnouncement('Quick Thought updated.');
+  };
+
+  const cancelEditing = () => {
+    if (!isInteractive) {
+      return;
     }
+    setEditingEntryId(null);
+    setDraftText('');
   };
 
-  const onArchive = (entryId: string) => {
+  const archiveEntry = (entryId: string) => {
+    if (!isInteractive) {
+      return;
+    }
     setEntries((current) => current.map((entry) => (entry.id === entryId ? { ...entry, archived: true } : entry)));
-    setAnnouncement('Capture archived.');
+    if (editingEntryId === entryId) {
+      cancelEditing();
+    }
+    setAnnouncement('Quick Thought archived.');
   };
 
-  const onDelete = (entryId: string) => {
+  const restoreEntry = (entryId: string) => {
+    if (!isInteractive) {
+      return;
+    }
+    setEntries((current) => current.map((entry) => (entry.id === entryId ? { ...entry, archived: false } : entry)));
+    setAnnouncement('Quick Thought restored.');
+  };
+
+  const deleteEntry = (entryId: string) => {
+    if (!isInteractive) {
+      return;
+    }
     setEntries((current) => current.filter((entry) => entry.id !== entryId));
-    setAnnouncement('Capture deleted.');
-  };
-
-  const onOpen = (entry: CaptureEntry) => {
-    onCreateCapture('inbox', entry.previewText);
+    if (editingEntryId === entryId) {
+      cancelEditing();
+    }
+    setAnnouncement('Quick Thought deleted.');
   };
 
   const visibleEntries = sizeTier === 'M' ? liveEntries.slice(0, 5) : liveEntries;
-  const showEditor = sizeTier !== 'S';
+  const showComposer = sizeTier !== 'S';
   const showArchivedSection = sizeTier === 'L' && archivedEntries.length > 0;
 
   return (
@@ -394,34 +414,68 @@ export const InboxCaptureModuleSkin = ({ sizeTier, storageKey, onCreateCapture }
         {announcement}
       </p>
 
-      <div className="mb-xs flex items-center justify-between gap-xs">
-        <span className="text-xs font-bold uppercase tracking-wide text-muted">Captures</span>
+      <div className="mb-xs flex items-start justify-between gap-xs">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wide text-muted">Quick Thoughts</p>
+          <p className="mt-1 text-[11px] text-text-secondary">Pane-local capture. These notes stay in this workspace only.</p>
+        </div>
         <button
           type="button"
-          onClick={() => onCreateCapture('inbox')}
+          disabled={!isInteractive}
+          onClick={() => {
+            setEditingEntryId(null);
+            setDraftText('');
+            setAnnouncement('Ready for a new Quick Thought.');
+          }}
           className="h-7 w-7 rounded-control border border-border-muted text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-          aria-label="New capture"
+          aria-label="New Quick Thought"
         >
           +
         </button>
       </div>
 
-      {showEditor ? <InlineEditor rows={sizeTier === 'L' ? 6 : 4} onSave={addEntry} /> : null}
+      {showComposer ? (
+        readOnly ? (
+          <div className="rounded-control border border-border-muted bg-surface px-sm py-sm text-sm text-muted">
+            Quick Thoughts are read-only for you in this pane.
+          </div>
+        ) : !isStorageReady ? (
+          <div className="rounded-control border border-border-muted bg-surface px-sm py-sm text-sm text-muted">
+            Loading pane-local thoughts...
+          </div>
+        ) : (
+          <QuickThoughtEditor
+            value={editingEntryId ? '' : draftText}
+            rows={sizeTier === 'L' ? 6 : 4}
+            placeholder="Capture a thought for this pane..."
+            saveLabel="Save Thought"
+            readOnly={!isInteractive}
+            onChange={setDraftText}
+            onSave={addEntry}
+          />
+        )
+      ) : null}
 
-      <div className={showEditor ? 'mt-sm' : ''}>
+      <div className={showComposer ? 'mt-sm' : ''}>
         {visibleEntries.length === 0 ? (
-          <p className="m-0 py-sm text-center font-heading text-sm text-muted">What's on your mind?</p>
+          <p className="m-0 py-sm text-center font-heading text-sm text-muted">Nothing captured for this pane yet.</p>
         ) : (
           <div className="space-y-1">
             {visibleEntries.map((entry) => (
-              <CaptureBar
+              <ThoughtRow
                 key={entry.id}
                 entry={entry}
-                onOpen={onOpen}
-                onAction={onAction}
-                onArchive={onArchive}
-                onDelete={onDelete}
-                showDelete={false}
+                isEditing={editingEntryId === entry.id}
+                draftText={editingEntryId === entry.id ? draftText : entry.text}
+                onSelect={() => startEditing(entry)}
+                onDraftChange={setDraftText}
+                onSaveEdit={() => saveEdit(entry.id)}
+                onArchive={() => archiveEntry(entry.id)}
+                onRestore={() => restoreEntry(entry.id)}
+                onDelete={() => deleteEntry(entry.id)}
+                onCancelEdit={cancelEditing}
+                showDelete={!readOnly && false}
+                readOnly={!isInteractive}
               />
             ))}
           </div>
@@ -436,32 +490,40 @@ export const InboxCaptureModuleSkin = ({ sizeTier, storageKey, onCreateCapture }
             aria-expanded={archiveOpen}
             className="text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           >
-            {archiveOpen ? 'Hide' : 'Archived'} ({archivedEntries.length})
+            {archiveOpen ? 'Hide Archived' : 'Archived'} ({archivedEntries.length})
           </button>
 
           {archiveOpen ? (
             <div className="mt-1 space-y-1">
               {archivedEntries.map((entry) => (
-                <CaptureBar
+                <ThoughtRow
                   key={entry.id}
                   entry={entry}
-                  onOpen={onOpen}
-                  onAction={onAction}
-                  onArchive={onArchive}
-                  onDelete={onDelete}
-                  showDelete
+                  isEditing={false}
+                  draftText={entry.text}
+                  onSelect={() => undefined}
+                  onDraftChange={() => undefined}
+                  onSaveEdit={() => undefined}
+                  onArchive={() => undefined}
+                  onRestore={() => restoreEntry(entry.id)}
+                  onDelete={() => deleteEntry(entry.id)}
+                  onCancelEdit={() => undefined}
+                  showDelete={!readOnly}
+                  readOnly={!isInteractive}
                 />
               ))}
-              <button
-                type="button"
-                onClick={() => {
-                  setEntries((current) => current.filter((entry) => !entry.archived));
-                  setAnnouncement('Archived captures cleared.');
-                }}
-                className="text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-              >
-                Clear all archived
-              </button>
+              {isInteractive ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEntries((current) => current.filter((entry) => !entry.archived));
+                    setAnnouncement('Archived Quick Thoughts cleared.');
+                  }}
+                  className="text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                >
+                  Clear all archived
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -469,3 +531,5 @@ export const InboxCaptureModuleSkin = ({ sizeTier, storageKey, onCreateCapture }
     </div>
   );
 };
+
+export const InboxCaptureModuleSkin = QuickThoughtsModuleSkin;
