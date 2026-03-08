@@ -3141,6 +3141,109 @@ const loadTaskLensPage = ({ projectId = '', assignedUserId = '', sourcePaneId = 
   };
 };
 
+const decodeValidatedBase64 = (value) => {
+  const normalized = asText(value).replace(/\s+/g, '');
+  if (!normalized || normalized.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
+    return null;
+  }
+  try {
+    const decoded = Buffer.from(normalized, 'base64');
+    if (decoded.length === 0 && normalized !== '') {
+      return null;
+    }
+    return decoded.toString('base64') === normalized ? decoded : null;
+  } catch {
+    return null;
+  }
+};
+
+const signatureMatches = (buffer, bytes) => bytes.every((byte, index) => buffer[index] === byte);
+
+const detectMimeBySignature = (buffer) => {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
+    return null;
+  }
+  if (buffer.length >= 8 && signatureMatches(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return 'image/png';
+  }
+  if (buffer.length >= 3 && signatureMatches(buffer, [0xff, 0xd8, 0xff])) {
+    return 'image/jpeg';
+  }
+  if (buffer.length >= 6) {
+    const gifHeader = buffer.subarray(0, 6).toString('ascii');
+    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+      return 'image/gif';
+    }
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return 'application/pdf';
+  }
+  if (buffer.length >= 4 && (signatureMatches(buffer, [0x50, 0x4b, 0x03, 0x04]) || signatureMatches(buffer, [0x50, 0x4b, 0x05, 0x06]) || signatureMatches(buffer, [0x50, 0x4b, 0x07, 0x08]))) {
+    return 'application/zip';
+  }
+  if (buffer.length >= 2 && signatureMatches(buffer, [0x4d, 0x5a])) {
+    return 'application/x-msdownload';
+  }
+  if (buffer.length >= 4 && signatureMatches(buffer, [0x7f, 0x45, 0x4c, 0x46])) {
+    return 'application/x-executable';
+  }
+  if (
+    buffer.length >= 4 &&
+    (
+      signatureMatches(buffer, [0xfe, 0xed, 0xfa, 0xce]) ||
+      signatureMatches(buffer, [0xfe, 0xed, 0xfa, 0xcf]) ||
+      signatureMatches(buffer, [0xce, 0xfa, 0xed, 0xfe]) ||
+      signatureMatches(buffer, [0xcf, 0xfa, 0xed, 0xfe])
+    )
+  ) {
+    return 'application/x-mach-binary';
+  }
+  return null;
+};
+
+const isMimeCompatibleWithContent = (declaredMimeType, detectedMimeType) => {
+  const declared = asText(declaredMimeType).toLowerCase();
+  if (!declared || !detectedMimeType) {
+    return true;
+  }
+  if (declared === detectedMimeType) {
+    return true;
+  }
+  if (detectedMimeType === 'application/zip') {
+    return [
+      'application/zip',
+      'application/octet-stream',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/java-archive',
+      'application/vnd.android.package-archive',
+    ].includes(declared);
+  }
+  if (
+    ['application/x-msdownload', 'application/x-executable', 'application/x-mach-binary'].includes(detectedMimeType)
+  ) {
+    return declared === detectedMimeType || declared === 'application/octet-stream';
+  }
+  return false;
+};
+
+const safeDownloadFilename = (pathValue) => {
+  const rawName = normalizeAssetRelativePath(pathValue).split('/').filter(Boolean).pop() || 'download';
+  const fallback = rawName.replace(/[^A-Za-z0-9._-]/g, '_') || 'download';
+  return {
+    raw: rawName.replace(/["\\\r\n]/g, '_'),
+    fallback,
+  };
+};
+
 const fetchWithTimeout = async (url, init, timeoutMs = NEXTCLOUD_UPSTREAM_TIMEOUT_MS) => {
   const controller = new AbortController();
   const timeout = setTimeout(() => {
@@ -3159,7 +3262,13 @@ const fetchWithTimeout = async (url, init, timeoutMs = NEXTCLOUD_UPSTREAM_TIMEOU
         },
       };
     }
-    throw error;
+    return {
+      error: {
+        status: 502,
+        code: 'upstream_error',
+        message: error instanceof Error ? error.message : 'Nextcloud request failed before a response was received.',
+      },
+    };
   } finally {
     clearTimeout(timeout);
   }
@@ -5904,7 +6013,10 @@ const server = createServer(async (request, response) => {
           send(response, jsonResponse(400, errorEnvelope('invalid_input', 'metadata.pane_id is required for pane-scoped uploads.')));
           return;
         }
-        const paneGate = requirePaneMember(requestedPaneId, auth.user.user_id);
+        const paneGate = requireEditablePaneInProject(projectId, requestedPaneId, auth.user.user_id, {
+          fieldName: 'metadata.pane_id',
+          forbiddenMessage: 'Only editors of the target pane can upload files there.',
+        });
         if (paneGate.error) {
           send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
           return;
@@ -5928,6 +6040,7 @@ const server = createServer(async (request, response) => {
 
       if (asText(metadata.attached_entity_type) === 'record') {
         const attachedEntityId = asText(metadata.attached_entity_id);
+        const sourcePane = attachedEntityId ? recordSourcePane(attachedEntityId) : null;
         const mutationContextGate = attachedEntityId
           ? requireRecordMutationContext(projectId, attachedEntityId, mutationContextPaneId, auth.user.user_id)
           : null;
@@ -5938,13 +6051,20 @@ const server = createServer(async (request, response) => {
           );
           return;
         }
+        if (requestedPaneId && sourcePane?.pane_id && requestedPaneId !== sourcePane.pane_id) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'metadata.pane_id must match the record source pane.')));
+          return;
+        }
       }
 
-      let content;
-      try {
-        content = Buffer.from(contentBase64, 'base64');
-      } catch {
+      const content = decodeValidatedBase64(contentBase64);
+      if (!content) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'content_base64 must be valid base64.')));
+        return;
+      }
+      const detectedMimeType = detectMimeBySignature(content);
+      if (!isMimeCompatibleWithContent(mimeType, detectedMimeType)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'mime_type does not match the uploaded file content.')));
         return;
       }
 
@@ -6103,7 +6223,9 @@ const server = createServer(async (request, response) => {
       const mimeType = asText(body.mime_type) || 'application/octet-stream';
       const sizeBytes = asInteger(body.size_bytes, 0, 0);
       const metadata = parseJsonObject(body.metadata, {});
+      const targetPaneId = asText(metadata.pane_id);
       if (entityType === 'record') {
+        const sourcePane = recordSourcePane(entityId);
         const mutationContextGate = requireRecordMutationContext(
           projectId,
           entityId,
@@ -6117,8 +6239,11 @@ const server = createServer(async (request, response) => {
           );
           return;
         }
+        if (targetPaneId && sourcePane?.pane_id && targetPaneId !== sourcePane.pane_id) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'metadata.pane_id must match the record source pane.')));
+          return;
+        }
       }
-      const targetPaneId = asText(metadata.pane_id);
       if (targetPaneId) {
         const targetPaneGate = requireEditablePaneInProject(projectId, targetPaneId, auth.user.user_id, {
           fieldName: 'metadata.pane_id',
@@ -6514,11 +6639,21 @@ const server = createServer(async (request, response) => {
         return;
       }
       const relativePath = buildAssetRelativePath(body.path || 'Uploads', name);
-      const content = Buffer.from(contentBase64, 'base64');
+      const content = decodeValidatedBase64(contentBase64);
+      if (!content) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'content_base64 must be valid base64.')));
+        return;
+      }
+      const detectedMimeType = detectMimeBySignature(content);
+      const declaredMimeType = asText(body.mime_type) || 'application/octet-stream';
+      if (!isMimeCompatibleWithContent(declaredMimeType, detectedMimeType)) {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'mime_type does not match the uploaded file content.')));
+        return;
+      }
       const uploadResult = await uploadToNextcloud({
         rootPath: root.root_path,
         relativePath,
-        mimeType: asText(body.mime_type) || 'application/octet-stream',
+        mimeType: declaredMimeType,
         content,
       });
       if (uploadResult.error) {
@@ -6668,10 +6803,14 @@ const server = createServer(async (request, response) => {
       }
 
       const payload = Buffer.from(await upstream.arrayBuffer());
+      const downloadName = safeDownloadFilename(relativePath);
       response.writeHead(200, {
         'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
         'Cache-Control': 'private, max-age=30',
+        'Content-Disposition': `attachment; filename="${downloadName.fallback}"; filename*=UTF-8''${encodeURIComponent(downloadName.raw)}`,
         'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
       });
       response.end(payload);
       return;

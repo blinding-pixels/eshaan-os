@@ -2595,7 +2595,15 @@ const ProjectSpaceWorkspace = ({
         })();
       }
     },
-    [accessToken, ensureProjectAssetRoot, refreshTrackedProjectFiles, removePendingProjectFile, project.project_id, updatePendingProjectFile],
+    [
+      accessToken,
+      activePane?.pane_id,
+      ensureProjectAssetRoot,
+      refreshTrackedProjectFiles,
+      removePendingProjectFile,
+      project.project_id,
+      updatePendingProjectFile,
+    ],
   );
 
   const onUploadPaneFiles = useCallback(
