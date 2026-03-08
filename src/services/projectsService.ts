@@ -12,6 +12,7 @@ import type {
   ProjectRecord,
 } from '../types/domain';
 import type { HubEnvelope, HubProject } from './hubContractApi';
+import { buildHubAuthHeaders } from './hubAuthHeaders';
 
 interface NoteResponse {
   note?: HubProjectNote | null;
@@ -34,10 +35,7 @@ interface NoteNotifyResponse {
   error?: string;
 }
 
-const authHeaders = (accessToken: string): HeadersInit => ({
-  Authorization: `Bearer ${accessToken}`,
-  'Content-Type': 'application/json',
-});
+const authHeaders = (accessToken: string): Headers => buildHubAuthHeaders(accessToken, true);
 
 const parseResponse = async <T>(
   response: Response,
@@ -77,9 +75,9 @@ const toProjectRecord = (project: HubProject): ProjectRecord => ({
   openProjectProjectId: null,
   nextcloudFolder: null,
   membershipRole:
-    project.membership_role === 'owner' || project.membership_role === 'editor' || project.membership_role === 'viewer'
+    project.membership_role === 'owner' || project.membership_role === 'member'
       ? project.membership_role
-      : 'viewer',
+      : 'member',
 });
 
 export const listHubProjects = async (accessToken: string): Promise<IntegrationOutcome<ProjectRecord[]>> => {

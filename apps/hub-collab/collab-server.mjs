@@ -13,6 +13,8 @@ const PORT = Number(process.env.PORT || '1234');
 const HOST = (process.env.HOST || '0.0.0.0').trim();
 const HUB_API_URL = (process.env.HUB_API_URL || 'http://127.0.0.1:3001').trim().replace(/\/+$/, '');
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
+const NODE_ENV = (process.env.NODE_ENV || '').trim();
+const HUB_DEV_AUTH = (process.env.HUB_DEV_AUTH || '').trim();
 const KEYCLOAK_ISSUER = (process.env.KEYCLOAK_ISSUER || '').trim();
 const KEYCLOAK_AUDIENCE = (process.env.KEYCLOAK_AUDIENCE || '').trim();
 const KEYCLOAK_JWKS_CACHE_MAX_AGE_MS = Number(process.env.KEYCLOAK_JWKS_CACHE_MAX_AGE_MS || '600000');
@@ -22,6 +24,11 @@ const HUB_COLLAB_MAX_CONNECTIONS = Number(process.env.HUB_COLLAB_MAX_CONNECTIONS
 const HUB_COLLAB_MAX_DOCUMENTS = Number(process.env.HUB_COLLAB_MAX_DOCUMENTS || '500');
 const DOC_SAVE_DEBOUNCE_MS = Number(process.env.HUB_COLLAB_SAVE_DEBOUNCE_MS || '750');
 const HUB_API_FETCH_TIMEOUT_MS = Number(process.env.HUB_API_FETCH_TIMEOUT_MS || '8000');
+const HUB_DEV_AUTH_ENABLED = HUB_DEV_AUTH === '1' && NODE_ENV === 'development';
+const HUB_DEV_AUTH_HEADER = 'x-hub-dev-auth';
+const HUB_DEV_AUTH_COOKIE = 'hub_dev_auth';
+const HUB_DEV_AUTH_SUB = 'dev-auth-local-sub';
+const HUB_DEV_AUTH_ACCESS_TOKEN = 'dev-auth-local-token';
 
 const wsReadyStateConnecting = WebSocket.CONNECTING;
 const wsReadyStateOpen = WebSocket.OPEN;
@@ -30,13 +37,30 @@ const docs = new Map();
 const messageSync = 0;
 const messageAwareness = 1;
 
-const jwtVerifier = createJwksVerifier({
-  issuer: KEYCLOAK_ISSUER,
-  audience: KEYCLOAK_AUDIENCE,
-  jwksCacheMaxAgeMs: Number.isFinite(KEYCLOAK_JWKS_CACHE_MAX_AGE_MS) && KEYCLOAK_JWKS_CACHE_MAX_AGE_MS > 0
-    ? Math.floor(KEYCLOAK_JWKS_CACHE_MAX_AGE_MS)
-    : 600_000,
-});
+const jwtVerifier = (() => {
+  if (KEYCLOAK_ISSUER) {
+    return createJwksVerifier({
+      issuer: KEYCLOAK_ISSUER,
+      audience: KEYCLOAK_AUDIENCE,
+      jwksCacheMaxAgeMs: Number.isFinite(KEYCLOAK_JWKS_CACHE_MAX_AGE_MS) && KEYCLOAK_JWKS_CACHE_MAX_AGE_MS > 0
+        ? Math.floor(KEYCLOAK_JWKS_CACHE_MAX_AGE_MS)
+        : 600_000,
+    });
+  }
+
+  if (HUB_DEV_AUTH_ENABLED) {
+    return {
+      verifyToken: async () => {
+        throw new Error('JWT verification unavailable while running local dev auth mode.');
+      },
+      jwksUrl: '',
+      issuer: '',
+      expectedAudiences: [],
+    };
+  }
+
+  throw new Error('KEYCLOAK_ISSUER must be configured unless HUB_DEV_AUTH=1 and NODE_ENV=development.');
+})();
 
 const db = new DatabaseSync(HUB_DB_PATH, {
   readOnly: true,
@@ -51,8 +75,8 @@ const docAccessByIdStmt = db.prepare(`
   WHERE d.doc_id = ?
   LIMIT 1
 `);
-const projectMembershipStmt = db.prepare('SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
-const paneMembershipStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
+const projectMembershipStmt = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1');
+const paneEditorStmt = db.prepare('SELECT 1 AS ok FROM pane_members WHERE pane_id = ? AND user_id = ? LIMIT 1');
 
 const nowIso = () => new Date().toISOString();
 const asText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -69,6 +93,8 @@ const parseJson = (value, fallback = null) => {
     return fallback;
   }
 };
+
+const normalizeProjectRole = (role) => (asText(role) === 'owner' || asText(role) === 'admin' ? 'owner' : 'member');
 
 const parseBearerToken = (headerValue) => {
   const value = asText(headerValue);
@@ -91,6 +117,80 @@ const parseTokenFromProtocols = (headerValue) => {
     return parts[1];
   }
   return '';
+};
+
+const requestHostName = (request) => {
+  const hostHeader = asText(request.headers.host || '');
+  if (!hostHeader) {
+    return '';
+  }
+
+  const authority = hostHeader.split(',')[0].trim();
+  if (!authority) {
+    return '';
+  }
+  if (authority.startsWith('[')) {
+    const closingIndex = authority.indexOf(']');
+    if (closingIndex > 1) {
+      return authority.slice(1, closingIndex).toLowerCase();
+    }
+    return '';
+  }
+
+  const colonCount = authority.split(':').length - 1;
+  if (colonCount === 1) {
+    return authority.split(':')[0].toLowerCase();
+  }
+  return authority.toLowerCase();
+};
+
+const isLoopbackHostName = (hostName) => (
+  hostName === 'localhost' || hostName === '127.0.0.1' || hostName === '::1'
+);
+
+const parseCookieHeader = (request) => {
+  const raw = asText(request.headers.cookie || '');
+  const cookieMap = new Map();
+  if (!raw) {
+    return cookieMap;
+  }
+  for (const segment of raw.split(';')) {
+    const [name, ...valueParts] = segment.split('=');
+    const key = asText(name);
+    if (!key) {
+      continue;
+    }
+    cookieMap.set(key, asText(valueParts.join('=')));
+  }
+  return cookieMap;
+};
+
+const isDevAuthRequest = (request) => {
+  if (!HUB_DEV_AUTH_ENABLED) {
+    return false;
+  }
+
+  if (!isLoopbackHostName(requestHostName(request))) {
+    return false;
+  }
+
+  const headerRaw = request.headers[HUB_DEV_AUTH_HEADER];
+  const headerValue = Array.isArray(headerRaw) ? asText(headerRaw[0]) : asText(headerRaw);
+  const cookieValue = parseCookieHeader(request).get(HUB_DEV_AUTH_COOKIE);
+  return headerValue === '1' || cookieValue === '1';
+};
+
+const buildHubApiAuthHeaders = (token, { hasBody = false, devAuthMode = false } = {}) => {
+  const headers = {
+    Authorization: `Bearer ${token}`,
+  };
+  if (hasBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (devAuthMode) {
+    headers['X-Hub-Dev-Auth'] = '1';
+  }
+  return headers;
 };
 
 const fetchWithTimeout = async (url, options = {}, timeoutMs = HUB_API_FETCH_TIMEOUT_MS) => {
@@ -169,6 +269,7 @@ const createDocState = (docId) => {
     lastKnownToken: '',
     projectId: '',
     paneId: '',
+    devAuthMode: false,
   };
 
   ydoc.on('update', (update, origin) => {
@@ -248,7 +349,7 @@ const maybeCleanupDoc = async (state) => {
   docs.delete(state.docId);
 };
 
-const authorizeConnection = async (token, docId) => {
+const authorizeJwtConnection = async (token, docId) => {
   const verification = await jwtVerifier.verifyToken(token);
   const claims = verification.claims;
   const kcSub = asText(claims.sub);
@@ -267,12 +368,15 @@ const authorizeConnection = async (token, docId) => {
   }
 
   const projectMembership = projectMembershipStmt.get(doc.project_id, user.user_id);
-  if (!projectMembership?.ok) {
+  if (!projectMembership) {
     throw new Error('project_membership_required');
   }
 
-  const paneMembership = paneMembershipStmt.get(doc.pane_id, user.user_id);
-  const canEdit = Boolean(paneMembership?.ok);
+  const isOwner = normalizeProjectRole(projectMembership.role) === 'owner';
+  const paneEditor = paneEditorStmt.get(doc.pane_id, user.user_id);
+  if (!isOwner && !paneEditor?.ok) {
+    throw new Error('pane_write_required');
+  }
 
   const displayName = asText(claims.name) || asText(claims.preferred_username) || user.display_name || 'Collaborator';
 
@@ -283,8 +387,48 @@ const authorizeConnection = async (token, docId) => {
     user_id: user.user_id,
     display_name: displayName,
     access_token: token,
-    can_edit: canEdit,
+    dev_auth_mode: false,
   };
+};
+
+const authorizeDevConnection = async (docId) => {
+  const user = userByKcSubStmt.get(HUB_DEV_AUTH_SUB);
+  if (!user) {
+    throw new Error('user_not_registered');
+  }
+
+  const doc = docAccessByIdStmt.get(docId);
+  if (!doc) {
+    throw new Error('doc_not_found');
+  }
+
+  const projectMembership = projectMembershipStmt.get(doc.project_id, user.user_id);
+  if (!projectMembership) {
+    throw new Error('project_membership_required');
+  }
+
+  const isOwner = normalizeProjectRole(projectMembership.role) === 'owner';
+  const paneEditor = paneEditorStmt.get(doc.pane_id, user.user_id);
+  if (!isOwner && !paneEditor?.ok) {
+    throw new Error('pane_write_required');
+  }
+
+  return {
+    doc_id: doc.doc_id,
+    pane_id: doc.pane_id,
+    project_id: doc.project_id,
+    user_id: user.user_id,
+    display_name: user.display_name || 'Dev Local User',
+    access_token: HUB_DEV_AUTH_ACCESS_TOKEN,
+    dev_auth_mode: true,
+  };
+};
+
+const authorizeConnection = async (request, token, docId) => {
+  if (isDevAuthRequest(request)) {
+    return authorizeDevConnection(docId);
+  }
+  return authorizeJwtConnection(token, docId);
 };
 
 const authorizeWithWsTicket = async (wsTicket, docId) => {
@@ -315,7 +459,7 @@ const authorizeWithWsTicket = async (wsTicket, docId) => {
   return payload.data.ticket;
 };
 
-const loadDocSnapshot = async (state, token) => {
+const loadDocSnapshot = async (state, token, devAuthMode = false) => {
   if (state.loaded) {
     return;
   }
@@ -327,9 +471,7 @@ const loadDocSnapshot = async (state, token) => {
         try {
           response = await fetchWithTimeout(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
             method: 'GET',
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
+            headers: buildHubApiAuthHeaders(token, { devAuthMode }),
           });
         } catch (error) {
           if (error instanceof DOMException && error.name === 'AbortError') {
@@ -385,10 +527,7 @@ const persistDocSnapshot = async (state) => {
   try {
     response = await fetchWithTimeout(`${HUB_API_URL}/api/hub/docs/${encodeURIComponent(state.docId)}`, {
       method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${state.lastKnownToken}`,
-        'Content-Type': 'application/json',
-      },
+      headers: buildHubApiAuthHeaders(state.lastKnownToken, { hasBody: true, devAuthMode: state.devAuthMode }),
       body: JSON.stringify({
         snapshot_version: nextVersion,
         snapshot_payload: {
@@ -445,27 +584,13 @@ const sendInitialSync = (state, ws) => {
   }
 };
 
-const handleSyncMessage = (state, ws, decoder) => {
+const handleSyncMessage = (state, ws, decoder, messageType) => {
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, messageSync);
-  const syncType = decoding.readVarUint(decoder);
-  const connection = state.clients.get(ws);
-  const canEdit = Boolean(connection?.canEdit);
 
-  if (syncType === syncProtocol.messageYjsSyncStep1) {
-    syncProtocol.readSyncStep1(decoder, encoder, state.ydoc);
-  } else if (syncType === syncProtocol.messageYjsSyncStep2) {
-    if (canEdit) {
-      syncProtocol.readSyncStep2(decoder, state.ydoc, ws);
-      schedulePersist(state);
-    }
-  } else if (syncType === syncProtocol.messageYjsUpdate) {
-    if (canEdit) {
-      syncProtocol.readUpdate(decoder, state.ydoc, ws);
-      schedulePersist(state);
-    }
-  } else {
-    throw new Error('Unknown message type');
+  const syncType = syncProtocol.readSyncMessage(decoder, encoder, state.ydoc, ws);
+  if (syncType === syncProtocol.messageYjsUpdate) {
+    schedulePersist(state);
   }
 
   if (encoding.length(encoder) > 1) {
@@ -486,7 +611,7 @@ const server = createServer((request, response) => {
 const wss = new WebSocketServer({ noServer: true, maxPayload: 50 * 1024 * 1024 });
 
 wss.on('connection', async (ws, request, context) => {
-  const { docId, token, projectId, paneId, userId, displayName, canEdit } = context;
+  const { docId, token, projectId, paneId, userId, displayName, devAuthMode } = context;
 
   ws.docId = docId;
   ws.userId = userId;
@@ -501,12 +626,11 @@ wss.on('connection', async (ws, request, context) => {
 
   state.projectId = projectId;
   state.paneId = paneId;
-  if (canEdit) {
-    state.lastKnownToken = token;
-  }
+  state.lastKnownToken = token;
+  state.devAuthMode = state.devAuthMode || Boolean(devAuthMode);
 
   try {
-    await loadDocSnapshot(state, token);
+    await loadDocSnapshot(state, token, state.devAuthMode);
   } catch (error) {
     ws.close(1011, error instanceof Error ? error.message : 'snapshot_load_failed');
     return;
@@ -515,7 +639,6 @@ wss.on('connection', async (ws, request, context) => {
   state.clients.set(ws, {
     userId,
     displayName,
-    canEdit: Boolean(canEdit),
     connectedAt: nowIso(),
     awarenessClientIds: new Set(),
   });
@@ -535,23 +658,13 @@ wss.on('connection', async (ws, request, context) => {
     const decoder = decoding.createDecoder(message);
     const messageType = decoding.readVarUint(decoder);
 
-    try {
-      if (messageType === messageSync) {
-        handleSyncMessage(state, ws, decoder);
-        return;
-      }
+    if (messageType === messageSync) {
+      handleSyncMessage(state, ws, decoder, messageType);
+      return;
+    }
 
-      if (messageType === messageAwareness) {
-        handleAwarenessMessage(state, ws, decoder);
-      }
-    } catch (error) {
-      const clientMeta = state.clients.get(ws);
-      console.warn(
-        `[hub-collab] failed to process websocket message for doc ${docId} client ${clientMeta?.userId || 'unknown'}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      ws.close(1008, 'invalid_sync_message');
+    if (messageType === messageAwareness) {
+      handleAwarenessMessage(state, ws, decoder);
     }
   });
 
@@ -601,7 +714,7 @@ server.on('upgrade', async (request, socket, head) => {
 
     const authorization = wsTicket
       ? await authorizeWithWsTicket(wsTicket, docId)
-      : await authorizeConnection(token, docId);
+      : await authorizeConnection(request, token, docId);
     const context = {
       docId: authorization.doc_id,
       projectId: authorization.project_id,
@@ -609,7 +722,7 @@ server.on('upgrade', async (request, socket, head) => {
       userId: authorization.user_id,
       displayName: authorization.display_name || 'Collaborator',
       token: authorization.access_token || token,
-      canEdit: Boolean(authorization.can_edit),
+      devAuthMode: Boolean(authorization.dev_auth_mode),
     };
 
     wss.handleUpgrade(request, socket, head, (ws) => {
@@ -617,7 +730,7 @@ server.on('upgrade', async (request, socket, head) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'authorization_failed';
-    const forbiddenErrors = new Set(['project_membership_required', 'pane_membership_required']);
+    const forbiddenErrors = new Set(['project_membership_required', 'pane_membership_required', 'pane_write_required']);
     const statusLine = forbiddenErrors.has(message) ? 'HTTP/1.1 403 Forbidden\r\n\r\n' : 'HTTP/1.1 401 Unauthorized\r\n\r\n';
     socket.write(statusLine);
     socket.destroy();

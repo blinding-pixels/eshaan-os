@@ -135,7 +135,7 @@ export interface ProjectMembership {
   id: string;
   userId: string;
   projectId: string;
-  role: 'owner' | 'editor' | 'viewer';
+  role: 'owner' | 'member';
   capabilities: ProjectCapability[];
 }
 
