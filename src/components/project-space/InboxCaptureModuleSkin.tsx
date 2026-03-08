@@ -486,7 +486,6 @@ export const QuickThoughtsModuleSkin = ({
         <div className="mt-xs">
           <button
             type="button"
-            disabled={!isInteractive}
             onClick={() => setArchiveOpen((current) => !current)}
             aria-expanded={archiveOpen}
             className="text-xs text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"

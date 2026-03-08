@@ -203,13 +203,14 @@ const errorEnvelope = (code, message) => ({
   },
 });
 
-const jsonResponse = (statusCode, payload) => ({
+const jsonResponse = (statusCode, payload, extraHeaders = {}) => ({
   statusCode,
   headers: {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
     'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+    ...extraHeaders,
   },
   body: JSON.stringify(payload),
 });
@@ -1579,6 +1580,38 @@ const filesByProjectStmt = db.prepare(`
   FROM files
   WHERE project_id = ?
   ORDER BY created_at DESC, file_id DESC
+`);
+const projectScopedFilesByProjectStmt = db.prepare(`
+  SELECT f.*
+  FROM files f
+  LEFT JOIN panes p ON p.pane_id = json_extract(f.metadata_json, '$.pane_id')
+  WHERE f.project_id = ?
+    AND NOT (
+      p.pane_id IS NOT NULL
+      AND (
+        COALESCE(json_extract(f.metadata_json, '$.scope'), '') = 'pane'
+        OR (
+          COALESCE(json_extract(f.metadata_json, '$.pane_id'), '') != ''
+          AND f.provider_path LIKE 'Pane Files/%'
+        )
+      )
+    )
+  ORDER BY f.created_at DESC, f.file_id DESC
+`);
+const paneScopedFilesByProjectStmt = db.prepare(`
+  SELECT f.*
+  FROM files f
+  LEFT JOIN panes p ON p.pane_id = json_extract(f.metadata_json, '$.pane_id')
+  WHERE f.project_id = ?
+    AND p.pane_id = ?
+    AND (
+      COALESCE(json_extract(f.metadata_json, '$.scope'), '') = 'pane'
+      OR (
+        COALESCE(json_extract(f.metadata_json, '$.pane_id'), '') != ''
+        AND f.provider_path LIKE 'Pane Files/%'
+      )
+    )
+  ORDER BY f.created_at DESC, f.file_id DESC
 `);
 
 const insertAttachmentStmt = db.prepare(`
@@ -5524,7 +5557,7 @@ const server = createServer(async (request, response) => {
       }
 
       if (sourceEntityType === 'doc') {
-        const docGate = requireDocReadable(sourceEntityId, auth.user.user_id);
+        const docGate = requireDocEditable(sourceEntityId, auth.user.user_id);
         if (docGate.error) {
           send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
           return;
@@ -6336,18 +6369,13 @@ const server = createServer(async (request, response) => {
         }
       }
 
-      const files = filesByProjectStmt
-        .all(projectId)
-        .map(trackedFileRecord)
-        .filter((file) => {
-          if (scope === 'all') {
-            return true;
-          }
-          if (scope === 'project') {
-            return file.scope !== 'pane';
-          }
-          return file.scope === 'pane' && file.pane_id === paneId;
-        });
+      const fileRows =
+        scope === 'pane'
+          ? paneScopedFilesByProjectStmt.all(projectId, paneId)
+          : scope === 'project'
+            ? projectScopedFilesByProjectStmt.all(projectId)
+            : filesByProjectStmt.all(projectId);
+      const files = fileRows.map(trackedFileRecord);
 
       send(response, jsonResponse(200, okEnvelope({ files })));
       return;
@@ -6392,7 +6420,7 @@ const server = createServer(async (request, response) => {
       const propfindBody =
         '<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>';
 
-      const upstream = await fetch(targetUrl, {
+      const upstreamResult = await fetchWithTimeout(targetUrl, {
         method: 'PROPFIND',
         headers: {
           Authorization: nextcloudAuthHeader(),
@@ -6401,6 +6429,14 @@ const server = createServer(async (request, response) => {
         },
         body: propfindBody,
       });
+      if (upstreamResult.error) {
+        send(
+          response,
+          jsonResponse(upstreamResult.error.status, errorEnvelope(upstreamResult.error.code, upstreamResult.error.message)),
+        );
+        return;
+      }
+      const upstream = upstreamResult.response;
 
       if (![200, 207].includes(upstream.status)) {
         send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud list failed (${upstream.status}).`)));
@@ -6550,12 +6586,20 @@ const server = createServer(async (request, response) => {
       }
 
       const targetUrl = nextcloudUrl(root.root_path, relativePath);
-      const upstream = await fetch(targetUrl, {
+      const upstreamResult = await fetchWithTimeout(targetUrl, {
         method: 'DELETE',
         headers: {
           Authorization: nextcloudAuthHeader(),
         },
       });
+      if (upstreamResult.error) {
+        send(
+          response,
+          jsonResponse(upstreamResult.error.status, errorEnvelope(upstreamResult.error.code, upstreamResult.error.message)),
+        );
+        return;
+      }
+      const upstream = upstreamResult.response;
 
       if (![200, 204].includes(upstream.status)) {
         send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud delete failed (${upstream.status}).`)));
@@ -6603,12 +6647,20 @@ const server = createServer(async (request, response) => {
       }
 
       const targetUrl = nextcloudUrl(root.root_path, relativePath);
-      const upstream = await fetch(targetUrl, {
+      const upstreamResult = await fetchWithTimeout(targetUrl, {
         method: 'GET',
         headers: {
           Authorization: nextcloudAuthHeader(),
         },
       });
+      if (upstreamResult.error) {
+        send(
+          response,
+          jsonResponse(upstreamResult.error.status, errorEnvelope(upstreamResult.error.code, upstreamResult.error.message)),
+        );
+        return;
+      }
+      const upstream = upstreamResult.response;
 
       if (!upstream.ok) {
         send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud proxy failed (${upstream.status}).`)));
@@ -6855,6 +6907,7 @@ const server = createServer(async (request, response) => {
               ticket_expires_in_ms: ticket.expires_in_ms,
             },
           }),
+          { 'Cache-Control': 'no-store' },
         ),
       );
       return;
@@ -6881,6 +6934,7 @@ const server = createServer(async (request, response) => {
               ticket_expires_in_ms: ticket.expires_in_ms,
             },
           }),
+          { 'Cache-Control': 'no-store' },
         ),
       );
       return;
@@ -6912,7 +6966,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      send(response, jsonResponse(200, okEnvelope({ ticket: consumed.ticket })));
+      send(response, jsonResponse(200, okEnvelope({ ticket: consumed.ticket }), { 'Cache-Control': 'no-store' }));
       return;
     }
 

@@ -2171,6 +2171,7 @@ const ProjectSpaceWorkspace = ({
         mime_type: file.type || 'application/octet-stream',
         content_base64: base64,
         path: 'Uploads',
+        mutation_context_pane_id: activePane?.pane_id || undefined,
         metadata: {
           scope: 'project',
           attached_entity_type: 'doc',
@@ -2555,6 +2556,7 @@ const ProjectSpaceWorkspace = ({
               mime_type: entry.localFile.type || 'application/octet-stream',
               content_base64: base64,
               path: 'Project Files',
+              mutation_context_pane_id: activePane?.pane_id || undefined,
               metadata: {
                 scope: 'project',
               },
@@ -2649,6 +2651,7 @@ const ProjectSpaceWorkspace = ({
               mime_type: entry.localFile.type || 'application/octet-stream',
               content_base64: base64,
               path: panePath,
+              mutation_context_pane_id: paneIdForUpload,
               metadata: {
                 scope: 'pane',
                 pane_id: paneIdForUpload,
