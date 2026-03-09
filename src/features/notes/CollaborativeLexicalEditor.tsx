@@ -18,6 +18,7 @@ import { HeadingNode, QuoteNode } from '@lexical/rich-text';
 import type { Provider } from '@lexical/yjs';
 import { $createParagraphNode, $createTextNode, $getNodeByKey, $getRoot, $getSelection, $isRangeSelection, $insertNodes } from 'lexical';
 import { Doc } from 'yjs';
+import { IndexeddbPersistence } from 'y-indexeddb';
 import { WebsocketProvider } from 'y-websocket';
 import { editorStateToLexicalSnapshot, normalizeLexicalState } from './lexicalState';
 import { notesLexicalTheme } from './lexicalTheme';
@@ -265,7 +266,10 @@ export const CollaborativeLexicalEditor = ({
   onConnectionStatusChange,
   onPresenceChange,
 }: CollaborativeLexicalEditorProps) => {
-  const providerRef = useRef<WebsocketProvider | null>(null);
+  const providerRef = useRef<{ provider: WebsocketProvider | null; persistence: IndexeddbPersistence | null }>({
+    provider: null,
+    persistence: null,
+  });
 
   const initialConfig = useMemo(
     () => ({
@@ -293,15 +297,34 @@ export const CollaborativeLexicalEditor = ({
         yjsDocMap.set(id, doc);
       }
 
+      // y-indexeddb: local persistence layer — survives navigation, tab close, and browser restart.
+      // Loads before the WebSocket so the document appears immediately on mount.
+      // On reconnect, Yjs sends its state vector to the collab server and receives only the
+      // operations it missed while offline. The WebSocket is the last step in the chain,
+      // not the only persistence mechanism.
+      const persistence = new IndexeddbPersistence(`hub-doc-${id}`, doc);
       const provider = new WebsocketProvider(collaborationSession.websocketUrl, collaborationSession.roomId, doc, {
-        connect: true,
+        connect: false,
         params: {
           ws_ticket: collaborationSession.token,
           doc_id: collaborationSession.roomId,
         },
       });
 
-      providerRef.current = provider;
+      providerRef.current = { provider, persistence };
+      const connectProvider = () => {
+        if (providerRef.current.provider !== provider) {
+          return;
+        }
+        provider.connect();
+      };
+
+      if (persistence.synced) {
+        connectProvider();
+      } else {
+        persistence.once('synced', connectProvider);
+      }
+
       return provider as unknown as Provider;
     };
   }, [collaborationSession]);
@@ -315,7 +338,7 @@ export const CollaborativeLexicalEditor = ({
     let cleanup = () => {};
 
     const attach = () => {
-      const provider = providerRef.current;
+      const { provider, persistence } = providerRef.current;
       if (!provider || cancelled) {
         if (!cancelled) {
           window.setTimeout(attach, 25);
@@ -346,7 +369,8 @@ export const CollaborativeLexicalEditor = ({
         provider.awareness.off('change', handleAwarenessChange);
         provider.disconnect();
         (provider as unknown as { destroy: () => void }).destroy();
-        providerRef.current = null;
+        providerRef.current = { provider: null, persistence: null };
+        void persistence?.destroy();
       };
     };
 

@@ -3366,7 +3366,10 @@ const ProjectSpaceWorkspace = ({
                         </div>
 
                         <div className="mt-2 flex flex-wrap gap-2">
-                          {projectMembers.map((member) => {
+                          {projectMembers
+                            .filter((member) => String(member.role).toLowerCase() !== 'owner'
+                              || pane.members.some((entry) => entry.user_id === member.user_id))
+                            .map((member) => {
                             const selected = pane.members.some((entry) => entry.user_id === member.user_id);
                             return (
                               <label
@@ -3387,7 +3390,7 @@ const ProjectSpaceWorkspace = ({
                                 {member.display_name}
                               </label>
                             );
-                          })}
+                            })}
                         </div>
                       </article>
                     ))}
