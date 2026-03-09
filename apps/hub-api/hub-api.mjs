@@ -1970,7 +1970,10 @@ const createNotification = ({ projectId, userId, reason, entityType, entityId, p
   const notificationId = newId('ntf');
   const createdAt = nowIso();
   const payloadJson = toJson(payload);
-  const normalizedNotificationScope = notificationScope === 'local' ? 'local' : 'network';
+  if (notificationScope !== 'network' && notificationScope !== 'local') {
+    throw new Error(`Unsupported notification scope: ${notificationScope}`);
+  }
+  const normalizedNotificationScope = notificationScope;
   insertNotificationStmt.run(
     notificationId,
     projectId,
@@ -6682,25 +6685,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const doc = paneForDocStmt.get(docId);
-      if (!doc) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found.')));
-        return;
-      }
-
-      const isProjectOwner = normalizeProjectRole(projectMembershipRoleStmt.get(doc.project_id, auth.user.user_id)?.role) === 'owner';
-      const docGate = isProjectOwner
-        ? {
-            doc_id: doc.doc_id,
-            pane_id: doc.pane_id,
-            project_id: doc.project_id,
-            can_edit: true,
-          }
-        : withDocPolicyGate({
-            userId: auth.user.user_id,
-            docId,
-            requiredCapability: 'write',
-          });
+      const docGate = withDocPolicyGate({ userId: auth.user.user_id, docId, requiredCapability: 'write' });
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;

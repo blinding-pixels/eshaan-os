@@ -270,6 +270,7 @@ export const CollaborativeLexicalEditor = ({
     provider: null,
     persistence: null,
   });
+  const providerSyncedRef = useRef(false);
 
   const initialConfig = useMemo(
     () => ({
@@ -360,15 +361,24 @@ export const CollaborativeLexicalEditor = ({
         applyPresence();
       };
 
+      const handleSync = (isSynced: boolean) => {
+        if (isSynced) {
+          providerSyncedRef.current = true;
+        }
+      };
+
       provider.on('status', handleStatus);
+      provider.on('sync', handleSync);
       provider.awareness.on('change', handleAwarenessChange);
       applyPresence();
 
       cleanup = () => {
         provider.off('status', handleStatus);
+        provider.off('sync', handleSync);
         provider.awareness.off('change', handleAwarenessChange);
         provider.disconnect();
         (provider as unknown as { destroy: () => void }).destroy();
+        providerSyncedRef.current = false;
         providerRef.current = { provider: null, persistence: null };
         void persistence?.destroy();
       };
@@ -401,6 +411,7 @@ export const CollaborativeLexicalEditor = ({
             ignoreHistoryMergeTagChange
             ignoreSelectionChange
             onChange={(editorState) => {
+              if (!providerSyncedRef.current) return;
               onDocumentChange(editorStateToLexicalSnapshot(editorState));
             }}
           />
