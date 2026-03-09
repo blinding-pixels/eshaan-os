@@ -362,12 +362,11 @@ export const CollaborativeLexicalEditor = ({
       };
 
       const handleSync = (isSynced: boolean) => {
-        if (isSynced) {
-          providerSyncedRef.current = true;
-        }
+        providerSyncedRef.current = isSynced;
       };
 
       provider.on('status', handleStatus);
+      providerSyncedRef.current = provider.synced;
       provider.on('sync', handleSync);
       provider.awareness.on('change', handleAwarenessChange);
       applyPresence();
@@ -411,7 +410,7 @@ export const CollaborativeLexicalEditor = ({
             ignoreHistoryMergeTagChange
             ignoreSelectionChange
             onChange={(editorState) => {
-              if (!providerSyncedRef.current) return;
+              if (collaborationSession && !providerSyncedRef.current) return;
               onDocumentChange(editorStateToLexicalSnapshot(editorState));
             }}
           />

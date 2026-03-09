@@ -2975,6 +2975,12 @@ const createProjectRoute = withPolicyGate('projects.view', async ({ request, res
   try {
     insertProjectStmt.run(projectId, name, auth.user.user_id, now, now);
     insertProjectMemberStmt.run(projectId, auth.user.user_id, 'owner', now);
+    const defaultCollectionId = newId('col');
+    const defaultCollectionNow = nowIso();
+    db.prepare(`
+      INSERT INTO collections (collection_id, project_id, name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(defaultCollectionId, projectId, 'Tasks', defaultCollectionNow, defaultCollectionNow);
 
     const paneId = newId('pan');
     const docId = newId('doc');
@@ -3459,6 +3465,11 @@ const server = createServer(async (request, response) => {
       });
       if (projectGate.error) {
         send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
+        return;
+      }
+      const callerRole = normalizeProjectRole(projectMembershipRoleStmt.get(projectId, auth.user.user_id)?.role);
+      if (callerRole !== 'owner') {
+        send(response, jsonResponse(403, errorEnvelope('forbidden', 'Only project owners can add members directly. Use the invite flow instead.')));
         return;
       }
 
