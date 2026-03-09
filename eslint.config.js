@@ -44,6 +44,16 @@ export default tseslint.config(
     },
   },
   {
+    files: ['scripts/hub-provenance-regression.test.mjs'],
+    languageOptions: {
+      globals: {
+        Buffer: 'readonly',
+        fetch: 'readonly',
+        Headers: 'readonly',
+      },
+    },
+  },
+  {
     files: ['e2e/workflow/**/*.mjs'],
     languageOptions: {
       globals: {

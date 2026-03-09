@@ -267,43 +267,23 @@ export const QuickThoughtsModuleSkin = ({
   const [announcement, setAnnouncement] = useState('');
   const [draftText, setDraftText] = useState('');
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
-  const [hydratedStorageKey, setHydratedStorageKey] = useState(storageKey);
-  const [isHydrating, setIsHydrating] = useState(false);
-
-  const isStorageReady = hydratedStorageKey === storageKey && !isHydrating;
-  const isInteractive = !readOnly && isStorageReady;
-
-  useEffect(() => {
-    persistStorageKeyRef.current = storageKey;
-    skipNextPersistRef.current = true;
-    setIsHydrating(true);
-    setArchiveOpen(false);
-    setAnnouncement('');
-    setDraftText('');
-    setEditingEntryId(null);
-    setEntries(readEntriesForStorageKey(storageKey, legacyStorageKey));
-    setHydratedStorageKey(storageKey);
-    setIsHydrating(false);
-  }, [legacyStorageKey, storageKey]);
+  const isInteractive = !readOnly;
 
   useEffect(() => {
     if (typeof window === 'undefined') {
       return;
     }
-    if (!isStorageReady) {
-      return;
-    }
     if (skipNextPersistRef.current) {
+      persistStorageKeyRef.current = storageKey;
       skipNextPersistRef.current = false;
       return;
     }
 
-    const lockedStorageKey = persistStorageKeyRef.current;
-    window.localStorage.setItem(lockedStorageKey, JSON.stringify(entries));
-    if (legacyStorageKey && legacyStorageKey !== lockedStorageKey) {
+    window.localStorage.setItem(storageKey, JSON.stringify(entries));
+    if (legacyStorageKey && legacyStorageKey !== storageKey) {
       window.localStorage.removeItem(legacyStorageKey);
     }
-  }, [entries, isStorageReady, legacyStorageKey]);
+  }, [entries, legacyStorageKey, storageKey]);
 
   const liveEntries = useMemo(() => entries.filter((entry) => !entry.archived), [entries]);
   const archivedEntries = useMemo(() => entries.filter((entry) => entry.archived), [entries]);
@@ -438,10 +418,6 @@ export const QuickThoughtsModuleSkin = ({
         readOnly ? (
           <div className="rounded-control border border-border-muted bg-surface px-sm py-sm text-sm text-muted">
             Quick Thoughts are read-only for you in this pane.
-          </div>
-        ) : !isStorageReady ? (
-          <div className="rounded-control border border-border-muted bg-surface px-sm py-sm text-sm text-muted">
-            Loading pane-local thoughts...
           </div>
         ) : (
           <QuickThoughtEditor

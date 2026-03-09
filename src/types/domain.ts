@@ -108,6 +108,9 @@ export interface IntegrationOutcome<T> {
 
 export type GlobalCapability =
   | 'hub.view'
+  | 'hub.tasks.write'
+  | 'hub.notifications.write'
+  | 'hub.live'
   | 'projects.view'
   | 'lessons.view'
   | 'media.view'
@@ -135,7 +138,7 @@ export interface ProjectMembership {
   id: string;
   userId: string;
   projectId: string;
-  role: 'owner' | 'editor' | 'viewer';
+  role: 'owner' | 'member';
   capabilities: ProjectCapability[];
 }
 

@@ -1,5 +1,5 @@
 import { env } from '../lib/env';
-import { authorizeHubLive } from './hubContractApi';
+import { authorizeHubLive, type HubNotification } from './hubContractApi';
 
 export interface HubLiveTaskChangedMessage {
   type: 'task.changed';
@@ -15,7 +15,12 @@ export interface HubLiveReadyMessage {
   user_id: string;
 }
 
-export type HubLiveMessage = HubLiveReadyMessage | HubLiveTaskChangedMessage;
+export interface HubLiveNotificationNewMessage {
+  type: 'notification.new';
+  notification: HubNotification;
+}
+
+export type HubLiveMessage = HubLiveReadyMessage | HubLiveTaskChangedMessage | HubLiveNotificationNewMessage;
 
 const wsUrlWithTicket = (wsTicket: string): string => {
   const url = new URL(env.hubLiveWsUrl, typeof window === 'undefined' ? 'http://localhost' : window.location.origin);
@@ -25,6 +30,9 @@ const wsUrlWithTicket = (wsTicket: string): string => {
 
 const isTaskOriginKind = (value: unknown): value is HubLiveTaskChangedMessage['task']['origin_kind'] =>
   value === 'pane' || value === 'project' || value === 'personal';
+
+const isRecordObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 const isHubLiveMessage = (value: unknown): value is HubLiveMessage => {
   if (!value || typeof value !== 'object') {
@@ -44,6 +52,23 @@ const isHubLiveMessage = (value: unknown): value is HubLiveMessage => {
       typeof taskCandidate.record_id === 'string' &&
       (typeof taskCandidate.project_id === 'string' || taskCandidate.project_id === null) &&
       isTaskOriginKind(taskCandidate.origin_kind)
+    );
+  }
+  if (candidate.type === 'notification.new') {
+    const notification = candidate.notification;
+    if (!isRecordObject(notification)) {
+      return false;
+    }
+    return (
+      typeof notification.notification_id === 'string' &&
+      typeof notification.project_id === 'string' &&
+      typeof notification.user_id === 'string' &&
+      typeof notification.reason === 'string' &&
+      typeof notification.entity_type === 'string' &&
+      typeof notification.entity_id === 'string' &&
+      isRecordObject(notification.payload) &&
+      (typeof notification.read_at === 'string' || notification.read_at === null) &&
+      typeof notification.created_at === 'string'
     );
   }
   return false;

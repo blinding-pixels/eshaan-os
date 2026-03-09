@@ -40,8 +40,6 @@ const reservePort = async () =>
 
 const nowIso = () => new Date().toISOString();
 
-const asText = (value) => (typeof value === 'string' ? value.trim() : '');
-
 const base64Url = (value) => Buffer.from(value).toString('base64url');
 
 const jsonBase64Url = (value) => base64Url(JSON.stringify(value));
@@ -285,7 +283,7 @@ const waitForTaskChangedMessage = async ({ apiBaseUrl, token, trigger }) => {
   return message;
 };
 
-const setupFixture = async ({ apiBaseUrl, ownerToken, readerToken, ownerId, readerId, name }) => {
+const setupFixture = async ({ apiBaseUrl, ownerToken, ownerId, readerId, name }) => {
   const projectResult = await expectOk(apiBaseUrl, ownerToken, '/api/hub/projects', {
     method: 'POST',
     body: JSON.stringify({ name }),
@@ -500,7 +498,6 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
     const fixture = await setupFixture({
       apiBaseUrl,
       ownerToken,
-      readerToken,
       ownerId,
       readerId,
       name: 'Regression Project',
@@ -888,7 +885,6 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
       const membershipFixture = await setupFixture({
         apiBaseUrl,
         ownerToken,
-        readerToken,
         ownerId,
         readerId,
         name: 'Inactive Membership',
@@ -946,7 +942,6 @@ test('hub provenance, notifications, and pane permissions', async (t) => {
       const membershipFixture = await setupFixture({
         apiBaseUrl,
         ownerToken,
-        readerToken,
         ownerId,
         readerId,
         name: 'Member Admin Guard',

@@ -10,6 +10,9 @@ export interface DashboardCardDefinition {
   target: string;
 }
 
+// dashboardCardRegistry is used here as a capability compatibility gate only.
+// It is not the source of truth for what the dashboard renders.
+// Do not add rendering logic that depends on registry contents.
 export const dashboardCardRegistry: DashboardCardDefinition[] = [
   {
     id: 'tasks-today',

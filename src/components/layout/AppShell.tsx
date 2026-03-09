@@ -3,7 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuthz } from '../../context/AuthzContext';
 import { appTabs } from '../../lib/policy';
 import { useProjects } from '../../context/ProjectsContext';
-import { listNotifications, markNotificationRead } from '../../services/hubContractApi';
+import { listNotifications, markNotificationRead, type HubNotification } from '../../services/hubContractApi';
+import { subscribeHubLive } from '../../services/hubLive';
 import { buildNotificationDestinationHref } from '../../lib/hubRoutes';
 
 interface ToolbarNotification {
@@ -12,7 +13,7 @@ interface ToolbarNotification {
   body: string;
   authorInitial: string;
   avatarColor: string;
-  projectId: string | null;
+  projectId: string;
   createdAt: string;
   read: boolean;
   payload: Record<string, unknown>;
@@ -158,6 +159,31 @@ const isTextInputElement = (target: EventTarget | null): boolean => {
   return tagName === 'input' || tagName === 'textarea' || tagName === 'select' || target.isContentEditable;
 };
 
+const toToolbarNotification = (entry: HubNotification): ToolbarNotification => {
+  const payloadMessage =
+    typeof entry.payload?.message === 'string'
+      ? entry.payload.message
+      : `Entity ${entry.entity_type}:${entry.entity_id}`;
+  return {
+    id: entry.notification_id,
+    summary: entry.reason,
+    body: payloadMessage,
+    authorInitial: notificationAuthorInitial(entry.reason, payloadMessage),
+    avatarColor: notificationAvatarColor(`${entry.notification_id}:${entry.reason}`),
+    projectId: entry.project_id,
+    createdAt: entry.created_at,
+    read: Boolean(entry.read_at),
+    payload: entry.payload || {},
+    href: buildNotificationDestinationHref({
+      projectId: entry.project_id,
+      entityType: entry.entity_type,
+      entityId: entry.entity_id,
+      payload: entry.payload || {},
+      fallbackHref: `/projects/${encodeURIComponent(entry.project_id)}/work`,
+    }),
+  };
+};
+
 export const AppShell = ({ children }: { children: ReactNode }) => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -196,30 +222,7 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
 
     try {
       const next = await listNotifications(accessToken);
-      return next.map((entry) => {
-        const payloadMessage =
-          typeof entry.payload?.message === 'string'
-            ? entry.payload.message
-            : `Entity ${entry.entity_type}:${entry.entity_id}`;
-        return {
-          id: entry.notification_id,
-          summary: entry.reason,
-          body: payloadMessage,
-          authorInitial: notificationAuthorInitial(entry.reason, payloadMessage),
-          avatarColor: notificationAvatarColor(`${entry.notification_id}:${entry.reason}`),
-          projectId: entry.project_id || null,
-          createdAt: entry.created_at,
-          read: Boolean(entry.read_at),
-          payload: entry.payload || {},
-          href: buildNotificationDestinationHref({
-            projectId: entry.project_id || null,
-            entityType: entry.entity_type,
-            entityId: entry.entity_id,
-            payload: entry.payload || {},
-            fallbackHref: entry.project_id ? `/projects/${encodeURIComponent(entry.project_id)}/work` : '/projects',
-          }),
-        };
-      });
+      return next.map(toToolbarNotification);
     } catch {
       // best-effort toolbar data
       return null;
@@ -247,6 +250,25 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
       window.clearInterval(timer);
     };
   }, [refreshNotifications]);
+
+  useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+    return subscribeHubLive(accessToken, (message) => {
+      if (message.type !== 'notification.new') {
+        return;
+      }
+      const nextNotification = toToolbarNotification(message.notification);
+      setNotifications((current) => {
+        const existingIndex = current.findIndex((notification) => notification.id === nextNotification.id);
+        if (existingIndex >= 0) {
+          return current.map((notification, index) => (index === existingIndex ? nextNotification : notification));
+        }
+        return [nextNotification, ...current];
+      });
+    });
+  }, [accessToken]);
 
   const closeQuickNav = useCallback(() => {
     setQuickNavOpen(false);
@@ -386,12 +408,11 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
       return;
     }
 
-    setNotifications((current) =>
-      current.map((notification) => (notification.id === notificationId ? { ...notification, read: true } : notification)),
-    );
-
     try {
       await markNotificationRead(accessToken, notificationId);
+      setNotifications((current) =>
+        current.map((notification) => (notification.id === notificationId ? { ...notification, read: true } : notification)),
+      );
     } catch {
       const restored = await refreshNotifications();
       if (restored) {
@@ -400,32 +421,12 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const onMarkAllRead = async () => {
-    if (!accessToken) {
-      return;
-    }
-
-    const unreadIds = notifications.filter((notification) => !notification.read).map((notification) => notification.id);
-    if (unreadIds.length === 0) {
-      return;
-    }
-
-    setNotifications((current) => current.map((notification) => ({ ...notification, read: true })));
-
-    try {
-      await Promise.all(unreadIds.map((id) => markNotificationRead(accessToken, id)));
-    } catch {
-      const restored = await refreshNotifications();
-      if (restored) {
-        setNotifications(restored);
-      }
-    }
-  };
-
-  const onNavigateNotification = (notification: ToolbarNotification) => {
-    void onMarkNotificationRead(notification.id);
+  const onNavigateNotification = async (notification: ToolbarNotification) => {
     navigate(notification.href);
     setNotificationsOpen(false);
+    if (!notification.read) {
+      await onMarkNotificationRead(notification.id);
+    }
   };
 
   const navigateToCapture = (intent: string | null) => {
@@ -461,12 +462,6 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
 
   const onQuickAddContextual = (type: string) => {
     navigateToCapture(type === 'inbox' ? null : type);
-  };
-
-  const onAddNotificationToReminders = (notificationId: string) => {
-    setNotificationsOpen(false);
-    navigateToCapture('reminder');
-    void onMarkNotificationRead(notificationId);
   };
 
   const accountInitials = sessionInitials(sessionSummary.name, sessionSummary.email, sessionSummary.userId);
@@ -721,18 +716,6 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
                     </option>
                   ))}
                 </select>
-
-                {unreadNotifications > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void onMarkAllRead();
-                    }}
-                    className="text-xs text-muted underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                  >
-                    Mark all read
-                  </button>
-                ) : null}
               </div>
 
               <ul className="max-h-[420px] list-none overflow-y-auto p-0">
@@ -774,37 +757,19 @@ export const AppShell = ({ children }: { children: ReactNode }) => {
                           {relativeTimeLabel(notification.createdAt)}
                         </span>
 
-                        <div className="flex gap-[2px] opacity-100 transition-opacity">
+                        <div className="flex">
                           <button
                             type="button"
-                            aria-label="Mark as read"
-                            onClick={() => {
-                              void onMarkNotificationRead(notification.id);
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              event.preventDefault();
                             }}
-                            className="flex h-7 w-7 items-center justify-center rounded-control text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                            aria-disabled="true"
+                            aria-label="Add to reminders. Coming soon."
+                            title="Coming soon."
+                            className="cursor-not-allowed rounded-control border border-border-muted px-2 py-1 text-xs text-muted opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                           >
-                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                              <path
-                                d="M2 7l4 4 6-6"
-                                stroke="currentColor"
-                                strokeWidth="1.5"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                            </svg>
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Add to reminders"
-                            onClick={() => {
-                              onAddNotificationToReminders(notification.id);
-                            }}
-                            className="flex h-7 w-7 items-center justify-center rounded-control text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                          >
-                            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                              <path d="M7 1v2M7 11v2M1 7h2m8 0h2" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-                              <circle cx="7" cy="7" r="2.5" stroke="currentColor" strokeWidth="1.25" />
-                            </svg>
+                            Add to reminders
                           </button>
                         </div>
                       </div>

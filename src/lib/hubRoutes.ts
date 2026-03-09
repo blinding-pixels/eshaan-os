@@ -3,6 +3,14 @@ import type { HubHomeEvent, HubSourcePaneContext, HubTaskSummary } from '../serv
 const asText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const encodePathSegment = (value: string): string => encodeURIComponent(value);
 
+const rebuildProjectFallbackHref = (fallbackHref: string, projectId: string): string => {
+  const match = fallbackHref.match(/^\/projects\/[^/]+(\/.*)?$/);
+  if (!match) {
+    return fallbackHref;
+  }
+  return `/projects/${encodePathSegment(projectId)}${match[1] || ''}`;
+};
+
 const paneContextFromPayload = (payload: Record<string, unknown> | null | undefined): HubSourcePaneContext | null => {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return null;
@@ -46,14 +54,19 @@ export const buildPaneContextHref = ({
   return `/projects/${encodePathSegment(projectId)}/work/${encodePathSegment(sourcePane.pane_id)}${query ? `?${query}` : ''}`;
 };
 
+const buildPersonalTaskHref = (recordId: string): string =>
+  `/projects?intent=open&task_id=${encodePathSegment(recordId)}`;
+
 export const buildTaskDestinationHref = (task: HubTaskSummary): string =>
   task.origin_kind === 'personal'
-    ? `/projects?task_id=${encodePathSegment(task.record_id)}`
-    : buildPaneContextHref({
-        projectId: task.project_id,
-        sourcePane: task.source_pane,
-        fallbackHref: `/projects/${encodePathSegment(task.project_id)}/work`,
-      });
+    ? buildPersonalTaskHref(task.record_id)
+    : task.project_id
+      ? buildPaneContextHref({
+          projectId: task.project_id,
+          sourcePane: task.source_pane,
+          fallbackHref: `/projects/${encodePathSegment(task.project_id)}/work`,
+        })
+      : '/projects';
 
 export const buildEventDestinationHref = (event: HubHomeEvent): string =>
   buildPaneContextHref({
@@ -69,22 +82,24 @@ export const buildNotificationDestinationHref = ({
   payload,
   fallbackHref,
 }: {
-  projectId: string | null;
+  projectId: string;
   entityType?: string | null;
   entityId?: string | null;
   payload: Record<string, unknown> | null | undefined;
   fallbackHref: string;
 }): string => {
   if (asText(payload?.origin_kind) === 'personal' && entityType === 'record' && entityId) {
-    return `/projects?task_id=${encodePathSegment(entityId)}`;
+    return buildPersonalTaskHref(entityId);
   }
-  if (!projectId) {
+  const destinationProjectId = asText(payload?.source_project_id) || projectId;
+  if (!destinationProjectId) {
     return fallbackHref;
   }
+  const destinationFallbackHref = rebuildProjectFallbackHref(fallbackHref, destinationProjectId);
   return buildPaneContextHref({
-    projectId,
+    projectId: destinationProjectId,
     sourcePane: paneContextFromPayload(payload),
-    fallbackHref,
+    fallbackHref: destinationFallbackHref,
     focusNodeKey: sourceNodeKeyFromPayload(payload),
   });
 };

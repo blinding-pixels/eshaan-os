@@ -11,31 +11,10 @@ export interface AppTab {
   capability: GlobalCapability;
 }
 
-export interface ProjectTab {
-  id: 'overview' | 'work' | 'tools';
-  label: string;
-  capability: ProjectCapability;
-}
-
 export const appTabs: AppTab[] = [
   { to: '/', label: 'Hub', capability: 'hub.view' },
   { to: '/projects', label: 'Projects', capability: 'projects.view' },
 ];
-
-export const projectTabs: ProjectTab[] = [
-  { id: 'overview', label: 'Overview', capability: 'project.view' },
-  { id: 'work', label: 'Work', capability: 'project.view' },
-  { id: 'tools', label: 'Tools', capability: 'project.view' },
-];
-
-export type LegacyProjectTabId = 'activity' | 'notes' | 'files' | 'automations';
-
-export const legacyProjectTabMap: Record<LegacyProjectTabId, ProjectTab['id']> = {
-  activity: 'overview',
-  notes: 'work',
-  files: 'work',
-  automations: 'tools',
-};
 
 export const hasGlobalCapability = (
   globalCapabilities: GlobalCapability[],

@@ -26,14 +26,12 @@ import {
   listCollectionFields,
   listCollections,
   listComments,
-  listNotifications,
   listPanes,
   listProjectMembers,
   listProjectTasks,
   listTrackedFiles,
   listTimeline,
   listViews,
-  markNotificationRead,
   materializeMentions,
   postDocPresence,
   queryCalendar,
@@ -50,7 +48,6 @@ import {
   type HubCollectionField,
   type HubCollection,
   type HubMentionTarget,
-  type HubNotification,
   type HubPaneSummary,
   type HubProject,
   type HubProjectMember,
@@ -62,7 +59,7 @@ import {
 import { useAuthz } from '../context/AuthzContext';
 import { useProjects } from '../context/ProjectsContext';
 import { env } from '../lib/env';
-import { buildNotificationDestinationHref, buildPaneContextHref } from '../lib/hubRoutes';
+import { buildPaneContextHref } from '../lib/hubRoutes';
 import { subscribeHubLive } from '../services/hubLive';
 import { AccessDeniedView } from '../components/auth/AccessDeniedView';
 import {
@@ -420,7 +417,10 @@ const readFocusNodeKeyFromSearchParams = (params: URLSearchParams): string | nul
   return trimmed.length > 0 ? trimmed : null;
 };
 
-const paneCanEditForUser = (pane: HubPaneSummary | null | undefined, _userId: string): boolean => pane?.can_edit === true;
+const paneCanEditForUser = (pane: HubPaneSummary | null | undefined, userId: string): boolean => {
+  void userId;
+  return pane?.can_edit === true;
+};
 
 function readOverviewView(searchParams: URLSearchParams): OverviewView {
   const value = searchParams.get('view');
@@ -849,7 +849,6 @@ const ProjectSpaceWorkspace = ({
   const [focusedWorkViewLoading, setFocusedWorkViewLoading] = useState(false);
   const [focusedWorkViewError, setFocusedWorkViewError] = useState<string | null>(null);
 
-  const [notifications, setNotifications] = useState<HubNotification[]>([]);
   const [assetRoots, setAssetRoots] = useState<
     Array<{
       asset_root_id: string;
@@ -1180,13 +1179,11 @@ const ProjectSpaceWorkspace = ({
   }, [accessToken, activePaneDocId, project.project_id]);
 
   const refreshToolsData = useCallback(async () => {
-    const [nextNotifications, nextAssetRoots, nextAutomationRules, nextAutomationRuns] = await Promise.all([
-      listNotifications(accessToken),
+    const [nextAssetRoots, nextAutomationRules, nextAutomationRuns] = await Promise.all([
       listAssetRoots(accessToken, project.project_id),
       listAutomationRules(accessToken, project.project_id),
       listAutomationRuns(accessToken, project.project_id),
     ]);
-    setNotifications(nextNotifications);
     setAssetRoots(nextAssetRoots);
     setAutomationRules(nextAutomationRules);
     setAutomationRuns(nextAutomationRuns);
@@ -1817,8 +1814,6 @@ const ProjectSpaceWorkspace = ({
     setInspectorRecord(refreshed);
     const backlinks = await listBacklinks(accessToken, project.project_id, 'record', inspectorRecord.record_id);
     setInspectorBacklinks(backlinks);
-    const nextTools = await listNotifications(accessToken);
-    setNotifications(nextTools);
   };
 
   const onAddRelation = async (payload: { to_record_id: string; via_field_id: string }) => {
@@ -2246,30 +2241,6 @@ const ProjectSpaceWorkspace = ({
   const onResolveDocComment = async (commentId: string, nextStatus: 'open' | 'resolved') => {
     await setCommentStatus(accessToken, commentId, nextStatus);
     await refreshDocComments();
-  };
-
-  const onOpenNotification = (notification: (typeof notifications)[number]) => {
-    const destination = buildNotificationDestinationHref({
-      projectId: notification.project_id || null,
-      entityType: notification.entity_type,
-      entityId: notification.entity_id,
-      payload: notification.payload || {},
-      fallbackHref: notification.project_id ? `/projects/${encodeURIComponent(notification.project_id)}/work` : '/projects',
-    });
-    const hasPaneDestination = destination.includes('/work/');
-    const routesToHubTask = destination.startsWith('/projects?task_id=');
-    const matchesCurrentProject = notification.project_id === project.project_id;
-    if (notification.entity_type === 'record' && matchesCurrentProject && !hasPaneDestination && !routesToHubTask) {
-      void openInspector(notification.entity_id);
-      return;
-    }
-    navigate(destination);
-  };
-
-  const onMarkNotificationRead = async (notificationId: string) => {
-    await markNotificationRead(accessToken, notificationId);
-    const nextNotifications = await listNotifications(accessToken);
-    setNotifications(nextNotifications);
   };
 
   const onAddAssetRoot = async (event: FormEvent<HTMLFormElement>) => {
@@ -2863,7 +2834,7 @@ const ProjectSpaceWorkspace = ({
           viewId,
           {
             ...data,
-            loading: kanbanLoading || data.loading,
+            loading: kanbanLoading || Boolean(data.loading),
           },
         ]),
       ),
@@ -2885,16 +2856,6 @@ const ProjectSpaceWorkspace = ({
       }, { replace: true });
     }
   }, [activeTab, overviewKanbanViewId, overviewView, setSearchParams]);
-  const allTableRecords = useMemo(() => {
-    const byId = new Map<string, HubRecordSummary>();
-    for (const data of Object.values(tableViewRuntimeDataById)) {
-      for (const record of data.records) {
-        byId.set(record.record_id, record);
-      }
-    }
-    return [...byId.values()];
-  }, [tableViewRuntimeDataById]);
-
   const workViewModuleRuntime = useMemo<WorkViewModuleRuntime>(
     () => ({
       table: {
@@ -3735,44 +3696,6 @@ const ProjectSpaceWorkspace = ({
       {activeTab === 'tools' ? (
         <section className="space-y-4">
           <article className="rounded-panel border border-subtle bg-elevated p-4">
-            <h2 className="heading-3 text-primary">Notifications Center</h2>
-            <ul className="mt-3 space-y-2">
-              {notifications.map((notification) => (
-                <li key={notification.notification_id} className="rounded-panel border border-border-muted p-3">
-                  <p className="text-sm text-text">
-                    <span className="font-semibold text-primary">{notification.reason}</span>{' '}
-                    {typeof notification.payload?.message === 'string'
-                      ? notification.payload.message
-                      : `Entity ${notification.entity_type}:${notification.entity_id}`}
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                      onClick={() => onOpenNotification(notification)}
-                    >
-                      {typeof notification.payload?.source_pane_id === 'string' && notification.payload.source_pane_id.trim()
-                        ? 'Open source pane'
-                        : notification.entity_type === 'record'
-                          ? 'Open record'
-                          : 'Open notification'}
-                    </button>
-                    {!notification.read_at ? (
-                      <button
-                        type="button"
-                        className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                        onClick={() => void onMarkNotificationRead(notification.notification_id)}
-                      >
-                        Mark read
-                      </button>
-                    ) : null}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </article>
-
-          <article className="rounded-panel border border-subtle bg-elevated p-4">
             <h2 className="heading-3 text-primary">Asset Library Roots</h2>
             <form className="mt-2 flex flex-wrap gap-2" onSubmit={onAddAssetRoot}>
               <input
@@ -3874,7 +3797,7 @@ const ProjectSpaceWorkspace = ({
                 {!inspectorMutationPaneCanEdit ? (
                   <p className="mt-2 text-xs text-muted">
                     {inspectorMutationPane?.pane_id
-                      ? `Opened in read-only pane ${inspectorMutationPane.pane_name || inspectorMutationPane.pane_id}.`
+                      ? `Opened in read-only pane ${inspectorMutationPane.name || inspectorMutationPane.pane_id}.`
                       : 'Opened outside a pane edit context.'}{' '}
                     You can review this record and add comments, but only pane editors can change fields, attachments, or relations.
                   </p>
