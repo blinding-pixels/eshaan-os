@@ -48,7 +48,7 @@ export const buildPaneContextHref = ({
 
 export const buildTaskDestinationHref = (task: HubTaskSummary): string =>
   task.origin_kind === 'personal'
-    ? `/projects?task_id=${encodePathSegment(task.record_id)}`
+    ? `/projects?intent=open&task_id=${encodePathSegment(task.record_id)}`
     : task.project_id
       ? buildPaneContextHref({
           projectId: task.project_id,
@@ -78,7 +78,7 @@ export const buildNotificationDestinationHref = ({
   fallbackHref: string;
 }): string => {
   if (asText(payload?.origin_kind) === 'personal' && entityType === 'record' && entityId) {
-    return `/projects?task_id=${encodePathSegment(entityId)}`;
+    return `/projects?intent=open&task_id=${encodePathSegment(entityId)}`;
   }
   const destinationProjectId = asText(payload?.source_project_id) || projectId;
   if (!destinationProjectId) {

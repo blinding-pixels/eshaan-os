@@ -150,7 +150,7 @@ export interface HubRecordSummary {
   title: string;
   fields: Record<string, unknown>;
   updated_at: string;
-  source_pane?: HubSourcePaneContext | null;
+  source_pane: HubSourcePaneContext | null;
 }
 
 export interface HubRecordDetail {
@@ -160,7 +160,7 @@ export interface HubRecordDetail {
   title: string;
   origin_kind?: 'pane' | 'project' | 'personal' | null;
   source_view_id?: string | null;
-  source_pane?: HubSourcePaneContext | null;
+  source_pane: HubSourcePaneContext | null;
   schema: {
     collection_id: string;
     name: string;
@@ -328,6 +328,16 @@ const normalizeSourcePane = (sourcePane: HubSourcePaneContext | null | undefined
     doc_id: sourcePane.doc_id ?? null,
   };
 };
+
+const normalizeRecordSummary = (record: HubRecordSummary): HubRecordSummary => ({
+  ...record,
+  source_pane: normalizeSourcePane(record.source_pane),
+});
+
+const normalizeRecordDetail = (record: HubRecordDetail): HubRecordDetail => ({
+  ...record,
+  source_pane: normalizeSourcePane(record.source_pane),
+});
 
 export const hubRequest = async <T>(
   accessToken: string,
@@ -615,7 +625,7 @@ export const updateRecord = async (
     method: 'PATCH',
     body: JSON.stringify(payload),
   });
-  return data.record;
+  return normalizeRecordDetail(data.record);
 };
 
 export const getRecordDetail = async (
@@ -627,7 +637,7 @@ export const getRecordDetail = async (
     method: 'GET',
     signal: options?.signal,
   });
-  return data.record;
+  return normalizeRecordDetail(data.record);
 };
 
 export const setRecordValues = async (
@@ -808,7 +818,7 @@ export const queryView = async (
   next_cursor: string | null;
   view: HubView;
 }> => {
-  return hubRequest<{
+  const data = await hubRequest<{
     schema: { collection_id: string; name: string; fields: HubCollectionField[] } | null;
     records: HubRecordSummary[];
     next_cursor: string | null;
@@ -817,6 +827,10 @@ export const queryView = async (
     method: 'POST',
     body: JSON.stringify(payload),
   });
+  return {
+    ...data,
+    records: data.records.map(normalizeRecordSummary),
+  };
 };
 
 export const createEventFromNlp = async (
@@ -836,7 +850,7 @@ export const createEventFromNlp = async (
     recurrence_rule?: Record<string, unknown>;
   },
 ): Promise<{ record: HubRecordDetail }> => {
-  return hubRequest<{ record: HubRecordDetail }>(
+  const data = await hubRequest<{ record: HubRecordDetail }>(
     accessToken,
     `/api/hub/projects/${encodeURIComponent(projectId)}/events/from-nlp`,
     {
@@ -844,6 +858,9 @@ export const createEventFromNlp = async (
       body: JSON.stringify(payload),
     },
   );
+  return {
+    record: normalizeRecordDetail(data.record),
+  };
 };
 
 export const queryCalendar = async (

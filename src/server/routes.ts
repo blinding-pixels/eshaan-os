@@ -5,9 +5,9 @@ export const serverRouteContracts = {
   getSession: withPolicyGate('hub.view', async () => undefined),
   getHome: withPolicyGate('hub.view', async () => undefined),
   getTasks: withPolicyGate('hub.view', async () => undefined),
-  createTask: withPolicyGate('hub.write', async () => undefined),
+  createTask: withPolicyGate('hub.create', async () => undefined),
   listProjects: withPolicyGate('projects.view', async () => undefined),
   listNotifications: withPolicyGate('hub.view', async () => undefined),
-  authorizeHubLive: withPolicyGate('hub.write', async () => undefined),
-  markNotificationRead: withPolicyGate('hub.write', async () => undefined),
+  authorizeHubLive: withPolicyGate('hub.connect', async () => undefined),
+  markNotificationRead: withPolicyGate('hub.edit', async () => undefined),
 };

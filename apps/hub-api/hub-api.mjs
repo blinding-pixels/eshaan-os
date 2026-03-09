@@ -354,8 +354,8 @@ const collaboratorProjectCapabilities = Object.freeze([
 ]);
 const viewerProjectCapabilities = Object.freeze(['project.view', 'project.activity.view', 'project.notes.view', 'project.files.view']);
 const globalCapabilitiesBySessionRole = Object.freeze({
-  Owner: Object.freeze(['hub.view', 'hub.write', 'projects.view', 'services.external.view']),
-  Collaborator: Object.freeze(['hub.view', 'hub.write', 'projects.view']),
+  Owner: Object.freeze(['hub.view', 'hub.create', 'hub.edit', 'hub.connect', 'projects.view', 'services.external.view']),
+  Collaborator: Object.freeze(['hub.view', 'hub.create', 'hub.edit', 'hub.connect', 'projects.view']),
   Viewer: Object.freeze([]),
 });
 const sessionRolePriority = Object.freeze({
@@ -2867,7 +2867,7 @@ const listNotificationsRoute = withPolicyGate('hub.view', async ({ response, req
   send(response, jsonResponse(200, okEnvelope({ notifications })));
 });
 
-const markNotificationReadRoute = withPolicyGate('hub.write', async ({ response, auth, params }) => {
+const markNotificationReadRoute = withPolicyGate('hub.edit', async ({ response, auth, params }) => {
   const notificationId = asText(params?.notificationId);
   const existing = notificationByIdStmt.get(notificationId);
   if (!existing || existing.user_id !== auth.user.user_id) {
@@ -2880,7 +2880,7 @@ const markNotificationReadRoute = withPolicyGate('hub.write', async ({ response,
   send(response, jsonResponse(200, okEnvelope({ notification: notificationRecord(refreshed) })));
 });
 
-const authorizeHubLiveRoute = withPolicyGate('hub.write', async ({ response, auth }) => {
+const authorizeHubLiveRoute = withPolicyGate('hub.connect', async ({ response, auth }) => {
   const ticket = issueHubLiveTicket({
     userId: auth.user.user_id,
   });
@@ -3001,7 +3001,7 @@ const getHubTasksRoute = withPolicyGate('hub.view', async ({ response, requestUr
   send(response, jsonResponse(200, okEnvelope({ tasks: page, next_cursor: nextCursor })));
 });
 
-const createHubTaskRoute = withPolicyGate('hub.write', async ({ response, request, auth }) => {
+const createHubTaskRoute = withPolicyGate('hub.create', async ({ response, request, auth }) => {
   let body;
   try {
     body = await parseBody(request);

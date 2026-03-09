@@ -108,7 +108,9 @@ export interface IntegrationOutcome<T> {
 
 export type GlobalCapability =
   | 'hub.view'
-  | 'hub.write'
+  | 'hub.create'
+  | 'hub.edit'
+  | 'hub.connect'
   | 'projects.view'
   | 'lessons.view'
   | 'media.view'

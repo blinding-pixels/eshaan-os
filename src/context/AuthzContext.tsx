@@ -364,7 +364,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
           // no-op
         }
         const keycloak = getKeycloak();
-        if (!keycloak) {
+        if (devAuthMode || !keycloak) {
           setSignedIn(false);
           setDevAuthMode(false);
           setSessionSummary(emptySessionSummary);

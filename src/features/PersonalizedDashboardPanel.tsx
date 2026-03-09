@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { dashboardCardRegistry } from '../lib/dashboardCards';
 import { buildEventDestinationHref, buildTaskDestinationHref } from '../lib/hubRoutes';
 import type { ProjectRecord, SessionSummary } from '../types/domain';
@@ -10,7 +10,7 @@ type HubTask = HubHomeData['tasks'][number];
 type HubEvent = HubHomeData['events'][number];
 type HubDashboardView = 'daily-brief' | 'project-lens' | 'stream';
 type StreamSort = 'due' | 'updated';
-type StreamTypeFilter = 'all' | 'tasks' | 'events' | 'files';
+type StreamTypeFilter = 'all' | 'tasks' | 'events';
 type DailyBucket = 'today' | 'next-7-days' | 'later';
 
 type HubDashboardItem =
@@ -44,7 +44,7 @@ type HubDashboardItem =
     };
 
 const VIEW_ORDER: HubDashboardView[] = ['daily-brief', 'project-lens', 'stream'];
-const STREAM_FILTERS: StreamTypeFilter[] = ['all', 'tasks', 'events', 'files'];
+const STREAM_FILTERS: StreamTypeFilter[] = ['all', 'tasks', 'events'];
 
 const viewLabels: Record<HubDashboardView, string> = {
   'daily-brief': 'Daily Brief',
@@ -56,7 +56,6 @@ const streamFilterLabels: Record<StreamTypeFilter, string> = {
   all: 'All',
   tasks: 'Tasks',
   events: 'Events',
-  files: 'Files',
 };
 
 const bucketLabels: Record<DailyBucket, string> = {
@@ -411,19 +410,6 @@ const StreamView = ({
   const [sortMode, setSortMode] = useState<StreamSort>('due');
   const [typeFilter, setTypeFilter] = useState<StreamTypeFilter>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
-  const [filesFilterNotice, setFilesFilterNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!filesFilterNotice) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setFilesFilterNotice(null);
-    }, 2200);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [filesFilterNotice]);
 
   const filteredItems = useMemo(() => {
     let next = items;
@@ -446,34 +432,13 @@ const StreamView = ({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           {STREAM_FILTERS.map((filter) => (
-            filter === 'files' ? (
-              <span
-                key={filter}
-                className="inline-flex items-center gap-1 rounded-control border border-subtle bg-surface px-2 py-1 text-xs font-semibold opacity-60"
-              >
-                <button
-                  type="button"
-                  aria-disabled="true"
-                  aria-label="Files filter. Coming soon."
-                  title="Coming soon."
-                  className="cursor-not-allowed rounded-control px-0.5 text-current"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    setFilesFilterNotice('Files filter coming soon.');
-                  }}
-                >
-                  {streamFilterLabels[filter]}
-                </button>
-              </span>
-            ) : (
-              <FilterChip
-                key={filter}
-                selected={typeFilter === filter}
-                onClick={() => setTypeFilter(filter)}
-              >
-                {streamFilterLabels[filter]}
-              </FilterChip>
-            )
+            <FilterChip
+              key={filter}
+              selected={typeFilter === filter}
+              onClick={() => setTypeFilter(filter)}
+            >
+              {streamFilterLabels[filter]}
+            </FilterChip>
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -502,12 +467,6 @@ const StreamView = ({
           />
         </div>
       </div>
-
-      {filesFilterNotice ? (
-        <p className="text-sm text-muted" role="status" aria-live="polite">
-          {filesFilterNotice}
-        </p>
-      ) : null}
 
       {filteredItems.length === 0 ? (
         <p className="rounded-panel border border-border-muted bg-surface px-4 py-10 text-center text-sm text-muted">Nothing here.</p>

@@ -73,6 +73,7 @@ export const ProjectsPage = () => {
   const [selectedHubRecordLoading, setSelectedHubRecordLoading] = useState(false);
   const [selectedHubRecordError, setSelectedHubRecordError] = useState<string | null>(null);
   const selectedRecordAbortControllerRef = useRef<AbortController | null>(null);
+  const selectedRecordRequestIdRef = useRef(0);
 
   const lastOpenedProjectId = safeGetLastProjectId();
   const lastOpenedProject = useMemo(
@@ -144,6 +145,8 @@ export const ProjectsPage = () => {
     async (recordId: string | null) => {
       selectedRecordAbortControllerRef.current?.abort();
       selectedRecordAbortControllerRef.current = null;
+      const requestId = selectedRecordRequestIdRef.current + 1;
+      selectedRecordRequestIdRef.current = requestId;
 
       if (!accessToken || !recordId) {
         setSelectedHubRecord(null);
@@ -161,19 +164,27 @@ export const ProjectsPage = () => {
         const record = await getRecordDetail(accessToken, recordId, {
           signal: controller.signal,
         });
-        if (controller.signal.aborted || selectedRecordAbortControllerRef.current !== controller) {
+        if (
+          controller.signal.aborted
+          || selectedRecordAbortControllerRef.current !== controller
+          || selectedRecordRequestIdRef.current !== requestId
+        ) {
           return;
         }
         setSelectedHubRecord(record);
         setSelectedHubRecordError(null);
       } catch (error) {
-        if (controller.signal.aborted || selectedRecordAbortControllerRef.current !== controller) {
+        if (
+          controller.signal.aborted
+          || selectedRecordAbortControllerRef.current !== controller
+          || selectedRecordRequestIdRef.current !== requestId
+        ) {
           return;
         }
         setSelectedHubRecord(null);
         setSelectedHubRecordError(error instanceof Error ? error.message : 'Failed to load record.');
       } finally {
-        if (selectedRecordAbortControllerRef.current === controller) {
+        if (selectedRecordAbortControllerRef.current === controller && selectedRecordRequestIdRef.current === requestId) {
           selectedRecordAbortControllerRef.current = null;
           setSelectedHubRecordLoading(false);
         }
@@ -185,6 +196,7 @@ export const ProjectsPage = () => {
   useEffect(() => () => {
     selectedRecordAbortControllerRef.current?.abort();
     selectedRecordAbortControllerRef.current = null;
+    selectedRecordRequestIdRef.current += 1;
   }, []);
 
   useEffect(() => {
@@ -264,6 +276,7 @@ export const ProjectsPage = () => {
   const onCloseSelectedRecord = useCallback(() => {
     selectedRecordAbortControllerRef.current?.abort();
     selectedRecordAbortControllerRef.current = null;
+    selectedRecordRequestIdRef.current += 1;
     setSelectedHubRecordId(null);
     setSelectedHubRecord(null);
     setSelectedHubRecordError(null);
