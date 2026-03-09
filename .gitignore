@@ -9,6 +9,7 @@ npm-debug.log*
 .env
 .env.*
 !/.env.example
+!/.env.production
 .env.hub.live.local
 
 # Keys and certificates
