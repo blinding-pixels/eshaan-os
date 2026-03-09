@@ -3,6 +3,14 @@ import type { HubHomeEvent, HubSourcePaneContext, HubTaskSummary } from '../serv
 const asText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const encodePathSegment = (value: string): string => encodeURIComponent(value);
 
+const rebuildProjectFallbackHref = (fallbackHref: string, projectId: string): string => {
+  const match = fallbackHref.match(/^\/projects\/[^/]+(\/.*)?$/);
+  if (!match) {
+    return fallbackHref;
+  }
+  return `/projects/${encodePathSegment(projectId)}${match[1] || ''}`;
+};
+
 const paneContextFromPayload = (payload: Record<string, unknown> | null | undefined): HubSourcePaneContext | null => {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return null;
@@ -87,10 +95,11 @@ export const buildNotificationDestinationHref = ({
   if (!destinationProjectId) {
     return fallbackHref;
   }
+  const destinationFallbackHref = rebuildProjectFallbackHref(fallbackHref, destinationProjectId);
   return buildPaneContextHref({
     projectId: destinationProjectId,
     sourcePane: paneContextFromPayload(payload),
-    fallbackHref,
+    fallbackHref: destinationFallbackHref,
     focusNodeKey: sourceNodeKeyFromPayload(payload),
   });
 };
