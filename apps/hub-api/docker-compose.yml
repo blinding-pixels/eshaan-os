@@ -16,11 +16,11 @@ services:
       - traefik.http.middlewares.redirect-to-https-hub-api.redirectscheme.scheme=https
       - traefik.http.middlewares.gzip-hub-api.compress=true
       - traefik.http.routers.http-hub-api-eshaan.entrypoints=http
-      - traefik.http.routers.http-hub-api-eshaan.rule=(Host(`eshaansood.org`) || Host(`www.eshaansood.org`)) && (PathPrefix(`/api/postmark`) || PathPrefix(`/api/hub`))
+      - traefik.http.routers.http-hub-api-eshaan.rule=(Host(`api.eshaansood.org`) && PathPrefix(`/`)) || ((Host(`eshaansood.org`) || Host(`www.eshaansood.org`)) && (PathPrefix(`/api/postmark`) || PathPrefix(`/api/hub`)))
       - traefik.http.routers.http-hub-api-eshaan.middlewares=redirect-to-https-hub-api
       - traefik.http.routers.http-hub-api-eshaan.priority=400
       - traefik.http.routers.https-hub-api-eshaan.entrypoints=https
-      - traefik.http.routers.https-hub-api-eshaan.rule=(Host(`eshaansood.org`) || Host(`www.eshaansood.org`)) && (PathPrefix(`/api/postmark`) || PathPrefix(`/api/hub`))
+      - traefik.http.routers.https-hub-api-eshaan.rule=(Host(`api.eshaansood.org`) && PathPrefix(`/`)) || ((Host(`eshaansood.org`) || Host(`www.eshaansood.org`)) && (PathPrefix(`/api/postmark`) || PathPrefix(`/api/hub`)))
       - traefik.http.routers.https-hub-api-eshaan.middlewares=gzip-hub-api
       - traefik.http.routers.https-hub-api-eshaan.tls=true
       - traefik.http.routers.https-hub-api-eshaan.tls.certresolver=letsencrypt

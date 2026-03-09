@@ -6,6 +6,7 @@ import {
   addProjectMember,
   attachFile,
   authorizeCollabDoc,
+  createProjectInvite,
   createAssetRoot,
   createAutomationRule,
   createComment,
@@ -764,6 +765,8 @@ const ProjectSpaceWorkspace = ({
   const [showOtherPanes, setShowOtherPanes] = useState(false);
   const [otherPaneQuery, setOtherPaneQuery] = useState('');
   const [paneMutationError, setPaneMutationError] = useState<string | null>(null);
+  const [projectMemberMutationError, setProjectMemberMutationError] = useState<string | null>(null);
+  const [projectMemberMutationNotice, setProjectMemberMutationNotice] = useState<string | null>(null);
 
   const [collections, setCollections] = useState<HubCollection[]>([]);
   const [views, setViews] = useState<HubView[]>([]);
@@ -2276,15 +2279,31 @@ const ProjectSpaceWorkspace = ({
     if (!email) {
       return;
     }
+    setProjectMemberMutationError(null);
+    setProjectMemberMutationNotice(null);
 
-    await addProjectMember(accessToken, project.project_id, {
-      email,
-      display_name: email.split('@')[0] || 'Member',
-      role: 'member',
-    });
+    try {
+      if (project.membership_role === 'owner') {
+        await addProjectMember(accessToken, project.project_id, {
+          email,
+          display_name: email.split('@')[0] || 'Member',
+          role: 'member',
+        });
 
-    input.value = '';
-    await refreshProjectData();
+        input.value = '';
+        await refreshProjectData();
+        return;
+      }
+
+      await createProjectInvite(accessToken, project.project_id, {
+        email,
+        role: 'member',
+      });
+      input.value = '';
+      setProjectMemberMutationNotice('Invite sent - pending owner approval.');
+    } catch (error) {
+      setProjectMemberMutationError(error instanceof Error ? error.message : 'Failed to add collaborator.');
+    }
   };
 
   const onCreateAutomationRule = async (payload: {
@@ -3046,6 +3065,16 @@ const ProjectSpaceWorkspace = ({
                 Add collaborator
               </button>
             </form>
+            {projectMemberMutationError ? (
+              <InlineNotice variant="danger" className="mt-3" title="Collaborator update failed">
+                {projectMemberMutationError}
+              </InlineNotice>
+            ) : null}
+            {projectMemberMutationNotice ? (
+              <InlineNotice variant="success" className="mt-3" title="Invite sent">
+                {projectMemberMutationNotice}
+              </InlineNotice>
+            ) : null}
           </header>
 
           <div className="rounded-panel border border-subtle bg-elevated p-3">
@@ -3366,7 +3395,10 @@ const ProjectSpaceWorkspace = ({
                         </div>
 
                         <div className="mt-2 flex flex-wrap gap-2">
-                          {projectMembers.map((member) => {
+                          {projectMembers
+                            .filter((member) => String(member.role).toLowerCase() !== 'owner'
+                              || pane.members.some((entry) => entry.user_id === member.user_id))
+                            .map((member) => {
                             const selected = pane.members.some((entry) => entry.user_id === member.user_id);
                             return (
                               <label
@@ -3387,7 +3419,7 @@ const ProjectSpaceWorkspace = ({
                                 {member.display_name}
                               </label>
                             );
-                          })}
+                            })}
                         </div>
                       </article>
                     ))}

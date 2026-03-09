@@ -305,6 +305,7 @@ export interface HubNotification {
   entity_type: string;
   entity_id: string;
   payload: Record<string, unknown>;
+  notification_scope: 'network' | 'local';
   read_at: string | null;
   created_at: string;
 }
@@ -417,6 +418,44 @@ export const addProjectMember = async (
       body: JSON.stringify(payload),
     },
   );
+};
+
+export const createProjectInvite = async (
+  accessToken: string,
+  projectId: string,
+  payload: { email: string; role?: string },
+): Promise<{
+  invite_request_id: string;
+  project_id: string;
+  email: string;
+  role: string;
+  requested_by_user_id: string;
+  status: string;
+  target_user_id: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}> => {
+  const data = await hubRequest<{
+    pending_invite: {
+      invite_request_id: string;
+      project_id: string;
+      email: string;
+      role: string;
+      requested_by_user_id: string;
+      status: string;
+      target_user_id: string | null;
+      reviewed_by_user_id: string | null;
+      reviewed_at: string | null;
+      created_at: string;
+      updated_at: string;
+    };
+  }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/invites`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.pending_invite;
 };
 
 export const removeProjectMember = async (accessToken: string, projectId: string, userId: string): Promise<void> => {

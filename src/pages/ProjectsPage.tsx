@@ -312,7 +312,12 @@ export const ProjectsPage = () => {
       return;
     }
 
-    const intent = captureDestination === 'calendar' ? 'event' : captureDestination === 'tasks' ? 'project-task' : 'reminder';
+    if (captureDestination === 'calendar') {
+      setCaptureError('Calendar capture is coming soon. Use Tasks for now.');
+      return;
+    }
+
+    const intent = captureDestination === 'tasks' ? 'project-task' : 'reminder';
 
     if (captureDestination === 'tasks') {
       void (async () => {

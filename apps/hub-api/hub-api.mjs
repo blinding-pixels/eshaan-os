@@ -773,6 +773,10 @@ const resetSchemaToContractV1 = () => {
         entity_type TEXT NOT NULL,
         entity_id TEXT NOT NULL,
         payload_json TEXT NOT NULL,
+        -- notification_scope: 'network' = server-generated, requires relay (assignments, mentions, etc.)
+        -- notification_scope: 'local' = client-generated, device-only (reminders, personal alerts)
+        -- Local notifications are never written by the server. This column exists to keep the model coherent when reminders are built.
+        notification_scope TEXT NOT NULL DEFAULT 'network' CHECK (notification_scope IN ('network', 'local')),
         read_at TEXT,
         created_at TEXT NOT NULL,
         FOREIGN KEY(project_id) REFERENCES projects(project_id) ON DELETE CASCADE,
@@ -1020,6 +1024,30 @@ const ensurePendingProjectInvitesTable = () => {
 };
 
 ensurePendingProjectInvitesTable();
+
+const ensureNotificationScopeColumn = () => {
+  const column = db
+    .prepare("SELECT 1 AS ok FROM pragma_table_info('notifications') WHERE name = 'notification_scope' LIMIT 1")
+    .get();
+  if (column?.ok) {
+    return;
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
+      ALTER TABLE notifications
+      ADD COLUMN notification_scope TEXT NOT NULL DEFAULT 'network'
+      CHECK (notification_scope IN ('network', 'local'));
+    `);
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
+};
+
+ensureNotificationScopeColumn();
 
 const ensurePersonalTasksTable = () => {
   db.exec(`
@@ -1568,9 +1596,10 @@ const insertNotificationStmt = db.prepare(`
     entity_type,
     entity_id,
     payload_json,
+    notification_scope,
     read_at,
     created_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
 `);
 const notificationsByUserStmt = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?');
 const unreadNotificationsByUserStmt = db.prepare('SELECT * FROM notifications WHERE user_id = ? AND read_at IS NULL ORDER BY created_at DESC LIMIT ?');
@@ -1747,6 +1776,7 @@ const notificationRecord = (row) => ({
   entity_type: row.entity_type,
   entity_id: row.entity_id,
   payload: parseJsonObject(row.payload_json, {}),
+  notification_scope: asText(row.notification_scope) === 'local' ? 'local' : 'network',
   read_at: row.read_at,
   created_at: row.created_at,
 });
@@ -1933,14 +1963,28 @@ const emitTimelineEvent = ({ projectId, actorUserId, eventType, primaryEntityTyp
   return eventId;
 };
 
-const createNotification = ({ projectId, userId, reason, entityType, entityId, payload = {} }) => {
+const createNotification = ({ projectId, userId, reason, entityType, entityId, payload = {}, notificationScope = 'network' }) => {
   if (!notificationReasonSet.has(reason)) {
     return;
   }
   const notificationId = newId('ntf');
   const createdAt = nowIso();
   const payloadJson = toJson(payload);
-  insertNotificationStmt.run(notificationId, projectId, userId, reason, entityType, entityId, payloadJson, createdAt);
+  if (notificationScope !== 'network' && notificationScope !== 'local') {
+    throw new Error(`Unsupported notification scope: ${notificationScope}`);
+  }
+  const normalizedNotificationScope = notificationScope;
+  insertNotificationStmt.run(
+    notificationId,
+    projectId,
+    userId,
+    reason,
+    entityType,
+    entityId,
+    payloadJson,
+    normalizedNotificationScope,
+    createdAt,
+  );
   broadcastHubLiveToUser(userId, {
     type: 'notification.new',
     notification: notificationRecord({
@@ -1951,12 +1995,21 @@ const createNotification = ({ projectId, userId, reason, entityType, entityId, p
       entity_type: entityType,
       entity_id: entityId,
       payload_json: payloadJson,
+      notification_scope: normalizedNotificationScope,
       read_at: null,
       created_at: createdAt,
     }),
   });
 };
 
+// Hub Live WebSocket — network notification relay
+// Carries lightweight real-time signals to the client when server-side events occur.
+// Payload is always small JSON — "something happened, go fetch details from the REST API."
+// This is NOT a document sync channel. Latency tolerance is high.
+// In the Tauri/local-first model this relay remains server-side because network notifications
+// originate from other users' actions and require a central relay point.
+// Local notifications (reminders, personal alerts) never travel through this channel —
+// they are handled client-side only.
 const hubLiveWss = new WebSocketServer({ noServer: true });
 
 hubLiveWss.on('connection', (socket, _request, ticket) => {
@@ -1981,6 +2034,12 @@ hubLiveWss.on('connection', (socket, _request, ticket) => {
   });
 });
 
+// Collab WebSocket — document sync relay
+// Carries Yjs CRDT document updates between collaborating clients via hub-collab service.
+// Payload is continuous and potentially heavy. Latency matters — direct path, no unnecessary hops.
+// In the Tauri/local-first model this becomes a relay for offline sync via encrypted TURN-style relay.
+// Authentication is via short-lived tickets issued by /api/hub/collab/authorize.
+// Project owners have implicit edit access and receive tickets without appearing in pane_members.
 const collabTicketStore = new Map();
 
 const cleanupExpiredCollabTickets = () => {
@@ -2685,6 +2744,7 @@ const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, ment
         reason: 'mention',
         entityType: sourceEntityType,
         entityId: sourceEntityId,
+        notificationScope: 'network',
         payload: buildNotificationPayload({
           message: 'You were mentioned.',
           ...notificationContext,
@@ -2915,6 +2975,12 @@ const createProjectRoute = withPolicyGate('projects.view', async ({ request, res
   try {
     insertProjectStmt.run(projectId, name, auth.user.user_id, now, now);
     insertProjectMemberStmt.run(projectId, auth.user.user_id, 'owner', now);
+    const defaultCollectionId = newId('col');
+    const defaultCollectionNow = nowIso();
+    db.prepare(`
+      INSERT INTO collections (collection_id, project_id, name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(defaultCollectionId, projectId, 'Tasks', defaultCollectionNow, defaultCollectionNow);
 
     const paneId = newId('pan');
     const docId = newId('doc');
@@ -3401,6 +3467,11 @@ const server = createServer(async (request, response) => {
         send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
         return;
       }
+      const callerRole = normalizeProjectRole(projectMembershipRoleStmt.get(projectId, auth.user.user_id)?.role);
+      if (callerRole !== 'owner') {
+        send(response, jsonResponse(403, errorEnvelope('forbidden', 'Only project owners can add members directly. Use the invite flow instead.')));
+        return;
+      }
 
       let body;
       try {
@@ -3572,6 +3643,7 @@ const server = createServer(async (request, response) => {
           reason: 'automation',
           entityType: 'project',
           entityId: projectId,
+          notificationScope: 'network',
           payload: buildNotificationPayload({
             message: 'Your project invite was approved.',
             sourceProjectId: projectId,
@@ -4393,6 +4465,7 @@ const server = createServer(async (request, response) => {
                 reason: 'assignment',
                 entityType: 'record',
                 entityId: recordId,
+                notificationScope: 'network',
                 payload: buildNotificationPayload({
                   message: `You were added to event ${title}`,
                   ...notificationContext,
@@ -4432,6 +4505,7 @@ const server = createServer(async (request, response) => {
             reason: 'assignment',
             entityType: 'record',
             entityId: recordId,
+            notificationScope: 'network',
             payload: buildNotificationPayload({
               message: 'You were assigned to a record.',
               ...notificationContext,
@@ -5153,6 +5227,7 @@ const server = createServer(async (request, response) => {
               reason: 'assignment',
               entityType: 'record',
               entityId: recordId,
+              notificationScope: 'network',
               payload: buildNotificationPayload({
                 message: `You were added to event ${title}`,
                 ...notificationContext,
@@ -6621,11 +6696,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const docGate = withDocPolicyGate({
-        userId: auth.user.user_id,
-        docId,
-        requiredCapability: 'write',
-      });
+      const docGate = withDocPolicyGate({ userId: auth.user.user_id, docId, requiredCapability: 'write' });
       if (docGate.error) {
         send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
         return;
