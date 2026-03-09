@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
+import { useAuthz } from '../context/AuthzContext';
 import { dashboardCardRegistry } from '../lib/dashboardCards';
 import { buildEventDestinationHref, buildTaskDestinationHref } from '../lib/hubRoutes';
-import type { ProjectRecord, SessionSummary } from '../types/domain';
+import type { ProjectRecord } from '../types/domain';
 import type { getHubHome } from '../services/hubContractApi';
 import { Chip, FilterChip, Select, Tabs, TabButton, TabsContent, TabsList } from '../components/primitives';
 
@@ -153,7 +154,6 @@ const buildEventItems = (events: HubEvent[]): HubDashboardItem[] =>
     updatedAt: event.updated_at,
     unread: false,
     badgeLabel: 'Event',
-    subtitle: formatRelativeDateTime(event.event_state.start_dt),
     explicitHref: buildEventDestinationHref(event),
   }));
 
@@ -210,9 +210,6 @@ const ItemRow = ({
         </Chip>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            {item.kind === 'event' && item.dueAt ? (
-              <span className="text-xs text-muted">{formatRelativeDateTime(item.dueAt)}</span>
-            ) : null}
             <span className="truncate text-sm font-semibold text-text">{item.title}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
@@ -223,38 +220,43 @@ const ItemRow = ({
         </div>
         {item.dueAt ? <span className="shrink-0 text-xs text-muted">{formatRelativeDateTime(item.dueAt)}</span> : null}
       </div>
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-muted">Open in Record Inspector</span>
-        <a
-          href={item.explicitHref}
-          className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary"
-          onClick={(event) => {
-            event.stopPropagation();
-          }}
-        >
-          Go to project
-        </a>
-      </div>
+      <div className="mt-3 text-[11px] text-muted">Open in Record Inspector</div>
     </>
   );
 
   if (!canOpen || !item.recordId) {
     return (
-      <article className={`rounded-panel border p-3 ${item.unread ? 'border-primary/40' : 'border-border-muted'} bg-surface`}>
-        {content}
-      </article>
+      <div className="flex flex-wrap items-start gap-2">
+        <article className={`min-w-0 flex-1 rounded-panel border p-3 ${item.unread ? 'border-primary/40' : 'border-border-muted'} bg-surface`}>
+          {content}
+        </article>
+        <a
+          href={item.explicitHref}
+          className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary"
+        >
+          Go to project
+        </a>
+      </div>
     );
   }
 
   const recordId = item.recordId;
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(recordId)}
-      className={`w-full rounded-panel border p-3 text-left ${item.unread ? 'border-primary/40' : 'border-border-muted'} bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring`}
-    >
-      {content}
-    </button>
+    <div className="flex flex-wrap items-start gap-2">
+      <button
+        type="button"
+        onClick={() => onOpen(recordId)}
+        className={`min-w-0 flex-1 rounded-panel border p-3 text-left ${item.unread ? 'border-primary/40' : 'border-border-muted'} bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring`}
+      >
+        {content}
+      </button>
+      <a
+        href={item.explicitHref}
+        className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-primary"
+      >
+        Go to project
+      </a>
+    </div>
   );
 };
 
@@ -486,16 +488,15 @@ export const PersonalizedDashboardPanel = ({
   homeLoading,
   homeError,
   projects,
-  sessionSummary,
   onOpenRecord,
 }: {
   homeData: HubHomeData;
   homeLoading: boolean;
   homeError: string | null;
   projects: ProjectRecord[];
-  sessionSummary: SessionSummary;
   onOpenRecord: (recordId: string) => void;
 }) => {
+  const { canGlobal, sessionSummary } = useAuthz();
   const [activeView, setActiveView] = useState<HubDashboardView>('daily-brief');
   const visibleDashboardCards = useMemo(
     () =>
@@ -525,10 +526,11 @@ export const PersonalizedDashboardPanel = ({
     [homeData.events, homeData.tasks],
   );
 
-  const availableViewIds = useMemo(() => {
-    const hasHubGate = visibleDashboardCards.some((card) => card.requiredGlobalCapabilities.includes('hub.view'));
-    return hasHubGate || visibleDashboardCards.length === 0 ? VIEW_ORDER : ['daily-brief'] as HubDashboardView[];
-  }, [visibleDashboardCards]);
+  const hasHubView = canGlobal('hub.view') || visibleDashboardCards.some((card) => card.requiredGlobalCapabilities.includes('hub.view'));
+  const availableViewIds = useMemo(
+    () => (hasHubView ? VIEW_ORDER : (['daily-brief'] as HubDashboardView[])),
+    [hasHubView],
+  );
 
   const selectedView = availableViewIds.includes(activeView) ? activeView : availableViewIds[0];
 

@@ -4,6 +4,7 @@ import { useProjects } from '../context/ProjectsContext';
 import { useAuthz } from '../context/AuthzContext';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Dialog } from '../components/primitives';
+import { Dialog as DialogRoot, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { PersonalizedDashboardPanel } from '../features/PersonalizedDashboardPanel';
 import { createHubProject } from '../services/projectsService';
 import { createPersonalTask, getHubHome, getRecordDetail, type HubRecordDetail } from '../services/hubContractApi';
@@ -45,7 +46,7 @@ export const ProjectsPage = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { projects, loading, error, refreshProjects } = useProjects();
-  const { accessToken, refreshSession, sessionSummary } = useAuthz();
+  const { accessToken, refreshSession } = useAuthz();
 
   const [name, setName] = useState('');
   const [creating, setCreating] = useState(false);
@@ -72,8 +73,11 @@ export const ProjectsPage = () => {
   const [selectedHubRecord, setSelectedHubRecord] = useState<HubRecordDetail | null>(null);
   const [selectedHubRecordLoading, setSelectedHubRecordLoading] = useState(false);
   const [selectedHubRecordError, setSelectedHubRecordError] = useState<string | null>(null);
+  const captureTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const captureTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const selectedRecordAbortControllerRef = useRef<AbortController | null>(null);
   const selectedRecordRequestIdRef = useRef(0);
+  const selectedHubRecordIdRef = useRef<string | null>(null);
 
   const lastOpenedProjectId = safeGetLastProjectId();
   const lastOpenedProject = useMemo(
@@ -102,6 +106,7 @@ export const ProjectsPage = () => {
     if (!taskId) {
       return;
     }
+    selectedHubRecordIdRef.current = taskId;
     setSelectedHubRecordId(taskId);
 
     const nextParams = new URLSearchParams(searchParams);
@@ -212,6 +217,10 @@ export const ProjectsPage = () => {
   }, [refreshSelectedRecord, selectedHubRecordId]);
 
   useEffect(() => {
+    selectedHubRecordIdRef.current = selectedHubRecordId;
+  }, [selectedHubRecordId]);
+
+  useEffect(() => {
     if (!accessToken) {
       return;
     }
@@ -220,11 +229,11 @@ export const ProjectsPage = () => {
         return;
       }
       void refreshHome();
-      if (message.task.record_id === selectedHubRecordId) {
-        void refreshSelectedRecord(selectedHubRecordId);
+      if (message.task.record_id === selectedHubRecordIdRef.current) {
+        void refreshSelectedRecord(selectedHubRecordIdRef.current);
       }
     });
-  }, [accessToken, refreshHome, refreshSelectedRecord, selectedHubRecordId]);
+  }, [accessToken, refreshHome, refreshSelectedRecord]);
 
   const onCreateProject = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -274,6 +283,7 @@ export const ProjectsPage = () => {
   }, []);
 
   const onOpenHubRecord = useCallback((recordId: string) => {
+    selectedHubRecordIdRef.current = recordId;
     setSelectedHubRecordId(recordId);
   }, []);
 
@@ -281,26 +291,12 @@ export const ProjectsPage = () => {
     selectedRecordAbortControllerRef.current?.abort();
     selectedRecordAbortControllerRef.current = null;
     selectedRecordRequestIdRef.current += 1;
+    selectedHubRecordIdRef.current = null;
     setSelectedHubRecordId(null);
     setSelectedHubRecord(null);
     setSelectedHubRecordError(null);
     setSelectedHubRecordLoading(false);
   }, []);
-
-  useEffect(() => {
-    if (!captureOpen) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onCloseCapture();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [captureOpen, onCloseCapture]);
 
   const onSaveCapture = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -327,6 +323,7 @@ export const ProjectsPage = () => {
           setCaptureText('');
           setCaptureError(null);
           setCaptureOpen(false);
+          selectedHubRecordIdRef.current = created.task.record_id;
           setSelectedHubRecordId(created.task.record_id);
         } catch (error) {
           setCaptureError(error instanceof Error ? error.message : 'Failed to create Hub task.');
@@ -369,6 +366,7 @@ export const ProjectsPage = () => {
             <button
               type="button"
               onClick={onOpenCapture}
+              ref={captureTriggerRef}
               className="rounded-control border border-border-muted px-3 py-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
             >
               New Capture
@@ -391,7 +389,6 @@ export const ProjectsPage = () => {
         homeLoading={homeLoading}
         homeError={homeError}
         projects={projects}
-        sessionSummary={sessionSummary}
         onOpenRecord={onOpenHubRecord}
       />
 
@@ -476,92 +473,93 @@ export const ProjectsPage = () => {
         )}
       </section>
 
-      {captureOpen ? (
-        <div
-          className="fixed inset-0 z-[150] flex items-center justify-center bg-black/45 p-4"
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget) {
-              onCloseCapture();
+      <DialogRoot open={captureOpen} onOpenChange={(nextOpen) => (!nextOpen ? onCloseCapture() : undefined)}>
+        <DialogContent
+          className="w-full max-w-xl border border-border-muted bg-surface-elevated p-4"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            captureTextareaRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            if (captureTriggerRef.current) {
+              event.preventDefault();
+              captureTriggerRef.current.focus();
             }
           }}
         >
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-label="New capture"
-            className="w-full max-w-xl rounded-panel border border-border-muted bg-surface-elevated p-4 shadow-soft"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="heading-3 text-primary">New Capture</h2>
+          <DialogHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+            <div className="space-y-1">
+              <DialogTitle className="heading-3 text-primary">New Capture</DialogTitle>
+              <DialogDescription>Capture a quick task, reminder, or calendar item.</DialogDescription>
+            </div>
+            <button
+              type="button"
+              onClick={onCloseCapture}
+              className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            >
+              Close
+            </button>
+          </DialogHeader>
+
+          <form className="mt-3 space-y-3" onSubmit={onSaveCapture}>
+            <textarea
+              ref={captureTextareaRef}
+              value={captureText}
+              onChange={(event) => setCaptureText(event.target.value)}
+              placeholder="Write what you need to capture..."
+              rows={7}
+              className="w-full rounded-panel border border-border-muted bg-surface px-3 py-2 text-sm text-text outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            />
+
+            <fieldset className="space-y-2">
+              <legend className="text-xs font-medium uppercase tracking-wide text-muted">Destination</legend>
+              <div className="flex flex-wrap gap-2">
+                {(['tasks', 'reminder', 'calendar'] as CaptureDestination[]).map((destination) => (
+                  <button
+                    key={destination}
+                    type="button"
+                    onClick={() => setCaptureDestination(destination)}
+                    className="rounded-control border px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                    style={{
+                      borderColor:
+                        captureDestination === destination ? 'var(--color-primary)' : 'var(--color-border-muted)',
+                      color: captureDestination === destination ? 'var(--color-text)' : 'var(--color-muted)',
+                      background:
+                        captureDestination === destination
+                          ? 'color-mix(in srgb, var(--color-primary) 10%, transparent)'
+                          : 'transparent',
+                    }}
+                  >
+                    {destinationLabel[destination]}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+
+            {captureError ? (
+              <p className="text-sm text-danger" role="alert" aria-live="polite">
+                {captureError}
+              </p>
+            ) : null}
+
+            <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={onCloseCapture}
-                className="rounded-control border border-border-muted px-2 py-1 text-xs font-medium text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                className="rounded-control border border-border-muted px-3 py-2 text-sm font-medium text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
               >
-                Close
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-control bg-primary px-3 py-2 text-sm font-semibold text-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              >
+                Save Capture
               </button>
             </div>
-
-            <form className="mt-3 space-y-3" onSubmit={onSaveCapture}>
-              <textarea
-                value={captureText}
-                onChange={(event) => setCaptureText(event.target.value)}
-                placeholder="Write what you need to capture..."
-                rows={7}
-                className="w-full rounded-panel border border-border-muted bg-surface px-3 py-2 text-sm text-text outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                autoFocus
-              />
-
-              <fieldset className="space-y-2">
-                <legend className="text-xs font-medium uppercase tracking-wide text-muted">Destination</legend>
-                <div className="flex flex-wrap gap-2">
-                  {(['tasks', 'reminder', 'calendar'] as CaptureDestination[]).map((destination) => (
-                    <button
-                      key={destination}
-                      type="button"
-                      onClick={() => setCaptureDestination(destination)}
-                      className="rounded-control border px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                      style={{
-                        borderColor:
-                          captureDestination === destination ? 'var(--color-primary)' : 'var(--color-border-muted)',
-                        color: captureDestination === destination ? 'var(--color-text)' : 'var(--color-muted)',
-                        background:
-                          captureDestination === destination
-                            ? 'color-mix(in srgb, var(--color-primary) 10%, transparent)'
-                            : 'transparent',
-                      }}
-                    >
-                      {destinationLabel[destination]}
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
-
-              {captureError ? (
-                <p className="text-sm text-danger" role="alert" aria-live="polite">
-                  {captureError}
-                </p>
-              ) : null}
-
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={onCloseCapture}
-                  className="rounded-control border border-border-muted px-3 py-2 text-sm font-medium text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-control bg-primary px-3 py-2 text-sm font-semibold text-on-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                >
-                  Save Capture
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
-      ) : null}
+          </form>
+        </DialogContent>
+      </DialogRoot>
 
       <Dialog
         open={Boolean(selectedHubRecordId)}
