@@ -8,8 +8,7 @@ import { createJwksVerifier } from '../shared/jwksVerifier.mjs';
 const PORT = Number(process.env.PORT || '3001');
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
 const ALLOWED_ORIGIN = process.env.POSTMARK_ALLOWED_ORIGIN || '*';
-const NODE_ENV = (process.env.NODE_ENV || '').trim();
-const HUB_DEV_AUTH = (process.env.HUB_DEV_AUTH || '').trim();
+const HUB_DEV_AUTH_ENABLED = process.env.HUB_DEV_AUTH_ENABLED === 'true';
 const KEYCLOAK_ISSUER = (process.env.KEYCLOAK_ISSUER || '').trim();
 const KEYCLOAK_AUDIENCE = (process.env.KEYCLOAK_AUDIENCE || '').trim();
 const KEYCLOAK_JWKS_CACHE_MAX_AGE_MS = Number(process.env.KEYCLOAK_JWKS_CACHE_MAX_AGE_MS || '600000');
@@ -21,7 +20,6 @@ const HUB_COLLAB_TICKET_TTL_MS_RAW = Number.parseInt(String(process.env.HUB_COLL
 const HUB_COLLAB_TICKET_TTL_MS = Number.isInteger(HUB_COLLAB_TICKET_TTL_MS_RAW)
   ? Math.min(900_000, Math.max(10_000, HUB_COLLAB_TICKET_TTL_MS_RAW))
   : 120_000;
-const HUB_DEV_AUTH_ENABLED = HUB_DEV_AUTH === '1' && NODE_ENV === 'development';
 const HUB_DEV_AUTH_HEADER = 'x-hub-dev-auth';
 const HUB_DEV_AUTH_COOKIE = 'hub_dev_auth';
 const HUB_DEV_AUTH_ACCESS_TOKEN = 'dev-auth-local-token';
@@ -256,33 +254,12 @@ const parseBearerToken = (request) => {
   return token;
 };
 
-const requestHostName = (request) => {
-  const hostHeader = asText(request.headers.host || '');
-  if (!hostHeader) {
-    return '';
-  }
-  const authority = hostHeader.split(',')[0].trim();
-  if (!authority) {
-    return '';
-  }
-  if (authority.startsWith('[')) {
-    const closingIndex = authority.indexOf(']');
-    if (closingIndex > 1) {
-      return authority.slice(1, closingIndex).toLowerCase();
-    }
-    return '';
-  }
+const normalizeRemoteAddress = (value) => asText(value).replace(/^::ffff:/i, '').toLowerCase();
 
-  const colonCount = authority.split(':').length - 1;
-  if (colonCount === 1) {
-    return authority.split(':')[0].toLowerCase();
-  }
-  return authority.toLowerCase();
+const isLoopbackAddress = (value) => {
+  const address = normalizeRemoteAddress(value);
+  return address === '127.0.0.1' || address === '::1';
 };
-
-const isLoopbackHostName = (hostName) => (
-  hostName === 'localhost' || hostName === '127.0.0.1' || hostName === '::1'
-);
 
 const parseCookieHeader = (request) => {
   const raw = asText(request.headers.cookie || '');
@@ -307,8 +284,7 @@ const isDevAuthRequest = (request) => {
     return false;
   }
 
-  const hostName = requestHostName(request);
-  if (!isLoopbackHostName(hostName)) {
+  if (!isLoopbackAddress(request.socket?.remoteAddress || request.connection?.remoteAddress || '')) {
     return false;
   }
 
@@ -386,7 +362,7 @@ const jwtVerifier = (() => {
     };
   }
 
-  throw new Error('KEYCLOAK_ISSUER must be configured unless HUB_DEV_AUTH=1 and NODE_ENV=development.');
+  throw new Error('KEYCLOAK_ISSUER must be configured unless HUB_DEV_AUTH_ENABLED=true.');
 })();
 
 const db = new DatabaseSync(HUB_DB_PATH);
@@ -2753,6 +2729,134 @@ const materializeMentions = ({ projectId, sourceEntityType, sourceEntityId, ment
   return created;
 };
 
+const buildSessionSummary = (user) => {
+  const memberships = projectMembershipsByUserStmt.all(user.user_id);
+  let sessionRole = 'Viewer';
+  const projectMemberships = memberships.map((membership) => ({
+    projectId: membership.project_id,
+    membershipRole: membershipRoleLabel(membership.role),
+  }));
+
+  const projectCapabilities = {};
+  for (const membership of memberships) {
+    const membershipRole = membershipRoleLabel(membership.role);
+    let capabilities = collaboratorProjectCapabilities;
+    let derivedSessionRole = 'Collaborator';
+
+    if (membershipRole === 'owner') {
+      capabilities = ownerProjectCapabilities;
+      derivedSessionRole = 'Owner';
+    }
+
+    projectCapabilities[membership.project_id] = [...capabilities];
+    if (sessionRolePriority[derivedSessionRole] > sessionRolePriority[sessionRole]) {
+      sessionRole = derivedSessionRole;
+    }
+  }
+
+  const globalCapabilities = memberships.length > 0
+    ? [...globalCapabilitiesBySessionRole[sessionRole]]
+    : [];
+
+  return {
+    userId: user.user_id,
+    name: user.display_name,
+    firstName: user.display_name,
+    lastName: '',
+    email: user.email || '',
+    role: sessionRole,
+    projectMemberships,
+    globalCapabilities,
+    projectCapabilities,
+  };
+};
+
+const pathMatch = (pathname, regex) => pathname.match(regex);
+
+const parseCursorOffset = (cursorRaw) => {
+  const cursor = asText(cursorRaw);
+  if (!cursor) {
+    return 0;
+  }
+  try {
+    const payload = JSON.parse(fromBase64Url(cursor));
+    const offset = Number(payload?.offset);
+    return Number.isInteger(offset) && offset >= 0 ? offset : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const encodeCursorOffset = (offset) =>
+  Buffer.from(JSON.stringify({ offset }), 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+
+const withAuth = async (request) => {
+  const identity = await ensureUserFromRequest(request);
+  if (identity.status !== 200) {
+    return {
+      error: jsonResponse(identity.status, errorEnvelope(identity.code, identity.message)),
+    };
+  }
+
+  return {
+    user: identity.user,
+    token: identity.token,
+    claims: identity.claims,
+    devAuthMode: Boolean(identity.devAuthMode),
+  };
+};
+
+const hasPolicyCapability = (sessionSummary, requiredCapability, projectId = '') => {
+  if (requiredCapability.startsWith('project.')) {
+    if (!projectId) {
+      return false;
+    }
+    return (sessionSummary.projectCapabilities[projectId] ?? []).includes(requiredCapability);
+  }
+  return sessionSummary.globalCapabilities.includes(requiredCapability);
+};
+
+const policyGateError = (requiredCapability, projectId = '') => {
+  const scopedMessage = projectId
+    ? `Missing required capability "${requiredCapability}" for project "${projectId}".`
+    : `Missing required capability "${requiredCapability}".`;
+  return jsonResponse(403, errorEnvelope('forbidden', scopedMessage));
+};
+
+export const withPolicyGate = (requiredCapability, projectIdResolverOrHandler, maybeHandler) => {
+  const resolveProjectId = typeof maybeHandler === 'function' ? projectIdResolverOrHandler : null;
+  const handler = typeof maybeHandler === 'function' ? maybeHandler : projectIdResolverOrHandler;
+
+  return async (context) => {
+    const auth = context.auth ?? await withAuth(context.request);
+    if (auth.error) {
+      send(context.response, auth.error);
+      return;
+    }
+
+    const sessionSummary = context.sessionSummary ?? buildSessionSummary(auth.user);
+    const projectId = resolveProjectId
+      ? asText(resolveProjectId({ ...context, auth, sessionSummary }))
+      : asText(context.projectId);
+
+    if (!hasPolicyCapability(sessionSummary, requiredCapability, projectId)) {
+      send(context.response, policyGateError(requiredCapability, projectId));
+      return;
+    }
+
+    return handler({
+      ...context,
+      auth,
+      sessionSummary,
+      projectId,
+    });
+  };
+};
+
 const getSessionRoute = withPolicyGate('hub.view', async ({ response, auth, sessionSummary }) => {
   const memberships = projectMembershipsByUserStmt.all(auth.user.user_id).map((row) => ({
     project_id: row.project_id,
@@ -3065,134 +3169,6 @@ const getHubHomeRoute = withPolicyGate('hub.view', async ({ response, requestUrl
     ),
   );
 });
-
-const buildSessionSummary = (user) => {
-  const memberships = projectMembershipsByUserStmt.all(user.user_id);
-  let sessionRole = 'Viewer';
-  const projectMemberships = memberships.map((membership) => ({
-    projectId: membership.project_id,
-    membershipRole: membershipRoleLabel(membership.role),
-  }));
-
-  const projectCapabilities = {};
-  for (const membership of memberships) {
-    const membershipRole = membershipRoleLabel(membership.role);
-    let capabilities = collaboratorProjectCapabilities;
-    let derivedSessionRole = 'Collaborator';
-
-    if (membershipRole === 'owner') {
-      capabilities = ownerProjectCapabilities;
-      derivedSessionRole = 'Owner';
-    }
-
-    projectCapabilities[membership.project_id] = [...capabilities];
-    if (sessionRolePriority[derivedSessionRole] > sessionRolePriority[sessionRole]) {
-      sessionRole = derivedSessionRole;
-    }
-  }
-
-  const globalCapabilities = memberships.length > 0
-    ? [...globalCapabilitiesBySessionRole[sessionRole]]
-    : [];
-
-  return {
-    userId: user.user_id,
-    name: user.display_name,
-    firstName: user.display_name,
-    lastName: '',
-    email: user.email || '',
-    role: sessionRole,
-    projectMemberships,
-    globalCapabilities,
-    projectCapabilities,
-  };
-};
-
-const pathMatch = (pathname, regex) => pathname.match(regex);
-
-const parseCursorOffset = (cursorRaw) => {
-  const cursor = asText(cursorRaw);
-  if (!cursor) {
-    return 0;
-  }
-  try {
-    const payload = JSON.parse(fromBase64Url(cursor));
-    const offset = Number(payload?.offset);
-    return Number.isInteger(offset) && offset >= 0 ? offset : 0;
-  } catch {
-    return 0;
-  }
-};
-
-const encodeCursorOffset = (offset) =>
-  Buffer.from(JSON.stringify({ offset }), 'utf8')
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-
-const withAuth = async (request) => {
-  const identity = await ensureUserFromRequest(request);
-  if (identity.status !== 200) {
-    return {
-      error: jsonResponse(identity.status, errorEnvelope(identity.code, identity.message)),
-    };
-  }
-
-  return {
-    user: identity.user,
-    token: identity.token,
-    claims: identity.claims,
-    devAuthMode: Boolean(identity.devAuthMode),
-  };
-};
-
-const hasPolicyCapability = (sessionSummary, requiredCapability, projectId = '') => {
-  if (requiredCapability.startsWith('project.')) {
-    if (!projectId) {
-      return false;
-    }
-    return (sessionSummary.projectCapabilities[projectId] ?? []).includes(requiredCapability);
-  }
-  return sessionSummary.globalCapabilities.includes(requiredCapability);
-};
-
-const policyGateError = (requiredCapability, projectId = '') => {
-  const scopedMessage = projectId
-    ? `Missing required capability "${requiredCapability}" for project "${projectId}".`
-    : `Missing required capability "${requiredCapability}".`;
-  return jsonResponse(403, errorEnvelope('forbidden', scopedMessage));
-};
-
-export const withPolicyGate = (requiredCapability, projectIdResolverOrHandler, maybeHandler) => {
-  const resolveProjectId = typeof maybeHandler === 'function' ? projectIdResolverOrHandler : null;
-  const handler = typeof maybeHandler === 'function' ? maybeHandler : projectIdResolverOrHandler;
-
-  return async (context) => {
-    const auth = context.auth ?? await withAuth(context.request);
-    if (auth.error) {
-      send(context.response, auth.error);
-      return;
-    }
-
-    const sessionSummary = context.sessionSummary ?? buildSessionSummary(auth.user);
-    const projectId = resolveProjectId
-      ? asText(resolveProjectId({ ...context, auth, sessionSummary }))
-      : asText(context.projectId);
-
-    if (!hasPolicyCapability(sessionSummary, requiredCapability, projectId)) {
-      send(context.response, policyGateError(requiredCapability, projectId));
-      return;
-    }
-
-    return handler({
-      ...context,
-      auth,
-      sessionSummary,
-      projectId,
-    });
-  };
-};
 
 const safeNextcloudConfig = () => Boolean(NEXTCLOUD_BASE_URL && NEXTCLOUD_USER && NEXTCLOUD_APP_PASSWORD);
 

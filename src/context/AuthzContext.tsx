@@ -344,7 +344,7 @@ export const AuthzProvider = ({ children }: { children: React.ReactNode }) => {
         const keycloak = getKeycloak();
         if (!keycloak) {
           if (env.hubDevAuthEnabled) {
-            setAuthError('Dev auth mode is active locally. Disable VITE_HUB_DEV_AUTH to use Keycloak sign-in.');
+            setAuthError('Dev auth mode is active locally. Disable VITE_HUB_DEV_AUTH_ENABLED to use Keycloak sign-in.');
             return;
           }
           setAuthError(

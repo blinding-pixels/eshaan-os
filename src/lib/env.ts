@@ -14,10 +14,7 @@ const isLoopbackHostName = (hostname: string): boolean => {
 };
 
 const canEnableDevAuthClient = (): boolean => {
-  if (!import.meta.env.DEV) {
-    return false;
-  }
-  if (read('VITE_HUB_DEV_AUTH') !== '1') {
+  if (import.meta.env.VITE_HUB_DEV_AUTH_ENABLED !== 'true') {
     return false;
   }
   if (typeof window === 'undefined') {

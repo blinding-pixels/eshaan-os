@@ -13,8 +13,7 @@ const PORT = Number(process.env.PORT || '1234');
 const HOST = (process.env.HOST || '0.0.0.0').trim();
 const HUB_API_URL = (process.env.HUB_API_URL || 'http://127.0.0.1:3001').trim().replace(/\/+$/, '');
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
-const NODE_ENV = (process.env.NODE_ENV || '').trim();
-const HUB_DEV_AUTH = (process.env.HUB_DEV_AUTH || '').trim();
+const HUB_DEV_AUTH_ENABLED = process.env.HUB_DEV_AUTH_ENABLED === 'true';
 const KEYCLOAK_ISSUER = (process.env.KEYCLOAK_ISSUER || '').trim();
 const KEYCLOAK_AUDIENCE = (process.env.KEYCLOAK_AUDIENCE || '').trim();
 const KEYCLOAK_JWKS_CACHE_MAX_AGE_MS = Number(process.env.KEYCLOAK_JWKS_CACHE_MAX_AGE_MS || '600000');
@@ -24,7 +23,6 @@ const HUB_COLLAB_MAX_CONNECTIONS = Number(process.env.HUB_COLLAB_MAX_CONNECTIONS
 const HUB_COLLAB_MAX_DOCUMENTS = Number(process.env.HUB_COLLAB_MAX_DOCUMENTS || '500');
 const DOC_SAVE_DEBOUNCE_MS = Number(process.env.HUB_COLLAB_SAVE_DEBOUNCE_MS || '750');
 const HUB_API_FETCH_TIMEOUT_MS = Number(process.env.HUB_API_FETCH_TIMEOUT_MS || '8000');
-const HUB_DEV_AUTH_ENABLED = HUB_DEV_AUTH === '1' && NODE_ENV === 'development';
 const HUB_DEV_AUTH_HEADER = 'x-hub-dev-auth';
 const HUB_DEV_AUTH_COOKIE = 'hub_dev_auth';
 const HUB_DEV_AUTH_SUB = 'dev-auth-local-sub';
@@ -59,7 +57,7 @@ const jwtVerifier = (() => {
     };
   }
 
-  throw new Error('KEYCLOAK_ISSUER must be configured unless HUB_DEV_AUTH=1 and NODE_ENV=development.');
+  throw new Error('KEYCLOAK_ISSUER must be configured unless HUB_DEV_AUTH_ENABLED=true.');
 })();
 
 const db = new DatabaseSync(HUB_DB_PATH, {
