@@ -305,6 +305,7 @@ export interface HubNotification {
   entity_type: string;
   entity_id: string;
   payload: Record<string, unknown>;
+  notification_scope: 'network' | 'local';
   read_at: string | null;
   created_at: string;
 }
