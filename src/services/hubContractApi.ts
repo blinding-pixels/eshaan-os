@@ -318,6 +318,7 @@ const ensureData = <T>(envelope: HubEnvelope<T>, fallbackMessage: string): T => 
   return envelope.data;
 };
 
+// Normalize source-pane payloads once so the rest of the client only deals with a value or null.
 const normalizeSourcePane = (sourcePane: HubSourcePaneContext | null | undefined): HubSourcePaneContext | null => {
   if (!sourcePane) {
     return null;

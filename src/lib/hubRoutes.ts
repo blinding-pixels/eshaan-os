@@ -46,9 +46,12 @@ export const buildPaneContextHref = ({
   return `/projects/${encodePathSegment(projectId)}/work/${encodePathSegment(sourcePane.pane_id)}${query ? `?${query}` : ''}`;
 };
 
+const buildPersonalTaskHref = (recordId: string): string =>
+  `/projects?intent=open&task_id=${encodePathSegment(recordId)}`;
+
 export const buildTaskDestinationHref = (task: HubTaskSummary): string =>
   task.origin_kind === 'personal'
-    ? `/projects?intent=open&task_id=${encodePathSegment(task.record_id)}`
+    ? buildPersonalTaskHref(task.record_id)
     : task.project_id
       ? buildPaneContextHref({
           projectId: task.project_id,
@@ -78,7 +81,7 @@ export const buildNotificationDestinationHref = ({
   fallbackHref: string;
 }): string => {
   if (asText(payload?.origin_kind) === 'personal' && entityType === 'record' && entityId) {
-    return `/projects?intent=open&task_id=${encodePathSegment(entityId)}`;
+    return buildPersonalTaskHref(entityId);
   }
   const destinationProjectId = asText(payload?.source_project_id) || projectId;
   if (!destinationProjectId) {

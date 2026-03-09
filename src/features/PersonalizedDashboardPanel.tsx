@@ -379,7 +379,7 @@ const ProjectLensView = ({
               <div className="border-t border-border-muted px-4 py-3">
                 {section.items.length === 0 ? (
                   <p className="text-sm text-muted">
-                    {section.id === '__inbox__' ? 'Nothing assigned to you here.' : 'Nothing assigned to you here.'}
+                    {section.id === '__inbox__' ? 'A Penny For Your Thoughts?' : 'Nothing assigned to you here.'}
                   </p>
                 ) : (
                   <div className="space-y-2">

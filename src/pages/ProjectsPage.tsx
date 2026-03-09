@@ -103,7 +103,11 @@ export const ProjectsPage = () => {
       return;
     }
     setSelectedHubRecordId(taskId);
-  }, [searchParams]);
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('task_id');
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     if (!captureNotice) {
