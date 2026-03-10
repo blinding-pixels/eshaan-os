@@ -20,6 +20,7 @@ export const useAutomationRuntime = ({ accessToken, projectId }: UseAutomationRu
   const [automationRuns, setAutomationRuns] = useState<
     Array<{ automation_run_id: string; automation_rule_id: string; status: string; started_at: string; finished_at: string | null }>
   >([]);
+  const [automationMutationError, setAutomationMutationError] = useState<string | null>(null);
 
   const refreshToolsData = useCallback(async () => {
     const [nextAutomationRules, nextAutomationRuns] = await Promise.all([
@@ -40,7 +41,12 @@ export const useAutomationRuntime = ({ accessToken, projectId }: UseAutomationRu
         setAutomationRules(nextAutomationRules);
         setAutomationRuns(nextAutomationRuns);
       },
-    );
+    ).catch((error) => {
+      if (cancelled) {
+        return;
+      }
+      console.error('Failed to load automation data:', error);
+    });
 
     return () => {
       cancelled = true;
@@ -54,13 +60,18 @@ export const useAutomationRuntime = ({ accessToken, projectId }: UseAutomationRu
       trigger_json: Record<string, unknown>;
       actions_json: unknown[];
     }) => {
-      await createAutomationRule(accessToken, projectId, {
-        name: payload.name,
-        enabled: payload.enabled,
-        trigger_json: payload.trigger_json,
-        actions_json: payload.actions_json,
-      });
-      await refreshToolsData();
+      setAutomationMutationError(null);
+      try {
+        await createAutomationRule(accessToken, projectId, {
+          name: payload.name,
+          enabled: payload.enabled,
+          trigger_json: payload.trigger_json,
+          actions_json: payload.actions_json,
+        });
+        await refreshToolsData();
+      } catch (error) {
+        setAutomationMutationError(error instanceof Error ? error.message : 'Failed to create automation rule.');
+      }
     },
     [accessToken, projectId, refreshToolsData],
   );
@@ -75,29 +86,45 @@ export const useAutomationRuntime = ({ accessToken, projectId }: UseAutomationRu
         actions_json?: unknown[];
       },
     ) => {
-      await updateAutomationRule(accessToken, ruleId, payload);
-      await refreshToolsData();
+      setAutomationMutationError(null);
+      try {
+        await updateAutomationRule(accessToken, ruleId, payload);
+        await refreshToolsData();
+      } catch (error) {
+        setAutomationMutationError(error instanceof Error ? error.message : 'Failed to update automation rule.');
+      }
     },
     [accessToken, refreshToolsData],
   );
 
   const onDeleteAutomationRule = useCallback(
     async (ruleId: string) => {
-      await deleteAutomationRule(accessToken, ruleId);
-      await refreshToolsData();
+      setAutomationMutationError(null);
+      try {
+        await deleteAutomationRule(accessToken, ruleId);
+        await refreshToolsData();
+      } catch (error) {
+        setAutomationMutationError(error instanceof Error ? error.message : 'Failed to delete automation rule.');
+      }
     },
     [accessToken, refreshToolsData],
   );
 
   const onToggleAutomationRule = useCallback(
     async (ruleId: string, enabled: boolean) => {
-      await updateAutomationRule(accessToken, ruleId, { enabled });
-      await refreshToolsData();
+      setAutomationMutationError(null);
+      try {
+        await updateAutomationRule(accessToken, ruleId, { enabled });
+        await refreshToolsData();
+      } catch (error) {
+        setAutomationMutationError(error instanceof Error ? error.message : 'Failed to toggle automation rule.');
+      }
     },
     [accessToken, refreshToolsData],
   );
 
   return {
+    automationMutationError,
     automationRules,
     automationRuns,
     onCreateAutomationRule,

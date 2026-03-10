@@ -12,7 +12,6 @@ import {
   setRecordValues,
   uploadFile,
   type HubBacklink,
-  type HubCollection,
   type HubPaneSummary,
   type HubRecordDetail,
 } from '../services/hubContractApi';
@@ -32,7 +31,6 @@ interface UseRecordInspectorParams {
   accessToken: string;
   projectId: string;
   panes: HubPaneSummary[];
-  collections: HubCollection[];
   activeTab: 'overview' | 'work' | 'tools';
   activePaneId: string | null;
   sessionUserId: string;
@@ -49,7 +47,6 @@ export const useRecordInspector = ({
   accessToken,
   projectId,
   panes,
-  collections,
   activeTab,
   activePaneId,
   sessionUserId,
@@ -61,8 +58,6 @@ export const useRecordInspector = ({
   relationFieldTargetCollectionId,
   toBase64,
 }: UseRecordInspectorParams) => {
-  void collections;
-
   const [inspectorRecordId, setInspectorRecordId] = useState<string | null>(null);
   const [inspectorMutationPaneId, setInspectorMutationPaneId] = useState<string | null>(null);
   const [inspectorRecord, setInspectorRecord] = useState<HubRecordDetail | null>(null);
@@ -310,7 +305,6 @@ export const useRecordInspector = ({
         }
         const message = error instanceof Error ? error.message : 'Failed to add relation.';
         setRelationMutationError(message);
-        throw error;
       }
     },
     [
@@ -361,7 +355,6 @@ export const useRecordInspector = ({
           return;
         }
         setRelationMutationError(error instanceof Error ? error.message : 'Failed to remove relation.');
-        throw error;
       } finally {
         if (inspectorRequestVersionRef.current === requestVersion) {
           setRemovingRelationId(null);

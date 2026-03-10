@@ -128,7 +128,7 @@ export const useQuickCapture = ({
           collection_id: targetCollection.collection_id,
           title: captureTitleFromSeed(seedText, intent),
           source_pane_id: shouldUsePaneContext ? activePane?.pane_id : undefined,
-          source_view_id: shouldUsePaneContext ? focusedWorkViewId || undefined : undefined,
+          source_view_id: shouldUsePaneContext ? focusedWorkViewId ?? undefined : undefined,
           ...(intent === 'project-task'
             ? {
                 capability_types: ['task'],

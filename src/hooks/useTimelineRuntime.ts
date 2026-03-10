@@ -15,8 +15,6 @@ type ProjectTimelineItem = {
 interface UseTimelineRuntimeParams {
   accessToken: string;
   projectId: string;
-  activeTab: 'overview' | 'work' | 'tools';
-  panes: Array<{ pane_id: string }>;
   timeline: ProjectTimelineItem[];
   setTimeline: React.Dispatch<React.SetStateAction<ProjectTimelineItem[]>>;
 }
@@ -69,14 +67,9 @@ const relativeTime = (iso: string): string => {
 export const useTimelineRuntime = ({
   accessToken,
   projectId,
-  activeTab,
-  panes,
   timeline,
   setTimeline,
 }: UseTimelineRuntimeParams) => {
-  void activeTab;
-  void panes;
-
   const [timelineFilters, setTimelineFilters] = useState<TimelineEventType[]>([
     'task',
     'event',
@@ -95,6 +88,11 @@ export const useTimelineRuntime = ({
     const orderedKeys: string[] = [];
 
     for (const item of timeline) {
+      const type = timelineTypeFromEvent(item.event_type);
+      if (!timelineFilters.includes(type)) {
+        continue;
+      }
+
       const date = new Date(item.created_at);
       const key = date.toDateString();
       if (!buckets.has(key)) {
@@ -102,7 +100,6 @@ export const useTimelineRuntime = ({
         orderedKeys.push(key);
       }
 
-      const type = timelineTypeFromEvent(item.event_type);
       const summary = item.summary_json && typeof item.summary_json === 'object' ? item.summary_json : {};
       const summaryMessage = typeof summary.message === 'string' ? summary.message.trim() : '';
       const message = summaryMessage || item.event_type.replace(/_/g, ' ');
@@ -123,7 +120,7 @@ export const useTimelineRuntime = ({
       date: key,
       items: buckets.get(key) ?? [],
     }));
-  }, [timeline]);
+  }, [timeline, timelineFilters]);
 
   const toggleTimelineFilter = useCallback((type: TimelineEventType) => {
     setTimelineFilters((current) => (current.includes(type) ? current.filter((item) => item !== type) : [...current, type]));

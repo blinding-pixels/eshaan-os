@@ -1,6 +1,6 @@
 import { hubRequest } from './transport';
 
-import type { HubProject, HubProjectMember } from './types';
+import type { HubProject, HubProjectInvite, HubProjectMember } from './types';
 
 export const listProjects = async (accessToken: string): Promise<HubProject[]> => {
   const data = await hubRequest<{ projects: HubProject[] }>(accessToken, '/api/hub/projects', {
@@ -55,34 +55,8 @@ export const createProjectInvite = async (
   accessToken: string,
   projectId: string,
   payload: { email: string; role?: string },
-): Promise<{
-  invite_request_id: string;
-  project_id: string;
-  email: string;
-  role: string;
-  requested_by_user_id: string;
-  status: string;
-  target_user_id: string | null;
-  reviewed_by_user_id: string | null;
-  reviewed_at: string | null;
-  created_at: string;
-  updated_at: string;
-}> => {
-  const data = await hubRequest<{
-    pending_invite: {
-      invite_request_id: string;
-      project_id: string;
-      email: string;
-      role: string;
-      requested_by_user_id: string;
-      status: string;
-      target_user_id: string | null;
-      reviewed_by_user_id: string | null;
-      reviewed_at: string | null;
-      created_at: string;
-      updated_at: string;
-    };
-  }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/invites`, {
+): Promise<HubProjectInvite> => {
+  const data = await hubRequest<{ pending_invite: HubProjectInvite }>(accessToken, `/api/hub/projects/${encodeURIComponent(projectId)}/invites`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });

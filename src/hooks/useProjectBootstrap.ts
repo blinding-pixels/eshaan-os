@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getProject, listPanes, listProjectMembers, listTimeline, type HubPaneSummary, type HubProject, type HubProjectMember } from '../services/hubContractApi';
 import { useProjects } from '../context/ProjectsContext';
 
@@ -26,11 +26,20 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
   const [timeline, setTimeline] = useState<ProjectTimelineEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const latestAccessTokenRef = useRef(accessToken);
+  const latestProjectIdRef = useRef(projectId);
+
+  useEffect(() => {
+    latestAccessTokenRef.current = accessToken;
+    latestProjectIdRef.current = projectId;
+  }, [accessToken, projectId]);
 
   const refreshProjectData = useCallback(async () => {
     if (!accessToken || !projectId) {
       return;
     }
+    const requestAccessToken = accessToken;
+    const requestProjectId = projectId;
 
     const [nextProject, nextPanes, nextTimeline, nextMembersResult] = await Promise.all([
       getProject(accessToken, projectId),
@@ -43,6 +52,10 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
           error: membersError instanceof Error ? membersError.message : 'Failed to load project members.',
         })),
     ]);
+
+    if (latestAccessTokenRef.current !== requestAccessToken || latestProjectIdRef.current !== requestProjectId) {
+      return;
+    }
 
     setProject(nextProject);
     setPanes(nextPanes.sort((a, b) => a.sort_order - b.sort_order));
@@ -67,7 +80,11 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
         await refreshProjectData();
         if (!cancelled) {
           window.localStorage.setItem(LAST_PROJECT_KEY, projectId);
-          await refreshProjects();
+          try {
+            await refreshProjects();
+          } catch (refreshError) {
+            console.warn('Projects refresh failed after project bootstrap:', refreshError);
+          }
         }
       } catch (loadError) {
         if (!cancelled) {

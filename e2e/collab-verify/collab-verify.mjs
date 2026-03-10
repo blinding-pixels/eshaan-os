@@ -400,10 +400,20 @@ const requestHubJson = async (path, token, init = {}) => {
     headers.set('Content-Type', 'application/json');
   }
 
-  return fetchJson(`${config.baseUrl}${path}`, {
+  const result = await fetchJson(`${config.baseUrl}${path}`, {
     ...init,
     headers,
   });
+  if (!result.response.ok) {
+    return result;
+  }
+
+  const payload = result.body.json;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.ok !== true || !('data' in payload) || payload.data === null) {
+    throw new Error(describeHttpError(`Hub request for ${path}`, result.response, result.body));
+  }
+
+  return result;
 };
 
 const resolveDocId = async (accessToken) => {
@@ -423,29 +433,46 @@ const resolveDocId = async (accessToken) => {
 
   const panesPayload = getEnvelopeData(panesResult.body.json);
   const panes = Array.isArray(panesPayload?.panes) ? panesPayload.panes : [];
-  const firstPane = panes[0];
 
-  if (!firstPane || typeof firstPane.pane_id !== 'string' || firstPane.pane_id.length === 0) {
+  if (panes.length === 0) {
     throw new Error(`No panes available for project ${config.projectId}.`);
   }
 
-  const paneDocResult = await requestHubJson(`/api/hub/panes/${encodeURIComponent(firstPane.pane_id)}/doc`, accessToken, {
-    method: 'GET',
-  });
-
-  if (paneDocResult.response.ok) {
-    const docId = parseDocIdPayload(paneDocResult.body.json);
-    if (docId) {
-      return docId;
+  let lastPaneError = null;
+  for (const pane of panes) {
+    if (!pane || typeof pane.pane_id !== 'string' || pane.pane_id.length === 0) {
+      continue;
     }
-    throw new Error(`Pane doc lookup succeeded but did not return a doc_id for pane ${firstPane.pane_id}.`);
+
+    try {
+      const paneDocResult = await requestHubJson(`/api/hub/panes/${encodeURIComponent(pane.pane_id)}/doc`, accessToken, {
+        method: 'GET',
+      });
+
+      if (paneDocResult.response.ok) {
+        const docId = parseDocIdPayload(paneDocResult.body.json);
+        if (docId) {
+          return docId;
+        }
+        lastPaneError = new Error(`Pane doc lookup succeeded but did not return a doc_id for pane ${pane.pane_id}.`);
+        continue;
+      }
+
+      if ((paneDocResult.response.status === 404 || paneDocResult.response.status === 405) && typeof pane.doc_id === 'string' && pane.doc_id.length > 0) {
+        return pane.doc_id;
+      }
+
+      lastPaneError = new Error(describeHttpError(`Pane doc lookup for ${pane.pane_id}`, paneDocResult.response, paneDocResult.body));
+    } catch (error) {
+      lastPaneError = error instanceof Error ? error : new Error(String(error));
+    }
   }
 
-  if ((paneDocResult.response.status === 404 || paneDocResult.response.status === 405) && typeof firstPane.doc_id === 'string' && firstPane.doc_id.length > 0) {
-    return firstPane.doc_id;
+  if (lastPaneError) {
+    throw lastPaneError;
   }
 
-  throw new Error(describeHttpError(`Pane doc lookup for ${firstPane.pane_id}`, paneDocResult.response, paneDocResult.body));
+  throw new Error(`No pane-backed doc was available for project ${config.projectId}.`);
 };
 
 const authorizeCollabTicket = async ({ accessToken, docId, label }) => {

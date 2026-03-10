@@ -12,6 +12,7 @@ import {
   type HubMentionTarget,
 } from '../services/hubContractApi';
 import { env } from '../lib/env';
+import { toBase64 } from '../lib/utils';
 import { extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
 
 type ProjectSpaceTab = 'overview' | 'work' | 'tools';
@@ -115,16 +116,6 @@ const extractDocMentionsFromLexicalState = (
   return [...output.values()];
 };
 
-const toBase64 = async (file: File): Promise<string> => {
-  const arrayBuffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return window.btoa(binary);
-};
-
 interface UseWorkspaceDocRuntimeParams {
   accessToken: string;
   activePaneDocId: string | null;
@@ -151,6 +142,7 @@ export const useWorkspaceDocRuntime = ({
   const [showResolvedDocComments, setShowResolvedDocComments] = useState(false);
   const [docCommentComposerOpen, setDocCommentComposerOpen] = useState(false);
   const [docCommentText, setDocCommentText] = useState('');
+  const [docCommentError, setDocCommentError] = useState<string | null>(null);
   const [selectedDocNodeKey, setSelectedDocNodeKey] = useState<string | null>(null);
   const commentTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [uploadingDocAsset, setUploadingDocAsset] = useState(false);
@@ -169,6 +161,13 @@ export const useWorkspaceDocRuntime = ({
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refreshDocComments = useCallback(async () => {
     if (!activePaneDocId) {
@@ -177,37 +176,43 @@ export const useWorkspaceDocRuntime = ({
       return;
     }
 
-    const response = await listComments(accessToken, {
-      project_id: projectId,
-      doc_id: activePaneDocId,
-    });
+    try {
+      const response = await listComments(accessToken, {
+        project_id: projectId,
+        doc_id: activePaneDocId,
+      });
 
-    setDocComments(
-      response.comments.map((comment) => ({
-        comment_id: comment.comment_id,
-        doc_id: comment.doc_id,
-        body_json: comment.body_json,
-        status: comment.status,
-        author_user_id: comment.author_user_id,
-        created_at: comment.created_at,
-        anchor_payload: comment.anchor_payload,
-        orphaned: comment.orphaned,
-        is_orphaned: comment.is_orphaned,
-      })),
-    );
-    setOrphanedDocComments(
-      response.orphaned_comments.map((comment) => ({
-        comment_id: comment.comment_id,
-        doc_id: comment.doc_id,
-        body_json: comment.body_json,
-        status: comment.status,
-        author_user_id: comment.author_user_id,
-        created_at: comment.created_at,
-        anchor_payload: comment.anchor_payload,
-        orphaned: comment.orphaned,
-        is_orphaned: comment.is_orphaned,
-      })),
-    );
+      setDocComments(
+        response.comments.map((comment) => ({
+          comment_id: comment.comment_id,
+          doc_id: comment.doc_id,
+          body_json: comment.body_json,
+          status: comment.status,
+          author_user_id: comment.author_user_id,
+          created_at: comment.created_at,
+          anchor_payload: comment.anchor_payload,
+          orphaned: comment.orphaned,
+          is_orphaned: comment.is_orphaned,
+        })),
+      );
+      setOrphanedDocComments(
+        response.orphaned_comments.map((comment) => ({
+          comment_id: comment.comment_id,
+          doc_id: comment.doc_id,
+          body_json: comment.body_json,
+          status: comment.status,
+          author_user_id: comment.author_user_id,
+          created_at: comment.created_at,
+          anchor_payload: comment.anchor_payload,
+          orphaned: comment.orphaned,
+          is_orphaned: comment.is_orphaned,
+        })),
+      );
+    } catch (error) {
+      console.warn('[workspace-doc] failed to refresh doc comments', error);
+      setDocComments([]);
+      setOrphanedDocComments([]);
+    }
   }, [accessToken, activePaneDocId, projectId]);
 
   useEffect(() => {
@@ -215,6 +220,7 @@ export const useWorkspaceDocRuntime = ({
     setSelectedDocNodeKey(null);
     setPendingDocFocusNodeKey(null);
     setDocCommentComposerOpen(false);
+    setDocCommentError(null);
     setCollabSession(null);
     setCollabSessionError(null);
     if (docSnapshotSaveTimerRef.current !== null) {
@@ -317,12 +323,21 @@ export const useWorkspaceDocRuntime = ({
       }
 
       docSnapshotSaveTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) {
+          return;
+        }
         const docMentions = extractDocMentionsFromLexicalState(payload.lexicalState);
         void saveDocSnapshot(accessToken, activePaneDocId, {
           snapshot_payload: snapshotPayload,
         })
           .then((result) => {
+            if (!mountedRef.current) {
+              return;
+            }
             docSnapshotVersionRef.current = result.snapshot_version;
+            if (!mountedRef.current) {
+              return;
+            }
             return materializeMentions(accessToken, {
               project_id: projectId,
               source_entity_type: 'doc',
@@ -453,27 +468,33 @@ export const useWorkspaceDocRuntime = ({
       },
     }));
 
-    await createDocAnchorComment(accessToken, {
-      project_id: projectId,
-      doc_id: activePaneDocId,
-      anchor_payload: {
-        kind: 'node',
-        nodeKey: selectedDocNodeKey,
-        context: {
-          surface: 'lexical-node',
+    setDocCommentError(null);
+    try {
+      await createDocAnchorComment(accessToken, {
+        project_id: projectId,
+        doc_id: activePaneDocId,
+        anchor_payload: {
+          kind: 'node',
+          nodeKey: selectedDocNodeKey,
+          context: {
+            surface: 'lexical-node',
+          },
         },
-      },
-      body_json: {
-        text,
-      },
-      mentions,
-    });
+        body_json: {
+          text,
+        },
+        mentions,
+      });
 
-    setDocCommentText('');
-    setDocCommentComposerOpen(false);
-    commentTriggerRef.current?.focus();
-    await refreshDocComments();
-    await refreshTimeline();
+      setDocCommentText('');
+      setDocCommentComposerOpen(false);
+      commentTriggerRef.current?.focus();
+      await refreshDocComments();
+      await refreshTimeline();
+    } catch (error) {
+      console.warn('[workspace-doc] failed to add doc comment', error);
+      setDocCommentError(error instanceof Error ? error.message : 'Failed to add doc comment.');
+    }
   }, [accessToken, activePaneDocId, docCommentText, projectId, refreshDocComments, refreshTimeline, selectedDocNodeKey]);
 
   const onDocCommentDialogOpenChange = useCallback((open: boolean) => {
@@ -496,6 +517,7 @@ export const useWorkspaceDocRuntime = ({
     collabSessionError,
     commentTriggerRef,
     docCommentComposerOpen,
+    docCommentError,
     docCommentText,
     docComments,
     onAddDocComment,

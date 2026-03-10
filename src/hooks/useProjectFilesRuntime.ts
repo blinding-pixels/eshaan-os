@@ -7,6 +7,7 @@ import {
   uploadFile,
   type HubTrackedFile,
 } from '../services/hubContractApi';
+import { toBase64 } from '../lib/utils';
 import type { FilesModuleItem } from '../components/project-space/FilesModuleSkin';
 
 const formatFileSize = (sizeBytes: number): string => {
@@ -55,16 +56,6 @@ const trackedFileToModuleItem = (file: HubTrackedFile): FilesModuleItem => {
   };
 };
 
-const toBase64 = async (file: File): Promise<string> => {
-  const arrayBuffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return window.btoa(binary);
-};
-
 interface AssetRootSummary {
   asset_root_id: string;
   project_id: string;
@@ -105,6 +96,7 @@ export const useProjectFilesRuntime = ({
   const [trackedPaneFilesByPaneId, setTrackedPaneFilesByPaneId] = useState<Record<string, FilesModuleItem[]>>({});
 
   const fileUploadTimersRef = useRef<Record<string, number>>({});
+  const fileRemovalTimersRef = useRef<Record<string, number>>({});
   const pendingAssetRootRef = useRef<Promise<string> | null>(null);
 
   const refreshAssetRoots = useCallback(async () => {
@@ -185,6 +177,10 @@ export const useProjectFilesRuntime = ({
         window.clearInterval(timer);
       }
       fileUploadTimersRef.current = {};
+      for (const timer of Object.values(fileRemovalTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      fileRemovalTimersRef.current = {};
     };
   }, []);
 
@@ -283,9 +279,11 @@ export const useProjectFilesRuntime = ({
             }));
 
             await refreshTrackedProjectFiles();
-            window.setTimeout(() => {
+            const removalTimer = window.setTimeout(() => {
               removePendingProjectFile(entry.item.id);
+              delete fileRemovalTimersRef.current[entry.item.id];
             }, 450);
+            fileRemovalTimersRef.current[entry.item.id] = removalTimer;
           } catch (error) {
             updatePendingProjectFile(entry.item.id, (current) => ({
               ...current,
@@ -380,9 +378,11 @@ export const useProjectFilesRuntime = ({
             }));
 
             await Promise.all([refreshTrackedProjectFiles(), refreshTrackedPaneFiles(paneIdForUpload)]);
-            window.setTimeout(() => {
+            const removalTimer = window.setTimeout(() => {
               removePendingPaneFile(paneIdForUpload, entry.item.id);
+              delete fileRemovalTimersRef.current[entry.item.id];
             }, 450);
+            fileRemovalTimersRef.current[entry.item.id] = removalTimer;
           } catch (error) {
             updatePendingPaneFile(paneIdForUpload, entry.item.id, (current) => ({
               ...current,

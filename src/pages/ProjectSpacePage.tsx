@@ -403,7 +403,6 @@ const ProjectSpaceWorkspace = ({
     accessToken,
     projectId: project.project_id,
     panes,
-    collections,
     activeTab,
     activePaneId: activePane?.pane_id || null,
     sessionUserId,
@@ -430,8 +429,6 @@ const ProjectSpaceWorkspace = ({
   const { refreshTimeline, timelineClusters, timelineFilters, toggleTimelineFilter } = useTimelineRuntime({
     accessToken,
     projectId: project.project_id,
-    activeTab,
-    panes,
     timeline,
     setTimeline,
   });
@@ -560,6 +557,7 @@ const ProjectSpaceWorkspace = ({
     collabSessionError,
     commentTriggerRef,
     docCommentComposerOpen,
+    docCommentError,
     docCommentText,
     docComments,
     onAddDocComment,
@@ -1478,6 +1476,11 @@ const ProjectSpaceWorkspace = ({
                       Add a node-anchored comment for block {selectedDocNodeKey || 'unknown'}.
                     </DialogDescription>
                   </DialogHeader>
+                  {docCommentError ? (
+                    <InlineNotice variant="danger" title="Doc comment failed">
+                      {docCommentError}
+                    </InlineNotice>
+                  ) : null}
                   <CommentComposer
                     accessToken={accessToken}
                     projectId={project.project_id}

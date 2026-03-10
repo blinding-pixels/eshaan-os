@@ -62,6 +62,7 @@ export const useProjectMembers = ({
   );
 
   return {
+    // passthrough: projectMembers is owned by the bootstrap fetch, not this hook
     projectMembers,
     projectMemberMutationError,
     projectMemberMutationNotice,

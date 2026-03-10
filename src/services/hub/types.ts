@@ -33,6 +33,20 @@ export interface HubProjectMember {
   email: string | null;
 }
 
+export interface HubProjectInvite {
+  invite_request_id: string;
+  project_id: string;
+  email: string;
+  role: string;
+  requested_by_user_id: string;
+  status: string;
+  target_user_id: string | null;
+  reviewed_by_user_id: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface HubPaneSummary {
   pane_id: string;
   project_id: string;

@@ -135,31 +135,57 @@ export const usePaneMutations = ({
       }
 
       const target = ordered[nextIndex];
-      await updatePane(accessToken, pane.pane_id, { sort_order: target.sort_order });
-      await updatePane(accessToken, target.pane_id, { sort_order: pane.sort_order });
-
-      await refreshProjectData();
+      const originalSortOrder = pane.sort_order;
+      const targetSortOrder = target.sort_order;
+      try {
+        await updatePane(accessToken, pane.pane_id, { sort_order: targetSortOrder });
+        try {
+          await updatePane(accessToken, target.pane_id, { sort_order: originalSortOrder });
+        } catch (error) {
+          try {
+            await updatePane(accessToken, pane.pane_id, { sort_order: originalSortOrder });
+          } catch {
+            // best-effort rollback
+          }
+          setPaneMutationError(error instanceof Error ? error.message : 'Failed to reorder panes.');
+          return;
+        }
+      } catch (error) {
+        setPaneMutationError(error instanceof Error ? error.message : 'Failed to reorder panes.');
+        return;
+      } finally {
+        await refreshProjectData();
+      }
     },
     [accessToken, panes, refreshProjectData],
   );
 
   const onTogglePinned = useCallback(
     async (pane: HubPaneSummary) => {
-      const updated = await updatePane(accessToken, pane.pane_id, { pinned: !pane.pinned });
-      updatePaneInState(updated);
+      try {
+        const updated = await updatePane(accessToken, pane.pane_id, { pinned: !pane.pinned });
+        updatePaneInState(updated);
+      } catch (error) {
+        setPaneMutationError(error instanceof Error ? error.message : 'Failed to toggle pin state.');
+      }
     },
     [accessToken, updatePaneInState],
   );
 
   const onDeletePane = useCallback(
     async (pane: HubPaneSummary, activePaneId: string | null): Promise<string | null> => {
-      await deletePane(accessToken, pane.pane_id);
-      setPanes((current) => current.filter((entry) => entry.pane_id !== pane.pane_id));
-      if (activePaneId === pane.pane_id) {
-        const fallback = panes.find((entry) => entry.pane_id !== pane.pane_id);
-        return fallback ? `/projects/${projectId}/work/${fallback.pane_id}` : `/projects/${projectId}/overview`;
+      try {
+        await deletePane(accessToken, pane.pane_id);
+        setPanes((current) => current.filter((entry) => entry.pane_id !== pane.pane_id));
+        if (activePaneId === pane.pane_id) {
+          const fallback = panes.find((entry) => entry.pane_id !== pane.pane_id);
+          return fallback ? `/projects/${projectId}/work/${fallback.pane_id}` : `/projects/${projectId}/overview`;
+        }
+        return null;
+      } catch (error) {
+        setPaneMutationError(error instanceof Error ? error.message : 'Failed to delete pane.');
+        return null;
       }
-      return null;
     },
     [accessToken, panes, projectId, setPanes],
   );

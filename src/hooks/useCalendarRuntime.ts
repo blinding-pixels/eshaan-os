@@ -37,11 +37,11 @@ export const useCalendarRuntime = ({ accessToken, projectId, activeTab }: UseCal
     let cancelled = false;
     const refreshCalendar = async () => {
       setCalendarLoading(true);
+      setCalendarError(null);
       try {
         const result = await queryCalendar(accessToken, projectId, calendarMode);
         if (!cancelled) {
           setCalendarEvents(result.events);
-          setCalendarError(null);
         }
       } catch (error) {
         if (!cancelled) {

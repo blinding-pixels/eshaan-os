@@ -291,6 +291,7 @@ export const useProjectViewsRuntime = ({
       const nextCollections = await listCollections(accessToken, projectId);
       setCollections(nextCollections);
 
+      // Intentional cache warm-up: field results are discarded.
       await Promise.all(nextCollections.map((collection) => listCollectionFields(accessToken, collection.collection_id)));
 
       const nextViews = await listViews(accessToken, projectId);
@@ -451,6 +452,7 @@ export const useProjectViewsRuntime = ({
       }
       const groupFieldId = kanbanRuntimeByViewId[viewId]?.groupFieldId;
       if (!groupFieldId) {
+        setRecordsError('Cannot move card: Kanban grouping is not configured.');
         return;
       }
       try {
