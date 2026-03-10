@@ -185,13 +185,31 @@ const completeKeycloakLogin = async (page, account) => {
   ]);
 };
 
+const ensureProjectsIndexReady = async (page) => {
+  const projectsHeading = page.getByRole('heading', { name: 'Projects' }).first();
+  const projectList = page.getByRole('list', { name: 'Project list' });
+
+  await page.goto('/projects', { waitUntil: 'domcontentloaded' });
+  await expect(projectsHeading).toBeVisible({ timeout: 30_000 });
+  await expect(projectList).toBeVisible({ timeout: 30_000 });
+};
+
+export const reopenStableProjectsPage = async (page) => {
+  const context = page.context();
+  const nextPage = await context.newPage();
+  await ensureProjectsIndexReady(nextPage);
+  await page.close().catch(() => {});
+  return nextPage;
+};
+
 export const loginWithMintedToken = async (page, account) => {
   const token = mintToken(account.email, account.password);
   await bootstrapAuth(page, token);
 
   await page.goto('/projects', { waitUntil: 'domcontentloaded' });
   const projectsHeading = page.getByRole('heading', { name: 'Projects' }).first();
-  if (await projectsHeading.isVisible().catch(() => false)) {
+  const projectList = page.getByRole('list', { name: 'Project list' });
+  if ((await projectsHeading.isVisible().catch(() => false)) && (await projectList.isVisible().catch(() => false))) {
     return;
   }
 
@@ -201,9 +219,29 @@ export const loginWithMintedToken = async (page, account) => {
   await loginButton.click();
 
   if (await projectsHeading.isVisible({ timeout: 10_000 }).catch(() => false)) {
+    await ensureProjectsIndexReady(page);
     return;
   }
 
   await completeKeycloakLogin(page, account);
-  await expect(projectsHeading).toBeVisible({ timeout: 30_000 });
+  await ensureProjectsIndexReady(page);
+};
+
+export const loginThroughBrowser = async (page, account) => {
+  const token = mintToken(account.email, account.password);
+  await bootstrapAuth(page, token);
+
+  await page.goto('/projects', { waitUntil: 'domcontentloaded' });
+  const projectsHeading = page.getByRole('heading', { name: 'Projects' }).first();
+  const projectList = page.getByRole('list', { name: 'Project list' });
+  if ((await projectsHeading.isVisible().catch(() => false)) && (await projectList.isVisible().catch(() => false))) {
+    return;
+  }
+
+  const loginButton = page.getByRole('button', { name: /continue with keycloak|sign in with keycloak/i });
+  await expect(loginButton).toBeVisible({ timeout: 20_000 });
+  await loginButton.click();
+
+  await completeKeycloakLogin(page, account);
+  await ensureProjectsIndexReady(page);
 };
