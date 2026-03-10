@@ -1451,6 +1451,12 @@ const insertFileStmt = db.prepare(`
   INSERT INTO files (file_id, project_id, asset_root_id, provider, provider_path, name, mime_type, size_bytes, hash, metadata_json, created_by, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
+const filesByProjectStmt = db.prepare(`
+  SELECT *
+  FROM files
+  WHERE project_id = ?
+  ORDER BY created_at DESC, file_id DESC
+`);
 const insertFileBlobStmt = db.prepare('INSERT INTO file_blobs (file_id, storage_pointer, created_at) VALUES (?, ?, ?)');
 
 const insertAttachmentStmt = db.prepare(`
@@ -2051,6 +2057,9 @@ const cleanupExpiredCollabTickets = () => {
   }
 };
 
+const collabTicketCleanupInterval = setInterval(cleanupExpiredCollabTickets, 60_000);
+collabTicketCleanupInterval.unref?.();
+
 const issueCollabTicket = ({ docId, paneId, projectId, userId, displayName, accessToken, devAuthMode = false }) => {
   cleanupExpiredCollabTickets();
   const ticket = `wst_${randomUUID().replace(/-/g, '')}`;
@@ -2083,7 +2092,6 @@ const consumeCollabTicket = ({ wsTicket, docId }) => {
     return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired collaboration ticket.' } };
   }
 
-  collabTicketStore.delete(wsTicket);
   if (entry.expires_at_ms <= Date.now()) {
     return { error: { status: 401, code: 'unauthorized', message: 'Invalid or expired collaboration ticket.' } };
   }
@@ -2447,6 +2455,34 @@ const reassignTasksForRemovedMember = ({ projectId, removedUserId, nextOwnerUser
 
 const resolveMutationContextPaneId = ({ body = null, requestUrl = null }) =>
   asText(body?.mutation_context_pane_id) || asText(requestUrl?.searchParams?.get('mutation_context_pane_id'));
+
+const trackedFileRecord = (row) => {
+  const metadata = parseJsonObject(row.metadata_json, {});
+  const metadataPaneId = asNullableText(metadata.pane_id);
+  const pathPaneId = asText(row.provider_path).match(/^Pane Files\/([^/]+)(?:\/|$)/)?.[1] || null;
+  const paneId = metadataPaneId || pathPaneId;
+  return {
+    file_id: row.file_id,
+    project_id: row.project_id,
+    asset_root_id: row.asset_root_id,
+    provider: row.provider,
+    asset_path: row.provider_path,
+    provider_path: row.provider_path,
+    name: row.name,
+    mime_type: row.mime_type,
+    size_bytes: row.size_bytes,
+    created_by: row.created_by,
+    created_at: row.created_at,
+    scope: paneId ? 'pane' : 'project',
+    pane_id: paneId,
+    metadata,
+    proxy_url: buildAssetProxyPath({
+      projectId: row.project_id,
+      assetRootId: row.asset_root_id,
+      assetPath: row.provider_path,
+    }),
+  };
+};
 
 const resolveProjectContentWriteGate = ({ userId, projectId, paneId = '' }) => {
   const normalizedPaneId = asText(paneId);
@@ -6209,6 +6245,47 @@ const server = createServer(async (request, response) => {
       const timestamp = nowIso();
       insertAssetRootStmt.run(rootId, projectId, provider, rootPath, toJson(body.connection_ref ?? null), timestamp, timestamp);
       send(response, jsonResponse(201, okEnvelope({ asset_root_id: rootId })));
+      return;
+    }
+
+    const projectFilesMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/files$/);
+    if (projectFilesMatch && request.method === 'GET') {
+      const auth = await withAuth(request);
+      if (auth.error) {
+        send(response, auth.error);
+        return;
+      }
+      const projectId = decodeURIComponent(projectFilesMatch[1]);
+      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
+      if (projectGate.error) {
+        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
+        return;
+      }
+
+      const scope = asText(requestUrl.searchParams.get('scope') || 'all').toLowerCase();
+      const paneId = asText(requestUrl.searchParams.get('pane_id'));
+      if (scope !== 'all' && scope !== 'project' && scope !== 'pane') {
+        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'scope must be all, project, or pane.')));
+        return;
+      }
+      if (scope === 'pane') {
+        if (!paneId) {
+          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'pane_id is required when scope is pane.')));
+          return;
+        }
+        const pane = paneByIdStmt.get(paneId);
+        if (!pane || pane.project_id !== projectId) {
+          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
+          return;
+        }
+      }
+
+      const files = filesByProjectStmt
+        .all(projectId)
+        .map(trackedFileRecord)
+        .filter((file) => scope !== 'pane' || file.pane_id === paneId);
+
+      send(response, jsonResponse(200, okEnvelope({ files })));
       return;
     }
 

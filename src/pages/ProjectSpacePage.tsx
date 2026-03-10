@@ -306,6 +306,7 @@ const ProjectSpaceWorkspace = ({
     () => paneCanEditForUser(activePane, sessionUserId),
     [activePane, sessionUserId],
   );
+  const projectCanWrite = project.membership_role === 'owner';
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
@@ -1209,18 +1210,20 @@ const ProjectSpaceWorkspace = ({
               <p className="mt-3 text-xs text-muted">Pane switcher hidden. Use the focusable toggle above to reveal it.</p>
             ) : null}
 
-            <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreatePaneSubmit}>
-              <input
-                value={creatingPaneName}
-                onChange={(event) => setCreatingPaneName(event.target.value)}
-                className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
-                placeholder="New pane name"
-                aria-label="New pane name"
-              />
-              <button type="submit" className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary">
-                Create pane
-              </button>
-            </form>
+            {projectCanWrite ? (
+              <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreatePaneSubmit}>
+                <input
+                  value={creatingPaneName}
+                  onChange={(event) => setCreatingPaneName(event.target.value)}
+                  className="rounded-panel border border-border-muted bg-surface px-3 py-1.5 text-sm text-text"
+                  placeholder="New pane name"
+                  aria-label="New pane name"
+                />
+                <button type="submit" className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary">
+                  Create pane
+                </button>
+              </form>
+            ) : null}
             {paneMutationError ? (
               <InlineNotice variant="danger" className="mt-2" title="Pane update failed">
                 {paneMutationError}
