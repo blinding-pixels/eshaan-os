@@ -414,6 +414,7 @@ export const useWorkspaceDocRuntime = ({
       if (!activePaneDocId) {
         return;
       }
+      const uploadDocId = activePaneDocId;
 
       const form = event.currentTarget;
       const input = form.elements.namedItem('doc-asset-file') as HTMLInputElement | null;
@@ -436,9 +437,12 @@ export const useWorkspaceDocRuntime = ({
           metadata: {
             scope: 'project',
             attached_entity_type: 'doc',
-            attached_entity_id: activePaneDocId,
+            attached_entity_id: uploadDocId,
           },
         });
+        if (!mountedRef.current) {
+          return;
+        }
 
         setPendingDocAssetEmbed({
           embed_id: `embed-${Date.now()}`,
@@ -522,8 +526,12 @@ export const useWorkspaceDocRuntime = ({
 
   const onResolveDocComment = useCallback(
     async (commentId: string, nextStatus: 'open' | 'resolved') => {
-      await setCommentStatus(accessToken, commentId, nextStatus);
-      await refreshDocComments();
+      try {
+        await setCommentStatus(accessToken, commentId, nextStatus);
+        await refreshDocComments();
+      } catch (error) {
+        console.warn('[workspace-doc] failed to resolve doc comment', error);
+      }
     },
     [accessToken, refreshDocComments],
   );

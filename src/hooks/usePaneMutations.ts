@@ -187,9 +187,10 @@ export const usePaneMutations = ({
     async (pane: HubPaneSummary, activePaneId: string | null): Promise<string | null> => {
       try {
         await deletePane(accessToken, pane.pane_id);
-        setPanes((current) => current.filter((entry) => entry.pane_id !== pane.pane_id));
+        const remaining = panes.filter((entry) => entry.pane_id !== pane.pane_id);
+        setPanes(() => remaining);
         if (activePaneId === pane.pane_id) {
-          const fallback = panes.find((entry) => entry.pane_id !== pane.pane_id);
+          const fallback = remaining[0];
           return fallback ? `/projects/${projectId}/work/${fallback.pane_id}` : `/projects/${projectId}/overview`;
         }
         return null;
@@ -239,7 +240,6 @@ export const usePaneMutations = ({
         }
       } catch (error) {
         setPaneMutationError(error instanceof Error ? error.message : 'Failed to update pane.');
-        throw error;
       }
     },
     [accessToken, projectId, setTimeline, updatePaneInState],
