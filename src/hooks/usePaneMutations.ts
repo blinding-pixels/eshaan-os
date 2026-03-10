@@ -89,9 +89,15 @@ export const usePaneMutations = ({
         });
 
         setPanes((current) => [...current, nextPane].sort((a, b) => a.sort_order - b.sort_order));
-        await refreshProjectData();
-        const nextTimeline = await listTimeline(accessToken, projectId);
-        setTimeline(nextTimeline);
+        try {
+          await refreshProjectData();
+          const nextTimeline = await listTimeline(accessToken, projectId);
+          setTimeline(nextTimeline);
+        } catch (error) {
+          setPaneMutationError(
+            `Pane created, but follow-up refresh failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+          );
+        }
         return nextPane;
       } catch (error) {
         setPaneMutationError(error instanceof Error ? error.message : 'Failed to create pane.');
@@ -155,7 +161,11 @@ export const usePaneMutations = ({
         setPaneMutationError(error instanceof Error ? error.message : 'Failed to reorder panes.');
         return;
       } finally {
-        await refreshProjectData();
+        try {
+          await refreshProjectData();
+        } catch (refreshError) {
+          console.warn('Pane refresh failed after reorder:', refreshError);
+        }
       }
     },
     [accessToken, panes, refreshProjectData],
@@ -193,15 +203,19 @@ export const usePaneMutations = ({
 
   const onTogglePaneMember = useCallback(
     async (pane: HubPaneSummary, userId: string) => {
-      const isMember = pane.members.some((member) => member.user_id === userId);
-      if (isMember) {
-        await removePaneMember(accessToken, pane.pane_id, userId);
-      } else {
-        await addPaneMember(accessToken, pane.pane_id, userId);
-      }
+      try {
+        const isMember = pane.members.some((member) => member.user_id === userId);
+        if (isMember) {
+          await removePaneMember(accessToken, pane.pane_id, userId);
+        } else {
+          await addPaneMember(accessToken, pane.pane_id, userId);
+        }
 
-      const refreshed = await listPanes(accessToken, projectId);
-      setPanes(refreshed);
+        const refreshed = await listPanes(accessToken, projectId);
+        setPanes([...refreshed].sort((a, b) => a.sort_order - b.sort_order));
+      } catch (error) {
+        setPaneMutationError(error instanceof Error ? error.message : 'Failed to update pane members.');
+      }
     },
     [accessToken, projectId, setPanes],
   );

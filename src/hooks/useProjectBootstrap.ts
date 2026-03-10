@@ -28,6 +28,7 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
   const [error, setError] = useState<string | null>(null);
   const latestAccessTokenRef = useRef(accessToken);
   const latestProjectIdRef = useRef(projectId);
+  const latestRefreshRequestRef = useRef(0);
   latestAccessTokenRef.current = accessToken;
   latestProjectIdRef.current = projectId;
 
@@ -35,6 +36,7 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
     if (!accessToken || !projectId) {
       return;
     }
+    const requestId = ++latestRefreshRequestRef.current;
     const requestAccessToken = accessToken;
     const requestProjectId = projectId;
 
@@ -50,7 +52,11 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
         })),
     ]);
 
-    if (latestAccessTokenRef.current !== requestAccessToken || latestProjectIdRef.current !== requestProjectId) {
+    if (
+      latestAccessTokenRef.current !== requestAccessToken ||
+      latestProjectIdRef.current !== requestProjectId ||
+      requestId !== latestRefreshRequestRef.current
+    ) {
       return;
     }
 
@@ -66,6 +72,11 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
 
   useEffect(() => {
     if (!accessToken || !projectId) {
+      setError(null);
+      setProject(null);
+      setPanes([]);
+      setProjectMembers([]);
+      setTimeline([]);
       setLoading(false);
       return;
     }

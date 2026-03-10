@@ -162,6 +162,7 @@ export const useWorkspaceDocRuntime = ({
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
   const inFlightDocSnapshotHashRef = useRef<string | null>(null);
+  const latestDocCommentsRequestRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -176,12 +177,16 @@ export const useWorkspaceDocRuntime = ({
       setOrphanedDocComments([]);
       return;
     }
+    const requestId = ++latestDocCommentsRequestRef.current;
 
     try {
       const response = await listComments(accessToken, {
         project_id: projectId,
         doc_id: activePaneDocId,
       });
+      if (requestId !== latestDocCommentsRequestRef.current) {
+        return;
+      }
 
       setDocComments(
         response.comments.map((comment) => ({
@@ -210,6 +215,9 @@ export const useWorkspaceDocRuntime = ({
         })),
       );
     } catch (error) {
+      if (requestId !== latestDocCommentsRequestRef.current) {
+        return;
+      }
       console.warn('[workspace-doc] failed to refresh doc comments', error);
       setDocComments([]);
       setOrphanedDocComments([]);
@@ -240,6 +248,7 @@ export const useWorkspaceDocRuntime = ({
     }
 
     const issueSession = async () => {
+      setCollabSessionError(null);
       try {
         const authorization = await authorizeCollabDoc(accessToken, activePaneDocId);
         if (cancelled) {
