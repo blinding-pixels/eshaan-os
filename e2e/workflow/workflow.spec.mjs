@@ -1,259 +1,303 @@
-
 import { expect, test } from '@playwright/test';
-import { loginWithMintedToken } from './helpers/workflowAuth.mjs';
+import { loginThroughBrowser, mintToken, reopenStableProjectsPage } from './helpers/workflowAuth.mjs';
+import {
+  collabAuthorizeStatus,
+  listProjectMembers,
+  loadSessionSummary,
+  listProjectPanes,
+  waitForProjectPane,
+} from './helpers/workflowHubApi.mjs';
 import {
   extractPaneIdFromPathname,
   openOverviewTab,
   openProject,
   openToolsTab,
-  openWorkTab,
 } from './helpers/workflowNavigation.mjs';
 import { supportsProjectCalendar, workflowConfig } from './helpers/workflowEnv.mjs';
 
-const workflowState = {
+const createWorkflowState = () => ({
+  tokenA: '',
+  tokenB: '',
+  userAId: '',
+  userBId: '',
   projectId: '',
-  createdEventTitle: '',
-  createdEventRecordVisible: false,
+  createdPaneName: '',
   calendarSkipReason: 'Project calendar creation UI not implemented in this build',
   createdPaneId: '',
-};
+  createdPaneDocId: '',
+  moduleCountAfterSave: 0,
+});
 
+let workflowState = createWorkflowState();
+const workflowInviteEmailB = String(
+  process.env.TEST_INVITE_EMAIL_B
+  || process.env.HUB_SMOKE_USER_B_EMAIL
+  || workflowConfig.accountB.email,
+).trim();
 const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const toDatetimeLocalInput = (date) => {
-  const source = new Date(date);
-  source.setSeconds(0, 0);
+const initializeWorkflowContext = async () => {
+  if (workflowState.tokenA && workflowState.tokenB && workflowState.userAId && workflowState.userBId) {
+    return;
+  }
 
-  const year = source.getFullYear();
-  const month = String(source.getMonth() + 1).padStart(2, '0');
-  const day = String(source.getDate()).padStart(2, '0');
-  const hours = String(source.getHours()).padStart(2, '0');
-  const minutes = String(source.getMinutes()).padStart(2, '0');
+  workflowState.tokenA = mintToken(workflowConfig.accountA.email, workflowConfig.accountA.password);
+  workflowState.tokenB = mintToken(workflowConfig.accountB.email, workflowConfig.accountB.password);
 
-  return `${year}-${month}-${day}T${hours}:${minutes}`;
+  const [sessionA, sessionB] = await Promise.all([
+    loadSessionSummary(workflowState.tokenA),
+    loadSessionSummary(workflowState.tokenB),
+  ]);
+
+  workflowState.userAId = sessionA.userId;
+  workflowState.userBId = sessionB.userId;
 };
 
-const eventChip = (page, title) =>
-  page.getByRole('button', {
-    name: new RegExp(`^${escapeRegExp(title)},`, 'i'),
-  }).first();
-
-const openProjectCalendarSurface = async (page, projectId) => {
-  await openOverviewTab(page, projectId);
-
-  const overviewCalendarToggle = page.getByRole('tablist', { name: 'Overview views' }).getByRole('button', { name: 'Calendar' });
-  if (await overviewCalendarToggle.isVisible({ timeout: 5_000 }).catch(() => false)) {
-    await overviewCalendarToggle.click();
+const resolveProjectId = async (page) => {
+  const preferredProjectId = workflowState.projectId || workflowConfig.projectId;
+  const projectId = await openProject(page, preferredProjectId);
+  if (!projectId) {
+    throw new Error('No project found for workflow verification.');
   }
-
-  const calendarHeading = page.getByRole('heading', { name: 'Project Calendar' });
-  if (!(await calendarHeading.isVisible({ timeout: 5_000 }).catch(() => false))) {
-    return false;
-  }
-
-  return true;
-};
-
-const resolveProjectIdOrSkip = async (page) => {
-  try {
-    const projectId = await openProject(page, workflowState.projectId || workflowConfig.projectId);
-    if (!projectId) {
-      test.skip(true, 'No project found. Set PROJECT_ID or ensure account A can access at least one project.');
-    }
-    workflowState.projectId = projectId;
-    return projectId;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown project open failure';
-    test.skip(true, `Project could not be opened in this environment: ${message}`);
-    return '';
-  }
+  workflowState.projectId = projectId;
+  return projectId;
 };
 
 test.describe.serial('workflow reality checks', () => {
-  test('TEST 1 — Project calendar event creation (User A)', async ({ page }) => {
-    if (!supportsProjectCalendar) {
-      workflowState.calendarSkipReason = 'WORKFLOW_CALENDAR_MODE is not set to project/both for project calendar flow';
-      test.skip(true, workflowState.calendarSkipReason);
-    }
-
-    await loginWithMintedToken(page, workflowConfig.accountA);
-    const projectId = await resolveProjectIdOrSkip(page);
-
-    if (!(await openProjectCalendarSurface(page, projectId))) {
-      workflowState.calendarSkipReason = 'Project calendar creation UI not implemented in this build';
-      test.skip(true, workflowState.calendarSkipReason);
-    }
-
-    let workState = null;
-    if (!(await page.getByRole('button', { name: 'Create event' }).isVisible().catch(() => false))) {
-      workState = await openWorkTab(page, projectId, workflowConfig.paneId);
-      if (workState.state !== 'ready') {
-        workflowState.calendarSkipReason = 'Project calendar creation UI not implemented in this build';
-        test.skip(true, workflowState.calendarSkipReason);
-      }
-    }
-
-    const eventTitleField = page.getByLabel('Event title');
-    if (!(await eventTitleField.isVisible().catch(() => false))) {
-      workflowState.calendarSkipReason = 'Project calendar creation UI not implemented in this build';
-      test.skip(true, workflowState.calendarSkipReason);
-    }
-
-    const eventTitle = `workflow-e2e-event-${Date.now().toString(36)}`;
-    const start = new Date(Date.now() + 5 * 60 * 1000);
-    const end = new Date(start.getTime() + 45 * 60 * 1000);
-
-    await eventTitleField.fill(eventTitle);
-    await page.getByLabel('Event start').fill(toDatetimeLocalInput(start));
-    await page.getByLabel('Event end').fill(toDatetimeLocalInput(end));
-    await page.getByRole('button', { name: 'Create event' }).click();
-
-    await expect(eventChip(page, eventTitle)).toBeVisible();
-
-    if (!(await openProjectCalendarSurface(page, projectId))) {
-      workflowState.calendarSkipReason = 'Project calendar creation UI not implemented in this build';
-      test.skip(true, workflowState.calendarSkipReason);
-    }
-
-    const allScopeButton = page.getByRole('button', { name: 'All' });
-    if (await allScopeButton.isVisible().catch(() => false)) {
-      await allScopeButton.click();
-    }
-
-    await expect(eventChip(page, eventTitle)).toBeVisible();
-
-    workflowState.createdEventTitle = eventTitle;
-    workflowState.createdEventRecordVisible = true;
-    if (workState?.paneId) {
-      workflowState.createdPaneId = workState.paneId;
-    }
+  test.beforeAll(async () => {
+    workflowState = createWorkflowState();
+    await initializeWorkflowContext();
   });
 
-  test('TEST 2 — Collaboration: User B sees project calendar event (shared reality)', async ({ page }) => {
-    if (!workflowState.createdEventRecordVisible || !workflowState.createdEventTitle) {
-      test.skip(true, workflowState.calendarSkipReason || 'Project calendar creation precondition was skipped.');
-    }
+  test('TEST 1 — Browser login + project overview are real', async ({ page }) => {
+    await loginThroughBrowser(page, workflowConfig.accountA);
+    const activePage = await reopenStableProjectsPage(page);
+    const projectId = await resolveProjectId(activePage);
 
-    await loginWithMintedToken(page, workflowConfig.accountB);
-    const projectId = workflowState.projectId || workflowConfig.projectId;
-    if (!projectId) {
-      test.skip(true, 'No project id available from Test 1.');
-    }
+    await expect(activePage.getByText('PROJECT SPACE', { exact: false })).toBeVisible();
+    await expect(activePage.getByRole('tablist', { name: 'Project space tabs' })).toBeVisible();
+    await expect(activePage.getByRole('tab', { name: 'Overview' })).toBeVisible();
+    await expect(activePage.getByRole('tab', { name: 'Work' })).toBeVisible();
+    await expect(activePage.getByRole('tab', { name: 'Tools' })).toBeVisible();
 
-    if (!(await openProjectCalendarSurface(page, projectId))) {
-      test.skip(true, 'Project calendar creation UI not implemented in this build');
-    }
-
-    const allScopeButton = page.getByRole('button', { name: 'All' });
-    if (await allScopeButton.isVisible().catch(() => false)) {
-      await allScopeButton.click();
-    }
-
-    await expect(eventChip(page, workflowState.createdEventTitle)).toBeVisible();
+    const membersState = await listProjectMembers(workflowState.tokenA, projectId);
+    expect(membersState.members.some((member) => member.user_id === workflowState.userAId)).toBe(true);
+    expect(membersState.members.some((member) => member.user_id === workflowState.userBId)).toBe(true);
   });
 
-  test('TEST 3 — Module creation + persistence (User A)', async ({ page }) => {
+  test('TEST 2 — Work pane creation + module persistence survive reload and persist to backend', async ({ page }) => {
     if (!workflowConfig.modulesEnabled) {
       test.skip(true, 'WORKFLOW_MODULES=false');
     }
 
-    await loginWithMintedToken(page, workflowConfig.accountA);
-    const projectId = await resolveProjectIdOrSkip(page);
+    await loginThroughBrowser(page, workflowConfig.accountA);
+    const activePage = await reopenStableProjectsPage(page);
+    const projectId = await resolveProjectId(activePage);
+    await expect(activePage.getByText('PROJECT SPACE', { exact: false })).toBeVisible({ timeout: 15_000 });
 
-    const workState = await openWorkTab(page, projectId, workflowConfig.paneId || workflowState.createdPaneId);
-    expect(workState.state, `Expected work surface to be ready, got "${workState.state}"`).toBe('ready');
-
-    const newPaneInput = page.getByLabel('New pane name');
-    const createPaneButton = page.getByRole('button', { name: 'Create pane' });
-    const paneCreationVisible = (await newPaneInput.isVisible().catch(() => false)) && (await createPaneButton.isVisible().catch(() => false));
-
-    let paneName = '';
-    if (paneCreationVisible) {
-      paneName = `workflow-modules-${Date.now().toString(36)}`;
-      await newPaneInput.fill(paneName);
-      await createPaneButton.click();
-      await expect(page.getByRole('heading', { name: paneName })).toBeVisible();
+    const panesBefore = await listProjectPanes(workflowState.tokenA, projectId);
+    const projectWorkTab = activePage.getByRole('tab', { name: 'Work' });
+    if (await projectWorkTab.isVisible({ timeout: 5_000 }).catch(() => false)) {
+      await projectWorkTab.click();
     } else {
-      const paneSwitcher = page.getByRole('toolbar', { name: 'Open panes' });
-      await expect(paneSwitcher).toBeVisible();
-      await expect(paneSwitcher.getByRole('button').first()).toBeVisible();
+      const projectWorkLink = activePage.locator(`a[href="/projects/${projectId}/work"]`).first();
+      await expect(projectWorkLink).toBeVisible();
+      await projectWorkLink.click();
     }
+    await expect(activePage.getByText('Work Panes', { exact: false })).toBeVisible({ timeout: 15_000 });
+    await expect(activePage.getByRole('button', { name: 'Create pane' })).toBeVisible({ timeout: 15_000 });
 
-    const addModuleButton = page.getByTestId('add-module-table');
+    const newPaneInput = activePage.getByLabel('New pane name');
+    const createPaneButton = activePage.getByRole('button', { name: 'Create pane' });
+    await expect(newPaneInput).toBeVisible();
+    await expect(createPaneButton).toBeVisible();
+
+    const paneName = `workflow-modules-${Date.now().toString(36)}`;
+    const createPaneResponsePromise = activePage.waitForResponse((response) => {
+      const pathname = new URL(response.url()).pathname;
+      return response.request().method() === 'POST' && new RegExp(`/api/hub/projects/${projectId}/panes$`).test(pathname);
+    }, { timeout: 20_000 });
+
+    await newPaneInput.fill(paneName);
+    await createPaneButton.click();
+    const createPaneResponse = await createPaneResponsePromise;
+    expect(createPaneResponse.ok()).toBe(true);
+    await expect(activePage.getByRole('heading', { name: paneName })).toBeVisible();
+
+    const createdPane = await waitForProjectPane(
+      workflowState.tokenA,
+      projectId,
+      (pane) => pane.name === paneName,
+      `pane "${paneName}"`,
+    );
+    workflowState.createdPaneName = paneName;
+    workflowState.createdPaneId = createdPane.pane_id;
+    workflowState.createdPaneDocId = createdPane.doc_id || '';
+
+    expect(extractPaneIdFromPathname(new URL(activePage.url()).pathname)).toBe(createdPane.pane_id);
+
+    const addModuleButton = activePage.getByTestId('add-module-table');
     await expect(addModuleButton).toBeVisible();
     await expect(addModuleButton).toBeEnabled();
-    const moduleCards = page.getByTestId('module-card');
+    const moduleCards = activePage.getByTestId('module-card');
     const moduleCountBefore = await moduleCards.count();
     await addModuleButton.click();
     await expect(moduleCards).toHaveCount(moduleCountBefore + 1);
 
-    const paneId = extractPaneIdFromPathname(new URL(page.url()).pathname);
-    if (paneId) {
-      workflowState.createdPaneId = paneId;
-    }
+    const persistedPane = await waitForProjectPane(
+      workflowState.tokenA,
+      projectId,
+      (pane) =>
+        pane.pane_id === workflowState.createdPaneId
+        && Array.isArray(pane.layout_config?.modules)
+        && pane.layout_config.modules.length >= moduleCountBefore + 1,
+      `persisted module layout for pane "${paneName}"`,
+    );
+    workflowState.moduleCountAfterSave = persistedPane.layout_config.modules.length;
+    expect(workflowState.moduleCountAfterSave).toBeGreaterThanOrEqual(moduleCountBefore + 1);
+    expect(panesBefore.some((pane) => pane.pane_id === workflowState.createdPaneId)).toBe(false);
 
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    if (paneName) {
-      await expect(page.getByRole('heading', { name: paneName })).toBeVisible();
-    }
-    await expect(page.getByTestId('module-card')).toHaveCount(moduleCountBefore + 1);
+    const verificationPage = await reopenStableProjectsPage(activePage);
+    const verificationWorkLink = verificationPage.locator(`a[href="/projects/${projectId}/work"]`).first();
+    await expect(verificationWorkLink).toBeVisible();
+    await verificationWorkLink.click();
+    await expect(verificationPage.getByText('Work Panes', { exact: false })).toBeVisible({ timeout: 15_000 });
+    const createdPaneButton = verificationPage.getByRole('button', {
+      name: new RegExp(escapeRegExp(paneName), 'i'),
+    }).first();
+    await expect(createdPaneButton).toBeVisible({ timeout: 15_000 });
+    await createdPaneButton.click();
+    await verificationPage.waitForURL((url) => url.pathname.includes(workflowState.createdPaneId), { timeout: 15_000 });
+    await expect(verificationPage.getByRole('heading', { name: paneName })).toBeVisible();
+    await expect(verificationPage.getByTestId('module-card')).toHaveCount(workflowState.moduleCountAfterSave);
   });
 
-  test('TEST 4 — Collaboration: User B sees modules (or AccessDenied expected)', async ({ page }) => {
+  test('TEST 3 — User B sees the pane but only with read-only capability', async ({ page }) => {
     if (!workflowConfig.modulesEnabled) {
       test.skip(true, 'WORKFLOW_MODULES=false');
     }
 
-    await loginWithMintedToken(page, workflowConfig.accountB);
+    await loginThroughBrowser(page, workflowConfig.accountB);
+    const activePage = await reopenStableProjectsPage(page);
 
-    const projectId = workflowState.projectId || workflowConfig.projectId;
-    if (!projectId) {
-      test.skip(true, 'No project id available from previous workflow setup.');
+    const projectId = workflowState.projectId;
+    const targetPaneId = workflowState.createdPaneId;
+    expect(projectId).toBeTruthy();
+    expect(targetPaneId).toBeTruthy();
+
+    const panesForUserB = await listProjectPanes(workflowState.tokenB, projectId);
+    const visiblePaneForUserB = panesForUserB.find((pane) => pane.pane_id === targetPaneId);
+    expect(Boolean(visiblePaneForUserB)).toBe(true);
+    expect(visiblePaneForUserB?.can_edit).toBe(false);
+
+    const projectWorkTab = activePage.getByRole('tab', { name: 'Work' });
+    if (await projectWorkTab.isVisible({ timeout: 5_000 }).catch(() => false)) {
+      await projectWorkTab.click();
+    } else {
+      const projectWorkLink = activePage.locator(`a[href="/projects/${projectId}/work"]`).first();
+      await expect(projectWorkLink).toBeVisible();
+      await projectWorkLink.click();
+    }
+    await expect(activePage.getByText('Work Panes', { exact: false })).toBeVisible({ timeout: 15_000 });
+    let targetPaneButton = activePage.getByRole('button', {
+      name: new RegExp(escapeRegExp(workflowState.createdPaneName), 'i'),
+    }).first();
+    if (!(await targetPaneButton.isVisible({ timeout: 3_000 }).catch(() => false))) {
+      const otherPanesButton = activePage.getByRole('button', { name: /Other panes/i });
+      await expect(otherPanesButton).toBeVisible({ timeout: 15_000 });
+      await otherPanesButton.click();
+      targetPaneButton = activePage.getByRole('button', {
+        name: new RegExp(escapeRegExp(workflowState.createdPaneName), 'i'),
+      }).last();
+    }
+    await expect(targetPaneButton).toBeVisible({ timeout: 15_000 });
+    await targetPaneButton.click();
+    await activePage.waitForURL((url) => url.pathname.includes(targetPaneId), { timeout: 15_000 });
+
+    await expect(activePage.getByText('Read-only mode.', { exact: false })).toBeVisible();
+    await expect(activePage.getByText('pane editors can change this workspace.', { exact: false })).toBeVisible();
+    await expect(activePage.getByText('Collaboration unavailable', { exact: false })).toBeVisible();
+    await expect(activePage.getByText('Pane capability "write" required.', { exact: false })).toBeVisible();
+
+    const paneToolbar = activePage.getByRole('toolbar', { name: 'Open panes' });
+    const addModuleButton = activePage.getByTestId('add-module-table');
+    const firstModuleCard = activePage.getByTestId('module-card').first();
+
+    await expect(paneToolbar).toBeVisible();
+
+    if (await firstModuleCard.isVisible().catch(() => false)) {
+      await expect(firstModuleCard).toBeVisible();
     }
 
-    const targetPaneId = workflowConfig.privatePaneId || workflowState.createdPaneId || workflowConfig.paneId;
-    if (!targetPaneId) {
-      test.skip(true, 'No pane id available for collaboration boundary validation. Set PANE_ID or PRIVATE_PANE_ID.');
+    if (await addModuleButton.isVisible().catch(() => false)) {
+      await expect(addModuleButton).toBeDisabled();
     }
 
-    const state = await openWorkTab(page, projectId, targetPaneId);
-
-    if (state.state === 'access-denied' || state.state === 'no-pane') {
-      await expect(page.getByText('No panes available', { exact: false }).or(page.getByRole('heading', { name: /Access denied/i }))).toBeVisible();
-      return;
-    }
-
-    await expect(page.getByRole('toolbar', { name: 'Open panes' })).toBeVisible();
-    await expect(page.getByTestId('add-module-table')).toBeVisible();
-    await expect(page.getByTestId('module-card').first()).toBeVisible();
+    const collabAuth = await collabAuthorizeStatus(workflowState.tokenB, workflowState.createdPaneDocId);
+    expect(collabAuth.status).toBe(403);
   });
 
-  test('TEST 5 (Optional, gated) — Invite flow', async ({ page }) => {
+  test('TEST 4 — Collaborator surface matches backend membership state', async ({ page }) => {
+    await loginThroughBrowser(page, workflowConfig.accountA);
+    const activePage = await reopenStableProjectsPage(page);
+    const projectId = await resolveProjectId(activePage);
+
+    await expect(activePage.getByLabel('Collaborator email')).toBeVisible();
+    await expect(activePage.getByRole('button', { name: 'Add collaborator' })).toBeVisible();
+
+    const membersState = await listProjectMembers(workflowState.tokenA, projectId);
+    expect(membersState.members.some((member) => member.user_id === workflowState.userBId)).toBe(true);
+  });
+
+  test('TEST 5 — Overview calendar capability is accurately reported', async ({ page }) => {
+    if (!supportsProjectCalendar) {
+      test.skip(true, 'WORKFLOW_CALENDAR_MODE does not include project calendar checks.');
+    }
+
+    await loginThroughBrowser(page, workflowConfig.accountA);
+    const activePage = await reopenStableProjectsPage(page);
+    await resolveProjectId(activePage);
+
+    const overviewCalendarToggle = activePage.getByRole('tablist', { name: 'Overview views' }).getByRole('button', { name: 'Calendar' });
+    await expect(overviewCalendarToggle).toBeAttached({ timeout: 15_000 });
+    await overviewCalendarToggle.click();
+
+    await expect(activePage.getByRole('heading', { name: 'Project Calendar' })).toBeVisible();
+    await expect(activePage.getByText('No relevant events yet.', { exact: false })).toBeVisible();
+    await expect(activePage.getByRole('button', { name: 'Create event' })).toHaveCount(0);
+  });
+
+  test('TEST 6 (Optional, gated) — Invite flow', async ({ page }) => {
     if (!workflowConfig.invitesEnabled) {
       test.skip(true, 'WORKFLOW_INVITES=false');
     }
 
-    await loginWithMintedToken(page, workflowConfig.accountA);
-    const projectId = await resolveProjectIdOrSkip(page);
+    await loginThroughBrowser(page, workflowConfig.accountA);
+    const activePage = await reopenStableProjectsPage(page);
+    const projectId = await resolveProjectId(activePage);
 
-    await openToolsTab(page, projectId);
-    await openOverviewTab(page, projectId);
+    await openToolsTab(activePage, projectId);
+    await openOverviewTab(activePage, projectId);
 
-    const inviteInput = page.getByLabel('Collaborator email');
-    const inviteButton = page.getByRole('button', { name: 'Add collaborator' });
+    const inviteInput = activePage.getByLabel('Collaborator email');
+    const inviteButton = activePage.getByRole('button', { name: 'Add collaborator' });
 
     if (!(await inviteInput.isVisible().catch(() => false)) || !(await inviteButton.isVisible().catch(() => false))) {
       test.skip(true, 'Invite UI not present/stable; enable WORKFLOW_INVITES only when implemented');
     }
 
-    const inviteResponsePromise = page
+    const inviteResponsePromise = activePage
       .waitForResponse((response) => {
         const pathname = new URL(response.url()).pathname;
-        return response.request().method() === 'POST' && /\/api\/hub\/projects\/[^/]+\/members$/.test(pathname);
+        return response.request().method() === 'POST'
+          && (
+            /\/api\/hub\/projects\/[^/]+\/members$/.test(pathname)
+            || /\/api\/hub\/projects\/[^/]+\/invites$/.test(pathname)
+          );
       }, { timeout: 20_000 })
       .catch(() => null);
 
-    await inviteInput.fill(workflowConfig.accountB.email);
+    await inviteInput.fill(workflowInviteEmailB);
     await inviteButton.click();
 
     const inviteResponse = await inviteResponsePromise;
@@ -264,14 +308,27 @@ test.describe.serial('workflow reality checks', () => {
       test.skip(true, 'Invite UI not present/stable; enable WORKFLOW_INVITES only when implemented');
     }
 
-    await page.context().clearCookies();
-    await page.goto('/projects', { waitUntil: 'domcontentloaded' });
-    await page.evaluate(() => {
-      window.localStorage.clear();
-      window.sessionStorage.clear();
-    });
-    await loginWithMintedToken(page, workflowConfig.accountB);
-    await openOverviewTab(page, projectId);
-    await expect(page.getByRole('tablist', { name: 'Project space tabs' })).toBeVisible();
+    const membersState = await listProjectMembers(workflowState.tokenA, projectId);
+    const memberAlreadyExists = membersState.members.some((member) => member.user_id === workflowState.userBId);
+    const inviteExists = membersState.pendingInvites.some((invite) => invite.email === workflowInviteEmailB);
+
+    if (memberAlreadyExists) {
+      expect(inviteResponse.status()).toBe(409);
+      expect(inviteExists).toBe(false);
+      return;
+    }
+
+    if (inviteExists) {
+      expect(inviteResponse.status()).toBe(409);
+      return;
+    }
+
+    if (inviteResponse.status() === 201) {
+      const updatedMembersState = await listProjectMembers(workflowState.tokenA, projectId);
+      expect(updatedMembersState.pendingInvites.some((invite) => invite.email === workflowInviteEmailB)).toBe(true);
+      return;
+    }
+
+    throw new Error(`Unexpected invite response status ${inviteResponse.status()}.`);
   });
 });
