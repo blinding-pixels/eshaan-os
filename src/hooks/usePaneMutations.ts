@@ -58,9 +58,10 @@ export const usePaneMutations = ({
 
       setPaneMutationError(null);
       try {
+        const nextSortOrder = panes.reduce((max, pane) => Math.max(max, pane.sort_order ?? 0), 0) + 1;
         const nextPane = await createPane(accessToken, projectId, {
           name: trimmed,
-          sort_order: panes.length + 1,
+          sort_order: nextSortOrder,
           pinned: false,
           layout_config: {
             modules_enabled: true,
@@ -97,7 +98,7 @@ export const usePaneMutations = ({
         return null;
       }
     },
-    [accessToken, panes.length, projectId, refreshProjectData, sessionUserId, setPanes, setTimeline],
+    [accessToken, panes, projectId, refreshProjectData, sessionUserId, setPanes, setTimeline],
   );
 
   const onRenamePane = useCallback(

@@ -161,6 +161,7 @@ export const useWorkspaceDocRuntime = ({
   const docSnapshotSaveTimerRef = useRef<number | null>(null);
   const docSnapshotVersionRef = useRef(0);
   const lastDocSnapshotHashRef = useRef('');
+  const inFlightDocSnapshotHashRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -217,6 +218,7 @@ export const useWorkspaceDocRuntime = ({
 
   useEffect(() => {
     lastDocSnapshotHashRef.current = '';
+    inFlightDocSnapshotHashRef.current = null;
     setSelectedDocNodeKey(null);
     setPendingDocFocusNodeKey(null);
     setDocCommentComposerOpen(false);
@@ -313,10 +315,10 @@ export const useWorkspaceDocRuntime = ({
         node_keys: nodeKeys,
       };
       const nextHash = JSON.stringify(snapshotPayload);
-      if (nextHash === lastDocSnapshotHashRef.current) {
+      if (nextHash === lastDocSnapshotHashRef.current || nextHash === inFlightDocSnapshotHashRef.current) {
         return;
       }
-      lastDocSnapshotHashRef.current = nextHash;
+      inFlightDocSnapshotHashRef.current = nextHash;
 
       if (docSnapshotSaveTimerRef.current !== null) {
         window.clearTimeout(docSnapshotSaveTimerRef.current);
@@ -331,6 +333,8 @@ export const useWorkspaceDocRuntime = ({
           snapshot_payload: snapshotPayload,
         })
           .then((result) => {
+            lastDocSnapshotHashRef.current = nextHash;
+            inFlightDocSnapshotHashRef.current = null;
             if (!mountedRef.current) {
               return;
             }
@@ -347,6 +351,7 @@ export const useWorkspaceDocRuntime = ({
             });
           })
           .catch(() => {
+            inFlightDocSnapshotHashRef.current = null;
             // best-effort doc metadata persistence and mention materialization
           });
       }, 600);
@@ -433,9 +438,11 @@ export const useWorkspaceDocRuntime = ({
         });
         await refreshTrackedProjectFiles();
         await refreshTimeline();
+        form.reset();
+      } catch (error) {
+        console.warn('[workspace-doc] failed to upload doc asset', error);
       } finally {
         setUploadingDocAsset(false);
-        form.reset();
       }
     },
     [

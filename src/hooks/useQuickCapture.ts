@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { createRecord, type HubCollection, type HubPaneSummary } from '../services/hubContractApi';
 
 type TopLevelProjectTab = 'overview' | 'work' | 'tools';
@@ -78,7 +78,7 @@ interface UseQuickCaptureParams {
   focusedWorkViewId: string | null;
   openInspector: (recordId: string, options?: { mutationPaneId?: string | null }) => Promise<void>;
   refreshViewsAndRecords: () => Promise<void>;
-  setPaneMutationError: React.Dispatch<React.SetStateAction<string | null>>;
+  setPaneMutationError: Dispatch<SetStateAction<string | null>>;
 }
 
 export const useQuickCapture = ({

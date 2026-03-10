@@ -28,11 +28,8 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
   const [error, setError] = useState<string | null>(null);
   const latestAccessTokenRef = useRef(accessToken);
   const latestProjectIdRef = useRef(projectId);
-
-  useEffect(() => {
-    latestAccessTokenRef.current = accessToken;
-    latestProjectIdRef.current = projectId;
-  }, [accessToken, projectId]);
+  latestAccessTokenRef.current = accessToken;
+  latestProjectIdRef.current = projectId;
 
   const refreshProjectData = useCallback(async () => {
     if (!accessToken || !projectId) {
@@ -69,6 +66,7 @@ export const useProjectBootstrap = ({ accessToken, projectId }: UseProjectBootst
 
   useEffect(() => {
     if (!accessToken || !projectId) {
+      setLoading(false);
       return;
     }
 
