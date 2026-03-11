@@ -437,7 +437,7 @@ export const useWorkspaceDocRuntime = ({
           path: 'Uploads',
           mutation_context_pane_id: activePaneId || undefined,
           metadata: {
-            scope: 'project',
+            scope: 'doc_attachment',
             attached_entity_type: 'doc',
             attached_entity_id: uploadDocId,
           },

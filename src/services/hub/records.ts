@@ -565,6 +565,7 @@ export const getHubHome = async (
   accessToken: string,
   options?: { tasks_limit?: number; events_limit?: number; notifications_limit?: number; unread?: boolean },
 ): Promise<{
+  personal_project_id: string | null;
   tasks: HubTaskSummary[];
   tasks_next_cursor: string | null;
   events: HubHomeEvent[];
@@ -586,6 +587,7 @@ export const getHubHome = async (
   const query = params.toString();
   const data = await hubRequest<{
     home: {
+      personal_project_id: string | null;
       tasks: HubTaskSummary[];
       tasks_next_cursor: string | null;
       events: HubHomeEvent[];

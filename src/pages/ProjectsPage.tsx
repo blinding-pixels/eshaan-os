@@ -60,11 +60,13 @@ export const ProjectsPage = () => {
   const [homeLoading, setHomeLoading] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
   const [homeData, setHomeData] = useState<{
+    personal_project_id: Awaited<ReturnType<typeof getHubHome>>['personal_project_id'];
     tasks: Awaited<ReturnType<typeof getHubHome>>['tasks'];
     tasks_next_cursor: Awaited<ReturnType<typeof getHubHome>>['tasks_next_cursor'];
     events: Awaited<ReturnType<typeof getHubHome>>['events'];
     notifications: Awaited<ReturnType<typeof getHubHome>>['notifications'];
   }>({
+    personal_project_id: null,
     tasks: [],
     tasks_next_cursor: null,
     events: [],
@@ -129,7 +131,7 @@ export const ProjectsPage = () => {
 
   const refreshHome = useCallback(async () => {
     if (!accessToken) {
-      setHomeData({ tasks: [], tasks_next_cursor: null, events: [], notifications: [] });
+      setHomeData({ personal_project_id: null, tasks: [], tasks_next_cursor: null, events: [], notifications: [] });
       setHomeError(null);
       setHomeLoading(false);
       return;
