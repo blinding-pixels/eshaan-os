@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
@@ -7,6 +8,8 @@ import { createJwksVerifier } from '../shared/jwksVerifier.mjs';
 
 const PORT = Number(process.env.PORT || '3001');
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
+// TEMPORARY: remove this one-shot backfill and sentinel before the next production deploy after it has run once.
+const PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH = '/data/personal-project-backfill-v1.done';
 const ALLOWED_ORIGIN = process.env.POSTMARK_ALLOWED_ORIGIN || '*';
 const HUB_DEV_AUTH_ENABLED = process.env.HUB_DEV_AUTH_ENABLED === 'true';
 const KEYCLOAK_ISSUER = (process.env.KEYCLOAK_ISSUER || '').trim();
@@ -961,6 +964,8 @@ const resetSchemaToContractV1 = () => {
       CREATE INDEX idx_timeline_primary_lookup ON timeline_events(project_id, primary_entity_type, primary_entity_id, created_at DESC);
       CREATE INDEX idx_notifications_user_unread_created ON notifications(user_id, read_at, created_at DESC);
       CREATE INDEX idx_automation_runs_rule_started ON automation_runs(automation_rule_id, started_at DESC);
+      CREATE UNIQUE INDEX idx_projects_personal_owner ON projects(created_by)
+        WHERE project_type = 'personal';
     `);
 
     db.prepare('INSERT INTO schema_version (id, version, updated_at) VALUES (1, 1, ?)').run(nowIso());
@@ -1101,6 +1106,27 @@ const ensureProjectTypeColumn = () => {
 
 ensureProjectTypeColumn();
 
+const ensurePersonalProjectOwnerIndex = () => {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_personal_owner
+      ON projects(created_by)
+      WHERE project_type = 'personal';
+    `);
+    db.exec('COMMIT;');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // no-op
+    }
+    throw error;
+  }
+};
+
+ensurePersonalProjectOwnerIndex();
+
 const ensureRelationUniqueEdgeIndex = () => {
   const indexExists = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_record_relations_unique_edge'")
@@ -1142,6 +1168,17 @@ const newId = (prefix) => `${prefix}_${randomUUID()}`;
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
 const userByIdStmt = db.prepare('SELECT * FROM users WHERE user_id = ?');
 const userByEmailStmt = db.prepare('SELECT * FROM users WHERE LOWER(COALESCE(email, \'\')) = LOWER(?) LIMIT 1');
+const usersWithoutPersonalProjectStmt = db.prepare(`
+  SELECT u.*
+  FROM users u
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM projects p
+    WHERE p.created_by = u.user_id
+      AND p.project_type = 'personal'
+  )
+  ORDER BY u.created_at ASC, u.user_id ASC
+`);
 const insertUserStmt = db.prepare(`
   INSERT INTO users (user_id, kc_sub, display_name, email, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?)
@@ -2162,7 +2199,22 @@ const ensureDevAuthUser = () => {
   if (!existing) {
     const now = nowIso();
     const userId = newId('usr');
-    insertUserStmt.run(userId, HUB_DEV_AUTH_SUB, HUB_DEV_AUTH_NAME, HUB_DEV_AUTH_EMAIL, now, now);
+    db.exec('BEGIN');
+    try {
+      insertUserStmt.run(userId, HUB_DEV_AUTH_SUB, HUB_DEV_AUTH_NAME, HUB_DEV_AUTH_EMAIL, now, now);
+      createPersonalProjectForUser({
+        user_id: userId,
+        kc_sub: HUB_DEV_AUTH_SUB,
+        display_name: HUB_DEV_AUTH_NAME,
+        email: HUB_DEV_AUTH_EMAIL,
+        created_at: now,
+        updated_at: now,
+      });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return userByIdStmt.get(userId);
   }
 
@@ -2229,7 +2281,22 @@ const ensureUserFromRequest = async (request) => {
 
     const now = nowIso();
     const userId = newId('usr');
-    insertUserStmt.run(userId, kcSub, displayName, email, now, now);
+    db.exec('BEGIN');
+    try {
+      insertUserStmt.run(userId, kcSub, displayName, email, now, now);
+      createPersonalProjectForUser({
+        user_id: userId,
+        kc_sub: kcSub,
+        display_name: displayName,
+        email,
+        created_at: now,
+        updated_at: now,
+      });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return {
       status: 200,
       token,
@@ -2661,13 +2728,7 @@ const createPersonalTaskRecord = ({
   return recordByIdStmt.get(recordId);
 };
 
-const ensurePersonalProjectForUser = (user) => {
-  const existing = personalProjectByUserStmt.get(user.user_id, user.user_id);
-  if (existing) {
-    return existing;
-  }
-
-  const now = nowIso();
+const createPersonalProjectForUser = (user, now = nowIso()) => {
   const displayName = asText(user.display_name) || 'Personal';
   const projectId = newId('prj');
   const collectionId = newId('col');
@@ -2678,67 +2739,76 @@ const ensurePersonalProjectForUser = (user) => {
   const statusFieldId = newId('fld');
   const priorityFieldId = newId('fld');
 
+  insertProjectWithTypeStmt.run(projectId, `${displayName}'s Hub`, user.user_id, 'personal', now, now);
+  insertProjectMemberStmt.run(projectId, user.user_id, 'owner', now);
+  insertPaneStmt.run(
+    paneId,
+    projectId,
+    'Notes',
+    1,
+    0,
+    toJson({ modules: [], doc_binding_mode: 'owned' }),
+    user.user_id,
+    now,
+    now,
+  );
+  insertDocStmt.run(docId, paneId, now, now);
+  insertDocStorageStmt.run(docId, 0, toJson({}), now);
+  insertAssetRootStmt.run(
+    assetRootId,
+    projectId,
+    'nextcloud',
+    `/Personal/${user.user_id}`,
+    toJson({ provider: 'nextcloud' }),
+    now,
+    now,
+  );
+  insertCollectionStmt.run(collectionId, projectId, 'Tasks', null, null, now, now);
+  insertFieldStmt.run(titleFieldId, collectionId, 'title', 'text', toJson({ required: true }), 0, now, now);
+  insertFieldStmt.run(
+    statusFieldId,
+    collectionId,
+    'status',
+    'select',
+    toJson({
+      required: true,
+      options: [
+        { value: 'todo', label: 'Todo' },
+        { value: 'in-progress', label: 'In Progress' },
+        { value: 'done', label: 'Done' },
+      ],
+    }),
+    1,
+    now,
+    now,
+  );
+  insertFieldStmt.run(
+    priorityFieldId,
+    collectionId,
+    'priority',
+    'select',
+    toJson({
+      options: [
+        { value: 'low', label: 'Low' },
+        { value: 'medium', label: 'Medium' },
+        { value: 'high', label: 'High' },
+      ],
+    }),
+    2,
+    now,
+    now,
+  );
+};
+
+const ensurePersonalProjectForUser = (user) => {
+  const existing = personalProjectByUserStmt.get(user.user_id, user.user_id);
+  if (existing) {
+    return existing;
+  }
+
   db.exec('BEGIN');
   try {
-    insertProjectWithTypeStmt.run(projectId, `${displayName}'s Hub`, user.user_id, 'personal', now, now);
-    insertProjectMemberStmt.run(projectId, user.user_id, 'owner', now);
-    insertPaneStmt.run(
-      paneId,
-      projectId,
-      'Notes',
-      1,
-      0,
-      toJson({ modules: [], doc_binding_mode: 'owned' }),
-      user.user_id,
-      now,
-      now,
-    );
-    insertDocStmt.run(docId, paneId, now, now);
-    insertDocStorageStmt.run(docId, 0, toJson({}), now);
-    insertAssetRootStmt.run(
-      assetRootId,
-      projectId,
-      'nextcloud',
-      `/Personal/${user.user_id}`,
-      toJson({ provider: 'nextcloud' }),
-      now,
-      now,
-    );
-    insertCollectionStmt.run(collectionId, projectId, 'Tasks', null, null, now, now);
-    insertFieldStmt.run(titleFieldId, collectionId, 'title', 'text', toJson({ required: true }), 0, now, now);
-    insertFieldStmt.run(
-      statusFieldId,
-      collectionId,
-      'status',
-      'select',
-      toJson({
-        required: true,
-        options: [
-          { value: 'todo', label: 'Todo' },
-          { value: 'in-progress', label: 'In Progress' },
-          { value: 'done', label: 'Done' },
-        ],
-      }),
-      1,
-      now,
-      now,
-    );
-    insertFieldStmt.run(
-      priorityFieldId,
-      collectionId,
-      'priority',
-      'select',
-      toJson({
-        options: [
-          { value: 'low', label: 'Low' },
-          { value: 'medium', label: 'Medium' },
-          { value: 'high', label: 'High' },
-        ],
-      }),
-      2,
-      now,
-      now,
-    );
+    createPersonalProjectForUser(user);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -2747,6 +2817,34 @@ const ensurePersonalProjectForUser = (user) => {
 
   return personalProjectByUserStmt.get(user.user_id, user.user_id);
 };
+
+// TEMPORARY: deployment bridge for existing users created before insert-time personal-project provisioning.
+const backfillMissingPersonalProjectsOnce = () => {
+  if (existsSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH)) {
+    return;
+  }
+
+  const users = usersWithoutPersonalProjectStmt.all();
+  if (users.length === 0) {
+    writeFileSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH, `${nowIso()}\n`, 'utf8');
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    for (const user of users) {
+      createPersonalProjectForUser(user);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  writeFileSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH, `${nowIso()}\n`, 'utf8');
+};
+
+backfillMissingPersonalProjectsOnce();
 
 const migrateLegacyPersonalTasksForUser = (user, personalProject) => {
   const legacyTasks = personalTasksByUserStmt.all(user.user_id);
@@ -3384,7 +3482,11 @@ const getHubTasksRoute = withPolicyGate('hub.view', async ({ response, requestUr
   const projectId = asText(requestUrl.searchParams.get('project_id'));
   const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 200);
   const offset = parseCursorOffset(requestUrl.searchParams.get('cursor'));
-  const personalProject = ensurePersonalProjectForUser(auth.user);
+  const personalProject = personalProjectByUserStmt.get(auth.user.user_id, auth.user.user_id);
+  if (!personalProject) {
+    send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
+    return;
+  }
   migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
   let tasks = [];
@@ -3422,7 +3524,11 @@ const createHubTaskRoute = withPolicyGate('hub.tasks.write', async ({ response, 
     return;
   }
 
-  const personalProject = ensurePersonalProjectForUser(auth.user);
+  const personalProject = personalProjectByUserStmt.get(auth.user.user_id, auth.user.user_id);
+  if (!personalProject) {
+    send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
+    return;
+  }
   const tasksCollection = collectionByNameStmt.get(personalProject.project_id, 'Tasks');
   if (!tasksCollection) {
     send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal tasks collection is unavailable.')));
@@ -3446,7 +3552,11 @@ const getHubHomeRoute = withPolicyGate('hub.view', async ({ response, requestUrl
   const eventsLimit = asInteger(requestUrl.searchParams.get('events_limit'), 8, 1, 50);
   const notificationsLimit = asInteger(requestUrl.searchParams.get('notifications_limit'), 8, 1, 50);
   const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
-  const personalProject = ensurePersonalProjectForUser(auth.user);
+  const personalProject = personalProjectByUserStmt.get(auth.user.user_id, auth.user.user_id);
+  if (!personalProject) {
+    send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
+    return;
+  }
   migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
   const tasks = listAssignedTasksForUser({ userId: auth.user.user_id })
