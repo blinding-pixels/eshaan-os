@@ -269,6 +269,7 @@ export const createCollectionRoutes = (deps) => {
       sourceDocId: body.source_doc_id,
       sourceNodeKey: body.source_node_key,
     });
+    const pendingNotifications = [];
 
     db.exec('BEGIN');
     try {
@@ -316,7 +317,7 @@ export const createCollectionRoutes = (deps) => {
         for (const userId of participants) {
           insertEventParticipantStmt.run(recordId, userId, null, timestamp);
           if (userId !== auth.user.user_id) {
-            createNotification({
+            pendingNotifications.push({
               projectId,
               userId,
               reason: 'assignment',
@@ -360,7 +361,7 @@ export const createCollectionRoutes = (deps) => {
       clearAssignmentsStmt.run(recordId);
       for (const userId of assignmentUserIds) {
         insertAssignmentStmt.run(recordId, userId, timestamp);
-        createNotification({
+        pendingNotifications.push({
           projectId,
           userId,
           reason: 'assignment',
@@ -379,6 +380,10 @@ export const createCollectionRoutes = (deps) => {
       db.exec('ROLLBACK');
       send(response, jsonResponse(400, errorEnvelope('invalid_input', error instanceof Error ? error.message : 'Failed to create record.')));
       return;
+    }
+
+    for (const notification of pendingNotifications) {
+      createNotification(notification);
     }
 
     emitTimelineEvent({

@@ -24,11 +24,19 @@ export const createTaskRoutes = (deps) => {
     personalProjectByUserStmt,
     notificationsByUserStmt,
     unreadNotificationsByUserStmt,
-    eventStateByRecordStmt,
   } = deps;
 
   const visibleProjectIdsForUser = (userId) =>
     projectMembershipsByUserStmt.all(userId).map((membership) => membership.project_id);
+
+  const compareTasksByUpdatedAt = (left, right) => {
+    const leftUpdatedAt = new Date(left.updated_at || 0).getTime();
+    const rightUpdatedAt = new Date(right.updated_at || 0).getTime();
+    if (rightUpdatedAt !== leftUpdatedAt) {
+      return rightUpdatedAt - leftUpdatedAt;
+    }
+    return String(right.record_id || '').localeCompare(String(left.record_id || ''));
+  };
 
   const listVisibleProjectTasksForUser = ({ userId, projectId = '' }) => {
     const visibleProjectIds = visibleProjectIdsForUser(userId);
@@ -49,7 +57,7 @@ export const createTaskRoutes = (deps) => {
         tasks.push(buildTaskSummaryForUser(record, personalProjectId));
       }
     }
-    return tasks;
+    return tasks.sort(compareTasksByUpdatedAt);
   };
 
   const listAssignedTasksForUser = ({ userId, projectId = '' }) => {
@@ -73,7 +81,7 @@ export const createTaskRoutes = (deps) => {
     const rows = [];
     for (const projectId of visibleProjectIds) {
       const projectRows = db.prepare(`
-        SELECT r.*
+        SELECT r.*, es.start_dt, es.end_dt
         FROM records r
         JOIN event_state es ON es.record_id = r.record_id
         WHERE r.project_id = ? AND r.archived_at IS NULL
@@ -83,13 +91,10 @@ export const createTaskRoutes = (deps) => {
     }
     const nowMs = Date.now();
     return rows
-      .filter((row) => {
-        const event = eventStateByRecordStmt.get(row.record_id);
-        return event ? new Date(event.end_dt).getTime() >= nowMs - 86_400_000 : false;
-      })
+      .filter((row) => new Date(row.end_dt || 0).getTime() >= nowMs - 86_400_000)
       .sort((left, right) => {
-        const leftStart = new Date(eventStateByRecordStmt.get(left.record_id)?.start_dt || left.updated_at).getTime();
-        const rightStart = new Date(eventStateByRecordStmt.get(right.record_id)?.start_dt || right.updated_at).getTime();
+        const leftStart = new Date(left.start_dt || left.updated_at).getTime();
+        const rightStart = new Date(right.start_dt || right.updated_at).getTime();
         return leftStart - rightStart;
       })
       .slice(0, limit)
@@ -176,9 +181,10 @@ export const createTaskRoutes = (deps) => {
       return;
     }
 
-    const tasks = listAssignedTasksForUser({ userId: auth.user.user_id })
-      .sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())
-      .slice(0, tasksLimit);
+    const allTasks = listAssignedTasksForUser({ userId: auth.user.user_id })
+      .sort(compareTasksByUpdatedAt);
+    const tasks = allTasks.slice(0, tasksLimit);
+    const tasksNextCursor = allTasks.length > tasksLimit ? tasks[tasks.length - 1]?.record_id || null : null;
 
     const notifications = (
       unreadOnly
@@ -194,7 +200,7 @@ export const createTaskRoutes = (deps) => {
           home: {
             personal_project_id: personalProject.project_id,
             tasks,
-            tasks_next_cursor: null,
+            tasks_next_cursor: tasksNextCursor,
             events: listHomeEventsForUser({ userId: auth.user.user_id, limit: eventsLimit }),
             notifications,
           },

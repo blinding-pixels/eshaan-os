@@ -1371,7 +1371,7 @@ const paneForDocStmt = db.prepare(`
 const updateDocStorageStmt = db.prepare(`
   UPDATE doc_storage
   SET snapshot_version = ?, snapshot_payload = ?, updated_at = ?
-  WHERE doc_id = ?
+  WHERE doc_id = ? AND snapshot_version = ?
 `);
 const updateDocTimestampStmt = db.prepare('UPDATE docs SET updated_at = ? WHERE doc_id = ?');
 const upsertDocPresenceStmt = db.prepare(`

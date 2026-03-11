@@ -1,5 +1,5 @@
 export const createFileRoutes = (deps) => {
-  const strictBase64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
+  const strictBase64Pattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
   const {
     withAuth,
     withProjectPolicyGate,
@@ -424,17 +424,23 @@ export const createFileRoutes = (deps) => {
 
     const targetUrl = nextcloudUrl(root.root_path, relativePath || '/');
     const propfindBody = '<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>';
-    const upstream = await fetch(targetUrl, {
-      method: 'PROPFIND',
-      headers: {
-        Authorization: nextcloudAuthHeader(),
-        Depth: '1',
-        'Content-Type': 'application/xml; charset=utf-8',
-      },
-      body: propfindBody,
-    });
-    if (![200, 207].includes(upstream.status)) {
-      send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud list failed (${upstream.status}).`)));
+    let upstream;
+    try {
+      upstream = await fetch(targetUrl, {
+        method: 'PROPFIND',
+        headers: {
+          Authorization: nextcloudAuthHeader(),
+          Depth: '1',
+          'Content-Type': 'application/xml; charset=utf-8',
+        },
+        body: propfindBody,
+      });
+      if (![200, 207].includes(upstream.status)) {
+        send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud list failed (${upstream.status}).`)));
+        return;
+      }
+    } catch (error) {
+      send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud request failed: ${error instanceof Error ? error.message : String(error)}`)));
       return;
     }
 
@@ -453,7 +459,8 @@ export const createFileRoutes = (deps) => {
           path: relativeFromRoot,
           proxy_url: buildAssetProxyPath({ projectId, assetRootId, assetPath: relativeFromRoot }),
         };
-      });
+      })
+      .filter((entry) => entry.path);
 
     send(response, jsonResponse(200, okEnvelope({ provider: 'nextcloud', path: relativePath || '/', entries })));
   };
@@ -568,12 +575,18 @@ export const createFileRoutes = (deps) => {
     }
 
     const targetUrl = nextcloudUrl(root.root_path, relativePath);
-    const upstream = await fetch(targetUrl, {
-      method: 'DELETE',
-      headers: { Authorization: nextcloudAuthHeader() },
-    });
-    if (![200, 204].includes(upstream.status)) {
-      send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud delete failed (${upstream.status}).`)));
+    let upstream;
+    try {
+      upstream = await fetch(targetUrl, {
+        method: 'DELETE',
+        headers: { Authorization: nextcloudAuthHeader() },
+      });
+      if (![200, 204].includes(upstream.status)) {
+        send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud delete failed (${upstream.status}).`)));
+        return;
+      }
+    } catch (error) {
+      send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud request failed: ${error instanceof Error ? error.message : String(error)}`)));
       return;
     }
 
@@ -616,12 +629,18 @@ export const createFileRoutes = (deps) => {
     }
 
     const targetUrl = nextcloudUrl(root.root_path, relativePath);
-    const upstream = await fetch(targetUrl, {
-      method: 'GET',
-      headers: { Authorization: nextcloudAuthHeader() },
-    });
-    if (!upstream.ok) {
-      send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud proxy failed (${upstream.status}).`)));
+    let upstream;
+    try {
+      upstream = await fetch(targetUrl, {
+        method: 'GET',
+        headers: { Authorization: nextcloudAuthHeader() },
+      });
+      if (!upstream.ok) {
+        send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud proxy failed (${upstream.status}).`)));
+        return;
+      }
+    } catch (error) {
+      send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud request failed: ${error instanceof Error ? error.message : String(error)}`)));
       return;
     }
 

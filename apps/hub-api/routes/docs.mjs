@@ -119,7 +119,11 @@ export const createDocRoutes = (deps) => {
     const nextVersion = currentVersion + 1;
     const timestamp = nowIso();
 
-    updateDocStorageStmt.run(nextVersion, toJson(payload), timestamp, docId);
+    const updateResult = updateDocStorageStmt.run(nextVersion, toJson(payload), timestamp, docId, currentVersion);
+    if (updateResult.changes === 0) {
+      send(response, jsonResponse(409, errorEnvelope('version_conflict', 'snapshot_version is stale. Refresh and retry.')));
+      return;
+    }
     updateDocTimestampStmt.run(timestamp, docId);
 
     if (docGate.doc_id) {
