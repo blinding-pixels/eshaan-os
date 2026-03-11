@@ -1,4 +1,4 @@
-import type { HubBacklink } from '../../services/hubContractApi';
+import type { HubBacklink } from '../../services/hub/types';
 
 interface BacklinksPanelProps {
   backlinks: HubBacklink[];

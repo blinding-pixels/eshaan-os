@@ -6,7 +6,7 @@ import {
   listAutomationRules,
   listAutomationRuns,
   updateAutomationRule,
-} from '../services/hubContractApi';
+} from '../services/hub/records';
 
 interface UseAutomationRuntimeParams {
   accessToken: string;

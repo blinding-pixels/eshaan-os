@@ -1,4 +1,4 @@
-import type { HubHomeEvent, HubSourcePaneContext, HubTaskSummary } from '../services/hubContractApi';
+import type { HubHomeEvent, HubSourcePaneContext, HubTaskSummary } from '../services/hub/types';
 
 const asText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const encodePathSegment = (value: string): string => encodeURIComponent(value);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listProjectTasks } from '../services/hubContractApi';
+import { listProjectTasks } from '../services/hub/records';
 
 type OverviewView = 'timeline' | 'calendar' | 'tasks' | 'kanban';
 type ProjectSpaceTab = 'overview' | 'work' | 'tools';

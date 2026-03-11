@@ -11,7 +11,7 @@ import type {
   ProjectMembership,
   ProjectRecord,
 } from '../types/domain';
-import type { HubEnvelope, HubProject } from './hubContractApi';
+import type { HubEnvelope, HubProject } from './hub/types';
 import { buildHubAuthHeaders } from './hubAuthHeaders';
 
 interface NoteResponse {

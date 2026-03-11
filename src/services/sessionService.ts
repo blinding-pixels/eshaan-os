@@ -1,5 +1,5 @@
 import type { SessionSummary } from '../types/domain';
-import { readEnvelope } from './hubContractApi';
+import { readEnvelope } from './hub/transport';
 import { buildHubAuthHeaders } from './hubAuthHeaders';
 
 interface MeResponse {

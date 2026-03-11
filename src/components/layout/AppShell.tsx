@@ -3,7 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuthz } from '../../context/AuthzContext';
 import { appTabs } from '../../lib/policy';
 import { useProjects } from '../../context/ProjectsContext';
-import { listNotifications, markNotificationRead, type HubNotification } from '../../services/hubContractApi';
+import { listNotifications, markNotificationRead } from '../../services/hub/notifications';
+import type { HubNotification } from '../../services/hub/types';
 import { subscribeHubLive } from '../../services/hubLive';
 import { buildNotificationDestinationHref } from '../../lib/hubRoutes';
 

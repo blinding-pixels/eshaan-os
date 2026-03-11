@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { queryView, type HubRecordSummary, type HubView } from '../../services/hubContractApi';
+import { queryView } from '../../services/hub/views';
+import type { HubRecordSummary, HubView } from '../../services/hub/types';
 import { useViewEmbedRuntime } from '../../features/notes/viewEmbedContext';
 import { ModuleEmptyState, ModuleLoadingState } from './ModuleFeedback';
 

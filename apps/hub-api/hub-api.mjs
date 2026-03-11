@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
@@ -7,6 +8,8 @@ import { createJwksVerifier } from '../shared/jwksVerifier.mjs';
 
 const PORT = Number(process.env.PORT || '3001');
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
+// TEMPORARY: remove this one-shot backfill and sentinel before the next production deploy after it has run once.
+const PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH = '/data/personal-project-backfill-v1.done';
 const ALLOWED_ORIGIN = process.env.POSTMARK_ALLOWED_ORIGIN || '*';
 const HUB_DEV_AUTH_ENABLED = process.env.HUB_DEV_AUTH_ENABLED === 'true';
 const KEYCLOAK_ISSUER = (process.env.KEYCLOAK_ISSUER || '').trim();
@@ -120,6 +123,8 @@ const normalizeAssetRelativePath = (value) => {
 };
 
 const buildAssetRelativePath = (...segments) => normalizeAssetRelativePath(segments.filter(Boolean).join('/'));
+const normalizeAssetPathSegment = (value, fallback = 'Unsorted') =>
+  asText(value).replace(/[\\/]+/g, ' ').trim().replace(/\s+/g, '_') || fallback;
 
 const collectLexicalNodeKeys = (candidate, output) => {
   if (!candidate || typeof candidate !== 'object') {
@@ -456,6 +461,8 @@ const resetSchemaToContractV1 = () => {
         project_id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         created_by TEXT NOT NULL,
+        project_type TEXT NOT NULL DEFAULT 'team' CHECK (project_type IN ('team', 'personal')),
+        tasks_collection_id TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY(created_by) REFERENCES users(user_id)
@@ -958,6 +965,8 @@ const resetSchemaToContractV1 = () => {
       CREATE INDEX idx_timeline_primary_lookup ON timeline_events(project_id, primary_entity_type, primary_entity_id, created_at DESC);
       CREATE INDEX idx_notifications_user_unread_created ON notifications(user_id, read_at, created_at DESC);
       CREATE INDEX idx_automation_runs_rule_started ON automation_runs(automation_rule_id, started_at DESC);
+      CREATE UNIQUE INDEX idx_projects_personal_owner ON projects(created_by)
+        WHERE project_type = 'personal';
     `);
 
     db.prepare('INSERT INTO schema_version (id, version, updated_at) VALUES (1, 1, ?)').run(nowIso());
@@ -1068,6 +1077,86 @@ const ensurePersonalTasksTable = () => {
 
 ensurePersonalTasksTable();
 
+const ensureProjectTypeColumn = () => {
+  const column = db
+    .prepare("SELECT 1 AS ok FROM pragma_table_info('projects') WHERE name = 'project_type' LIMIT 1")
+    .get();
+  if (column?.ok) {
+    return;
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
+      ALTER TABLE projects
+      ADD COLUMN project_type TEXT NOT NULL DEFAULT 'team'
+      CHECK (project_type IN ('team', 'personal'));
+    `);
+    db.exec('COMMIT;');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // no-op
+    }
+    if (!/duplicate column name/i.test(String(error?.message || error))) {
+      throw error;
+    }
+  }
+};
+
+ensureProjectTypeColumn();
+
+const ensureProjectTasksCollectionIdColumn = () => {
+  const column = db
+    .prepare("SELECT 1 AS ok FROM pragma_table_info('projects') WHERE name = 'tasks_collection_id' LIMIT 1")
+    .get();
+  if (column?.ok) {
+    return;
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
+      ALTER TABLE projects
+      ADD COLUMN tasks_collection_id TEXT;
+    `);
+    db.exec('COMMIT;');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // no-op
+    }
+    if (!/duplicate column name/i.test(String(error?.message || error))) {
+      throw error;
+    }
+  }
+};
+
+ensureProjectTasksCollectionIdColumn();
+
+const ensurePersonalProjectOwnerIndex = () => {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_personal_owner
+      ON projects(created_by)
+      WHERE project_type = 'personal';
+    `);
+    db.exec('COMMIT;');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // no-op
+    }
+    throw error;
+  }
+};
+
+ensurePersonalProjectOwnerIndex();
+
 const ensureRelationUniqueEdgeIndex = () => {
   const indexExists = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_record_relations_unique_edge'")
@@ -1109,6 +1198,17 @@ const newId = (prefix) => `${prefix}_${randomUUID()}`;
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
 const userByIdStmt = db.prepare('SELECT * FROM users WHERE user_id = ?');
 const userByEmailStmt = db.prepare('SELECT * FROM users WHERE LOWER(COALESCE(email, \'\')) = LOWER(?) LIMIT 1');
+const usersWithoutPersonalProjectStmt = db.prepare(`
+  SELECT u.*
+  FROM users u
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM projects p
+    WHERE p.created_by = u.user_id
+      AND p.project_type = 'personal'
+  )
+  ORDER BY u.created_at ASC, u.user_id ASC
+`);
 const insertUserStmt = db.prepare(`
   INSERT INTO users (user_id, kc_sub, display_name, email, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?)
@@ -1117,6 +1217,11 @@ const updateUserStmt = db.prepare(`
   UPDATE users
   SET display_name = ?, email = ?, updated_at = ?
   WHERE user_id = ?
+`);
+const updateProjectTasksCollectionStmt = db.prepare(`
+  UPDATE projects
+  SET tasks_collection_id = ?, updated_at = ?
+  WHERE project_id = ?
 `);
 
 const projectMembershipsByUserStmt = db.prepare(`
@@ -1132,6 +1237,23 @@ const projectForMemberStmt = db.prepare(`
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.project_id
   WHERE p.project_id = ? AND pm.user_id = ?
+`);
+const personalProjectByUserStmt = db.prepare(`
+  SELECT p.*, pm.role AS membership_role, pm.joined_at
+  FROM projects p
+  JOIN project_members pm ON pm.project_id = p.project_id
+  WHERE pm.user_id = ?
+    AND p.created_by = ?
+    AND p.project_type = 'personal'
+  ORDER BY p.created_at ASC
+  LIMIT 1
+`);
+const personalProjectsMissingTasksCollectionIdStmt = db.prepare(`
+  SELECT p.project_id
+  FROM projects p
+  WHERE p.project_type = 'personal'
+    AND COALESCE(p.tasks_collection_id, '') = ''
+  ORDER BY p.created_at ASC, p.project_id ASC
 `);
 const listProjectsForUserStmt = db.prepare(`
   SELECT p.*, pm.role AS membership_role, pm.joined_at
@@ -1155,6 +1277,10 @@ const projectOwnerCountStmt = db.prepare(`
 const insertProjectStmt = db.prepare(`
   INSERT INTO projects (project_id, name, created_by, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?)
+`);
+const insertProjectWithTypeStmt = db.prepare(`
+  INSERT INTO projects (project_id, name, created_by, project_type, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?)
 `);
 const insertProjectMemberStmt = db.prepare(`
   INSERT OR REPLACE INTO project_members (project_id, user_id, role, joined_at)
@@ -1428,11 +1554,7 @@ const personalTasksByUserStmt = db.prepare(`
   WHERE user_id = ?
   ORDER BY updated_at DESC, task_id DESC
 `);
-const personalTaskByIdStmt = db.prepare('SELECT * FROM personal_tasks WHERE task_id = ? LIMIT 1');
-const insertPersonalTaskStmt = db.prepare(`
-  INSERT INTO personal_tasks (task_id, user_id, title, status, priority, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?)
-`);
+const deletePersonalTasksByUserStmt = db.prepare('DELETE FROM personal_tasks WHERE user_id = ?');
 const upsertRecurrenceStmt = db.prepare(`
   INSERT INTO recurrence_rules (record_id, rule_json, updated_at)
   VALUES (?, ?, ?)
@@ -2119,7 +2241,22 @@ const ensureDevAuthUser = () => {
   if (!existing) {
     const now = nowIso();
     const userId = newId('usr');
-    insertUserStmt.run(userId, HUB_DEV_AUTH_SUB, HUB_DEV_AUTH_NAME, HUB_DEV_AUTH_EMAIL, now, now);
+    db.exec('BEGIN');
+    try {
+      insertUserStmt.run(userId, HUB_DEV_AUTH_SUB, HUB_DEV_AUTH_NAME, HUB_DEV_AUTH_EMAIL, now, now);
+      createPersonalProjectForUser({
+        user_id: userId,
+        kc_sub: HUB_DEV_AUTH_SUB,
+        display_name: HUB_DEV_AUTH_NAME,
+        email: HUB_DEV_AUTH_EMAIL,
+        created_at: now,
+        updated_at: now,
+      });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return userByIdStmt.get(userId);
   }
 
@@ -2186,7 +2323,22 @@ const ensureUserFromRequest = async (request) => {
 
     const now = nowIso();
     const userId = newId('usr');
-    insertUserStmt.run(userId, kcSub, displayName, email, now, now);
+    db.exec('BEGIN');
+    try {
+      insertUserStmt.run(userId, kcSub, displayName, email, now, now);
+      createPersonalProjectForUser({
+        user_id: userId,
+        kc_sub: kcSub,
+        display_name: displayName,
+        email,
+        created_at: now,
+        updated_at: now,
+      });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     return {
       status: 200,
       token,
@@ -2534,61 +2686,278 @@ const buildProjectTaskSummary = (record) => {
   };
 };
 
-const buildPersonalTaskSummary = (task) => ({
-  record_id: task.task_id,
-  project_id: null,
-  project_name: null,
-  collection_id: 'personal',
-  collection_name: 'Personal',
-  title: task.title,
-  updated_at: task.updated_at,
-  task_state: {
-    status: task.status,
-    priority: task.priority,
-    completed_at: task.status === 'done' ? task.updated_at : null,
-    updated_at: task.updated_at,
-  },
-  assignments: [{ user_id: task.user_id, assigned_at: task.created_at }],
-  origin_kind: 'personal',
-  source_view_id: null,
-  source_pane: null,
-});
-
-const buildPersonalTaskRecordDetail = (task) => ({
-  record_id: task.task_id,
-  project_id: '',
-  collection_id: 'personal',
-  title: task.title,
-  origin_kind: 'personal',
-  source_view_id: null,
-  source_pane: null,
-  schema: null,
-  values: {},
-  capabilities: {
-    capability_types: ['task'],
+const buildPersonalTaskSummaryFromRecord = (record) => {
+  const task = taskStateByRecordStmt.get(record.record_id);
+  return {
+    record_id: record.record_id,
+    project_id: null,
+    project_name: null,
+    collection_id: 'personal',
+    collection_name: 'Personal',
+    title: record.title,
+    updated_at: record.updated_at,
     task_state: {
-      status: task.status,
-      priority: task.priority,
-      completed_at: task.status === 'done' ? task.updated_at : null,
-      updated_at: task.updated_at,
+      status: task?.status || 'todo',
+      priority: task?.priority || null,
+      completed_at: task?.completed_at || null,
+      updated_at: task?.updated_at || record.updated_at,
     },
-    event_state: null,
-    recurrence_rule: null,
-    reminders: [],
-    participants: [],
-    assignments: [{ user_id: task.user_id, assigned_at: task.created_at }],
-  },
-  relations: {
-    outgoing: [],
-    incoming: [],
-  },
-  attachments: [],
-  comments: [],
-  activity: [],
-  created_at: task.created_at,
-  updated_at: task.updated_at,
-  archived_at: null,
-});
+    assignments: assignmentsByRecordStmt.all(record.record_id).map((row) => ({
+      user_id: row.user_id,
+      assigned_at: row.assigned_at,
+    })),
+    origin_kind: 'personal',
+    source_view_id: null,
+    source_pane: null,
+  };
+};
+
+const personalProjectIdForUser = (userId) => asNullableText(personalProjectByUserStmt.get(userId, userId)?.project_id);
+
+const buildTaskSummaryForUser = (record, personalProjectId) =>
+  record.project_id === personalProjectId
+    ? buildPersonalTaskSummaryFromRecord(record)
+    : buildProjectTaskSummary(record);
+
+const taskFieldMapForCollection = (collectionId) => {
+  const fields = fieldsByCollectionStmt.all(collectionId);
+  const findField = (name) => fields.find((field) => asText(field.name).toLowerCase() === name);
+  return {
+    title: findField('title') || null,
+    status: findField('status') || null,
+    priority: findField('priority') || null,
+  };
+};
+
+const createPersonalTaskRecord = ({
+  userId,
+  projectId,
+  collectionId,
+  title,
+  status = 'todo',
+  priority = null,
+  createdAt,
+  updatedAt,
+}) => {
+  const recordId = newId('rec');
+  const timestampCreatedAt = asText(createdAt) || nowIso();
+  const timestampUpdatedAt = asText(updatedAt) || timestampCreatedAt;
+  const normalizedStatus = asText(status) || 'todo';
+  const normalizedPriority = asNullableText(priority);
+  const fields = taskFieldMapForCollection(collectionId);
+
+  insertRecordStmt.run(recordId, projectId, collectionId, title, userId, timestampCreatedAt, timestampUpdatedAt);
+  insertRecordCapabilityStmt.run(recordId, 'task', timestampCreatedAt);
+  upsertTaskStateStmt.run(
+    recordId,
+    normalizedStatus,
+    normalizedPriority,
+    normalizedStatus === 'done' ? timestampUpdatedAt : null,
+    timestampUpdatedAt,
+  );
+  insertAssignmentStmt.run(recordId, userId, timestampCreatedAt);
+
+  if (fields.title) {
+    upsertRecordValueStmt.run(recordId, fields.title.field_id, toJson(title), timestampUpdatedAt);
+  }
+  if (fields.status) {
+    upsertRecordValueStmt.run(recordId, fields.status.field_id, toJson(normalizedStatus), timestampUpdatedAt);
+  }
+  if (fields.priority) {
+    upsertRecordValueStmt.run(recordId, fields.priority.field_id, toJson(normalizedPriority), timestampUpdatedAt);
+  }
+
+  return recordByIdStmt.get(recordId);
+};
+
+const createPersonalProjectForUser = (user, now = nowIso()) => {
+  const displayName = asText(user.display_name) || 'Personal';
+  const projectId = newId('prj');
+  const collectionId = newId('col');
+  const paneId = newId('pan');
+  const docId = newId('doc');
+  const assetRootId = newId('ast');
+  const titleFieldId = newId('fld');
+  const statusFieldId = newId('fld');
+  const priorityFieldId = newId('fld');
+
+  insertProjectWithTypeStmt.run(projectId, `${displayName}'s Hub`, user.user_id, 'personal', now, now);
+  insertProjectMemberStmt.run(projectId, user.user_id, 'owner', now);
+  insertPaneStmt.run(
+    paneId,
+    projectId,
+    'Notes',
+    1,
+    0,
+    toJson({ modules: [], doc_binding_mode: 'owned' }),
+    user.user_id,
+    now,
+    now,
+  );
+  insertDocStmt.run(docId, paneId, now, now);
+  insertDocStorageStmt.run(docId, 0, toJson({}), now);
+  insertAssetRootStmt.run(
+    assetRootId,
+    projectId,
+    'nextcloud',
+    `/Personal/${user.user_id}`,
+    toJson({ provider: 'nextcloud' }),
+    now,
+    now,
+  );
+  insertCollectionStmt.run(collectionId, projectId, 'Tasks', null, null, now, now);
+  updateProjectTasksCollectionStmt.run(collectionId, now, projectId);
+  insertFieldStmt.run(titleFieldId, collectionId, 'title', 'text', toJson({ required: true }), 0, now, now);
+  insertFieldStmt.run(
+    statusFieldId,
+    collectionId,
+    'status',
+    'select',
+    toJson({
+      required: true,
+      options: [
+        { value: 'todo', label: 'Todo' },
+        { value: 'in-progress', label: 'In Progress' },
+        { value: 'done', label: 'Done' },
+      ],
+    }),
+    1,
+    now,
+    now,
+  );
+  insertFieldStmt.run(
+    priorityFieldId,
+    collectionId,
+    'priority',
+    'select',
+    toJson({
+      options: [
+        { value: 'low', label: 'Low' },
+        { value: 'medium', label: 'Medium' },
+        { value: 'high', label: 'High' },
+      ],
+    }),
+    2,
+    now,
+    now,
+  );
+};
+
+const ensurePersonalProjectForUser = (user) => {
+  const existing = personalProjectByUserStmt.get(user.user_id, user.user_id);
+  if (existing) {
+    return existing;
+  }
+
+  db.exec('BEGIN');
+  try {
+    createPersonalProjectForUser(user);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  return personalProjectByUserStmt.get(user.user_id, user.user_id);
+};
+
+const backfillPersonalProjectTasksCollectionIds = () => {
+  const projects = personalProjectsMissingTasksCollectionIdStmt.all();
+  if (projects.length === 0) {
+    return;
+  }
+
+  const now = nowIso();
+  db.exec('BEGIN');
+  try {
+    for (const project of projects) {
+      const tasksCollection = collectionByNameStmt.get(project.project_id, 'Tasks');
+      if (!tasksCollection) {
+        continue;
+      }
+      updateProjectTasksCollectionStmt.run(tasksCollection.collection_id, now, project.project_id);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+};
+
+// TEMPORARY: deployment bridge for existing users created before insert-time personal-project provisioning.
+const backfillMissingPersonalProjectsOnce = () => {
+  if (existsSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH)) {
+    return;
+  }
+
+  const users = usersWithoutPersonalProjectStmt.all();
+  if (users.length === 0) {
+    writeFileSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH, `${nowIso()}\n`, 'utf8');
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    for (const user of users) {
+      createPersonalProjectForUser(user);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+
+  writeFileSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH, `${nowIso()}\n`, 'utf8');
+};
+
+backfillMissingPersonalProjectsOnce();
+backfillPersonalProjectTasksCollectionIds();
+
+const migrateLegacyPersonalTasksForUser = (user, personalProject) => {
+  const legacyTasks = personalTasksByUserStmt.all(user.user_id);
+  if (legacyTasks.length === 0) {
+    return;
+  }
+
+  const tasksCollectionId = asText(personalProject.tasks_collection_id);
+  if (!tasksCollectionId) {
+    return;
+  }
+
+  db.exec('BEGIN');
+  try {
+    for (const task of legacyTasks) {
+      createPersonalTaskRecord({
+        userId: user.user_id,
+        projectId: personalProject.project_id,
+        collectionId: tasksCollectionId,
+        title: task.title,
+        status: task.status,
+        priority: task.priority,
+        createdAt: task.created_at,
+        updatedAt: task.updated_at,
+      });
+    }
+    deletePersonalTasksByUserStmt.run(user.user_id);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+};
+
+const recordDetailForUser = (record, userId) => {
+  const detail = recordDetail(record);
+  if (record.project_id !== personalProjectIdForUser(userId)) {
+    return detail;
+  }
+  return {
+    ...detail,
+    origin_kind: 'personal',
+    source_view_id: null,
+    source_pane: null,
+  };
+};
 
 const buildHomeEventSummary = (record) => {
   const project = projectByIdStmt.get(record.project_id);
@@ -3113,6 +3482,7 @@ const visibleProjectIdsForUser = (userId) =>
 
 const listVisibleProjectTasksForUser = ({ userId, projectId = '' }) => {
   const visibleProjectIds = visibleProjectIdsForUser(userId);
+  const personalProjectId = personalProjectIdForUser(userId);
   const tasks = [];
   for (const visibleProjectId of visibleProjectIds) {
     if (projectId && visibleProjectId !== projectId) {
@@ -3126,7 +3496,7 @@ const listVisibleProjectTasksForUser = ({ userId, projectId = '' }) => {
       ORDER BY COALESCE(ts.updated_at, r.updated_at) DESC, r.record_id DESC
     `).all(visibleProjectId);
     for (const record of records) {
-      tasks.push(buildProjectTaskSummary(record));
+      tasks.push(buildTaskSummaryForUser(record, personalProjectId));
     }
   }
   return tasks;
@@ -3134,6 +3504,7 @@ const listVisibleProjectTasksForUser = ({ userId, projectId = '' }) => {
 
 const listAssignedTasksForUser = ({ userId, projectId = '' }) => {
   const visibleProjectIds = new Set(visibleProjectIdsForUser(userId));
+  const personalProjectId = personalProjectIdForUser(userId);
   const rows = db.prepare(`
     SELECT r.*
     FROM assignments a
@@ -3144,7 +3515,7 @@ const listAssignedTasksForUser = ({ userId, projectId = '' }) => {
   `).all(userId);
   return rows
     .filter((row) => visibleProjectIds.has(row.project_id) && (!projectId || row.project_id === projectId))
-    .map(buildProjectTaskSummary);
+    .map((row) => buildTaskSummaryForUser(row, personalProjectId));
 };
 
 const listHomeEventsForUser = ({ userId, limit }) => {
@@ -3180,6 +3551,12 @@ const getHubTasksRoute = withPolicyGate('hub.view', async ({ response, requestUr
   const projectId = asText(requestUrl.searchParams.get('project_id'));
   const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 200);
   const offset = parseCursorOffset(requestUrl.searchParams.get('cursor'));
+  const personalProject = personalProjectByUserStmt.get(auth.user.user_id, auth.user.user_id);
+  if (!personalProject) {
+    send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
+    return;
+  }
+  migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
   let tasks = [];
   if (lens === 'project' && projectId) {
@@ -3190,15 +3567,9 @@ const getHubTasksRoute = withPolicyGate('hub.view', async ({ response, requestUr
     }
     tasks = listVisibleProjectTasksForUser({ userId: auth.user.user_id, projectId });
   } else if (lens === 'assigned') {
-    tasks = [
-      ...personalTasksByUserStmt.all(auth.user.user_id).map(buildPersonalTaskSummary),
-      ...listAssignedTasksForUser({ userId: auth.user.user_id, projectId }),
-    ];
+    tasks = listAssignedTasksForUser({ userId: auth.user.user_id, projectId });
   } else {
-    tasks = [
-      ...personalTasksByUserStmt.all(auth.user.user_id).map(buildPersonalTaskSummary),
-      ...listVisibleProjectTasksForUser({ userId: auth.user.user_id, projectId }),
-    ];
+    tasks = listVisibleProjectTasksForUser({ userId: auth.user.user_id, projectId });
   }
 
   const page = tasks.slice(offset, offset + limit);
@@ -3222,19 +3593,27 @@ const createHubTaskRoute = withPolicyGate('hub.tasks.write', async ({ response, 
     return;
   }
 
-  const timestamp = nowIso();
-  const taskId = newId('ptsk');
-  insertPersonalTaskStmt.run(
-    taskId,
-    auth.user.user_id,
-    title,
-    asText(body.status) || 'todo',
-    asNullableText(body.priority),
-    timestamp,
-    timestamp,
-  );
+  const personalProject = personalProjectByUserStmt.get(auth.user.user_id, auth.user.user_id);
+  if (!personalProject) {
+    send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
+    return;
+  }
+  const tasksCollectionId = asText(personalProject.tasks_collection_id);
+  if (!tasksCollectionId) {
+    send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal tasks collection is unavailable.')));
+    return;
+  }
 
-  send(response, jsonResponse(201, okEnvelope({ task: buildPersonalTaskSummary(personalTaskByIdStmt.get(taskId)) })));
+  const taskRecord = createPersonalTaskRecord({
+    userId: auth.user.user_id,
+    projectId: personalProject.project_id,
+    collectionId: tasksCollectionId,
+    title,
+    status: asText(body.status) || 'todo',
+    priority: asNullableText(body.priority),
+  });
+
+  send(response, jsonResponse(201, okEnvelope({ task: buildPersonalTaskSummaryFromRecord(taskRecord) })));
 });
 
 const getHubHomeRoute = withPolicyGate('hub.view', async ({ response, requestUrl, auth }) => {
@@ -3242,11 +3621,14 @@ const getHubHomeRoute = withPolicyGate('hub.view', async ({ response, requestUrl
   const eventsLimit = asInteger(requestUrl.searchParams.get('events_limit'), 8, 1, 50);
   const notificationsLimit = asInteger(requestUrl.searchParams.get('notifications_limit'), 8, 1, 50);
   const unreadOnly = asBoolean(requestUrl.searchParams.get('unread'), false);
+  const personalProject = personalProjectByUserStmt.get(auth.user.user_id, auth.user.user_id);
+  if (!personalProject) {
+    send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
+    return;
+  }
+  migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
-  const tasks = [
-    ...personalTasksByUserStmt.all(auth.user.user_id).map(buildPersonalTaskSummary),
-    ...listAssignedTasksForUser({ userId: auth.user.user_id }),
-  ]
+  const tasks = listAssignedTasksForUser({ userId: auth.user.user_id })
     .sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())
     .slice(0, tasksLimit);
 
@@ -3262,6 +3644,7 @@ const getHubHomeRoute = withPolicyGate('hub.view', async ({ response, requestUrl
       200,
       okEnvelope({
         home: {
+          personal_project_id: personalProject.project_id,
           tasks,
           tasks_next_cursor: null,
           events: listHomeEventsForUser({ userId: auth.user.user_id, limit: eventsLimit }),
@@ -4623,12 +5006,7 @@ const server = createServer(async (request, response) => {
       const recordId = decodeURIComponent(recordItemMatch[1]);
       const record = recordByIdStmt.get(recordId);
       if (!record) {
-        const personalTask = personalTaskByIdStmt.get(recordId);
-        if (!personalTask || personalTask.user_id !== auth.user.user_id) {
-          send(response, jsonResponse(404, errorEnvelope('not_found', 'Record not found.')));
-          return;
-        }
-        send(response, jsonResponse(200, okEnvelope({ record: buildPersonalTaskRecordDetail(personalTask) })));
+        send(response, jsonResponse(404, errorEnvelope('not_found', 'Record not found.')));
         return;
       }
 
@@ -4663,7 +5041,7 @@ const server = createServer(async (request, response) => {
         summary: { title },
       });
 
-      send(response, jsonResponse(200, okEnvelope({ record: recordDetail(recordByIdStmt.get(recordId)) })));
+      send(response, jsonResponse(200, okEnvelope({ record: recordDetailForUser(recordByIdStmt.get(recordId), auth.user.user_id) })));
       return;
     }
 
@@ -4691,7 +5069,7 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      send(response, jsonResponse(200, okEnvelope({ record: recordDetail(record) })));
+      send(response, jsonResponse(200, okEnvelope({ record: recordDetailForUser(record, auth.user.user_id) })));
       return;
     }
 
@@ -5926,12 +6304,29 @@ const server = createServer(async (request, response) => {
 
       const root = rootResult.root;
       const requestedDirectory = normalizeAssetRelativePath(body.path || body.directory || 'Uploads');
+      const metadata = parseJsonObject(body.metadata, {});
+      const requestedPaneId = resolveMutationContextPaneId({ body, requestUrl });
+      const uploadProject = projectByIdStmt.get(projectId);
+      const uploadPane = requestedPaneId ? paneByIdStmt.get(requestedPaneId) : null;
+      const projectSegmentName = normalizeAssetPathSegment(uploadProject?.name, '');
+      const projectSegment = [projectId, projectSegmentName].filter(Boolean).join('-');
+      const paneSegmentName = normalizeAssetPathSegment(uploadPane?.name, '');
+      const paneSegment = uploadPane?.pane_id
+        ? [uploadPane.pane_id, paneSegmentName].filter(Boolean).join('-')
+        : 'Unsorted';
+      const uploadDirectory = asText(metadata.scope) === 'doc_attachment'
+        ? buildAssetRelativePath(
+            'z-Attachments',
+            projectSegment,
+            paneSegment,
+          )
+        : requestedDirectory || 'Uploads';
       const safeName = asText(body.name);
       if (!safeName) {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'name is required.')));
         return;
       }
-      const providerPath = buildAssetRelativePath(requestedDirectory || 'Uploads', safeName);
+      const providerPath = buildAssetRelativePath(uploadDirectory, safeName);
       const uploadResult = await uploadToNextcloud({
         rootPath: root.root_path,
         relativePath: providerPath,
@@ -5958,7 +6353,7 @@ const server = createServer(async (request, response) => {
         mimeType,
         content.byteLength,
         null,
-        toJson({}),
+        toJson(metadata),
         auth.user.user_id,
         createdAt,
       );
@@ -6001,6 +6396,7 @@ const server = createServer(async (request, response) => {
               name,
               mime_type: mimeType,
               size_bytes: content.byteLength,
+              metadata,
               proxy_url: buildAssetProxyPath({
                 projectId,
                 assetRootId: root.asset_root_id,
@@ -6262,8 +6658,8 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const scope = asText(requestUrl.searchParams.get('scope') || 'all').toLowerCase();
       const paneId = asText(requestUrl.searchParams.get('pane_id'));
+      const scope = asText(requestUrl.searchParams.get('scope') || (paneId ? 'pane' : 'project')).toLowerCase();
       if (scope !== 'all' && scope !== 'project' && scope !== 'pane') {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'scope must be all, project, or pane.')));
         return;
@@ -6283,6 +6679,7 @@ const server = createServer(async (request, response) => {
       const files = filesByProjectStmt
         .all(projectId)
         .map(trackedFileRecord)
+        .filter((file) => scope === 'all' || asText(file.metadata?.scope) !== 'doc_attachment')
         .filter((file) => scope !== 'pane' || file.pane_id === paneId);
 
       send(response, jsonResponse(200, okEnvelope({ files })));

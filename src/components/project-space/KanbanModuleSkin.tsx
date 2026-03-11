@@ -16,7 +16,7 @@ import {
   sortableKeyboardCoordinates,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import type { HubRecordSummary } from '../../services/hubContractApi';
+import type { HubRecordSummary } from '../../services/hub/types';
 import { PRIORITY_COLORS, type PriorityLevel } from './designTokens';
 import { ModuleEmptyState, ModuleLoadingState } from './ModuleFeedback';
 

@@ -2,19 +2,17 @@ import { type Dispatch, type FormEvent, type SetStateAction, useCallback, useEff
 
 import {
   addRelation,
-  attachFile,
   createComment,
-  detachFile,
   getRecordDetail,
   listBacklinks,
   listTimeline,
   removeRelation,
   setRecordValues,
-  uploadFile,
-  type HubBacklink,
-  type HubPaneSummary,
-  type HubRecordDetail,
-} from '../services/hubContractApi';
+  attachFile,
+  detachFile,
+} from '../services/hub/records';
+import { uploadFile } from '../services/hub/files';
+import type { HubBacklink, HubPaneSummary, HubRecordDetail } from '../services/hub/types';
 import { appendMentionToken, extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';
 import type { RelationFieldOption } from '../components/project-space/RelationPicker';
 

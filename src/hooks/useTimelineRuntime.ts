@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 
-import { listTimeline } from '../services/hubContractApi';
+import { listTimeline } from '../services/hub/records';
 import type { TimelineCluster, TimelineEventType } from '../components/project-space/TimelineFeed';
 
 type ProjectTimelineItem = {

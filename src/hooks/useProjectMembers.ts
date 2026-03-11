@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useState } from 'react';
 
-import { addProjectMember, createProjectInvite, type HubProjectMember } from '../services/hubContractApi';
+import { addProjectMember, createProjectInvite } from '../services/hub/projects';
+import type { HubProjectMember } from '../services/hub/types';
 
 interface UseProjectMembersParams {
   accessToken: string;
