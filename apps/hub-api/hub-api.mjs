@@ -5,6 +5,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createJwksVerifier } from '../shared/jwksVerifier.mjs';
+import { createAutomationRoutes } from './routes/automation.mjs';
+import { createCollectionRoutes } from './routes/collections.mjs';
+import { createDocRoutes } from './routes/docs.mjs';
+import { createFileRoutes } from './routes/files.mjs';
+import { createNotificationRoutes } from './routes/notifications.mjs';
+import { createPaneRoutes } from './routes/panes.mjs';
+import { createProjectRoutes } from './routes/projects.mjs';
+import { createSearchRoutes } from './routes/search.mjs';
+import { createTaskRoutes } from './routes/tasks.mjs';
+import { createUserRoutes } from './routes/users.mjs';
+import { createViewRoutes } from './routes/views.mjs';
 
 const PORT = Number(process.env.PORT || '3001');
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
@@ -3751,6 +3762,197 @@ const buildAssetProxyPath = ({ projectId, assetRootId, assetPath }) => {
   return `/api/hub/projects/${encodeURIComponent(projectId)}/assets/proxy?${params.toString()}`;
 };
 
+const routeDeps = {
+  ALLOWED_ORIGIN,
+  NEXTCLOUD_USER,
+  asBoolean,
+  asInteger,
+  asNullableText,
+  asText,
+  attachmentByIdStmt,
+  assetRootByIdStmt,
+  assetRootsByProjectStmt,
+  assignedTaskListForUser,
+  automationRuleByIdStmt,
+  automationRulesByProjectStmt,
+  automationRunsByProjectStmt,
+  buildAssetProxyPath,
+  buildAssetRelativePath,
+  buildHomeEventSummary,
+  buildNotificationPayload,
+  buildNotificationRouteContext,
+  buildPersonalTaskSummaryFromRecord,
+  buildSessionSummary,
+  buildTaskSummaryForUser,
+  capabilitiesByRecordStmt,
+  capabilitySet,
+  collectionByIdStmt,
+  collectionByNameStmt,
+  collectionSchema,
+  collectionsByProjectStmt,
+  commentAnchorsByDocStmt,
+  commentByIdStmt,
+  commentStatusSet,
+  consumeCollabTicket,
+  createNotification,
+  createPersonalTaskRecord,
+  db,
+  defaultAssetRootByProjectStmt,
+  deleteAttachmentStmt,
+  deletePaneMemberStmt,
+  deletePaneStmt,
+  deleteProjectMemberStmt,
+  deleteRelationStmt,
+  docByIdStmt,
+  emitTimelineEvent,
+  encodeCursorOffset,
+  ensureUserForEmail,
+  errorEnvelope,
+  eventStateByRecordStmt,
+  existsSync,
+  extractDocNodeKeyState,
+  fieldByIdStmt,
+  fieldTypeSet,
+  fieldsByCollectionStmt,
+  filesByProjectStmt,
+  findOrCreateEventsCollection,
+  insertAssetRootStmt,
+  insertAssignmentStmt,
+  insertAttachmentStmt,
+  insertAutomationRuleStmt,
+  insertCommentAnchorStmt,
+  insertCommentStmt,
+  insertCollectionStmt,
+  insertDocStmt,
+  insertDocStorageStmt,
+  insertEventParticipantStmt,
+  insertFieldStmt,
+  insertFileBlobStmt,
+  insertFileStmt,
+  insertPaneMemberStmt,
+  insertPaneStmt,
+  insertPendingInviteStmt,
+  insertProjectMemberStmt,
+  insertProjectStmt,
+  insertRecordCapabilityStmt,
+  insertRecordStmt,
+  insertRelationStmt,
+  insertReminderStmt,
+  insertViewStmt,
+  isPlainObject,
+  issueCollabTicket,
+  issueHubLiveTicket,
+  jsonResponse,
+  listProjectsForUserStmt,
+  markNotificationReadStmt,
+  mapMentionRowToBacklink,
+  materializeMentions,
+  membershipRoleLabel,
+  migrateLegacyPersonalTasksForUser,
+  newId,
+  nextFieldSortStmt,
+  nextcloudAuthHeader,
+  nextcloudUrl,
+  normalizeAssetPathSegment,
+  normalizeAssetRelativePath,
+  normalizeParticipants,
+  normalizeProjectRole,
+  notificationByIdStmt,
+  notificationRecord,
+  notificationsByUserStmt,
+  nowIso,
+  okEnvelope,
+  paneByIdStmt,
+  paneListForUserByProjectStmt,
+  paneNextSortStmt,
+  paneSummary,
+  parseBody,
+  parseCursorOffset,
+  parseJson,
+  parseJsonObject,
+  participantsByRecordStmt,
+  pendingInviteByIdStmt,
+  pendingInviteRecord,
+  pendingInvitesByProjectStmt,
+  personalProjectByUserStmt,
+  personalProjectIdForUser,
+  projectByIdStmt,
+  projectForMemberStmt,
+  projectMembershipExistsStmt,
+  projectMembershipRoleStmt,
+  projectMembershipsByUserStmt,
+  projectMembersByProjectStmt,
+  projectOwnerCountStmt,
+  projectRecord,
+  recordByIdStmt,
+  recordDetail,
+  recordDetailForUser,
+  recordSummary,
+  recordsByCollectionStmt,
+  relationByEdgeStmt,
+  relationByIdStmt,
+  relationSearchRecordsStmt,
+  relationTargetCollectionIdFromField,
+  remindersByRecordStmt,
+  requireDocAccess,
+  resolveMutationContextPaneId,
+  resolveProjectAssetRoot,
+  resolveProjectContentWriteGate,
+  reassignTasksForRemovedMember,
+  safeNextcloudConfig,
+  send,
+  taskStateByRecordStmt,
+  timelineByProjectStmt,
+  timelineRecord,
+  toJson,
+  trackedFileRecord,
+  unreadNotificationsByUserStmt,
+  updateAutomationRuleStmt,
+  updateCommentStatusStmt,
+  updateDocStorageStmt,
+  updateDocTimestampStmt,
+  updatePaneStmt,
+  updatePendingInviteDecisionStmt,
+  updateRecordStmt,
+  updateUserStmt,
+  upsertDocPresenceStmt,
+  upsertEventStateStmt,
+  upsertRecurrenceStmt,
+  upsertRecordValueStmt,
+  upsertTaskStateStmt,
+  userByEmailStmt,
+  valuesByRecordStmt,
+  viewByIdStmt,
+  viewsByProjectStmt,
+  viewTypeSet,
+  withAuth,
+  withDocPolicyGate,
+  withPanePolicyGate,
+  withPolicyGate,
+  withProjectPolicyGate,
+  clearAssignmentsStmt,
+  clearEventParticipantsStmt,
+  clearRemindersStmt,
+  commentsByTargetStmt,
+  deleteAutomationRuleStmt,
+  mentionsByTargetStmt,
+  mentionSearchRecordsStmt,
+  mentionSearchUsersStmt,
+  uploadToNextcloud,
+};
+
+const userRoutes = createUserRoutes(routeDeps);
+const projectRoutes = createProjectRoutes(routeDeps);
+const paneRoutes = createPaneRoutes(routeDeps);
+const docRoutes = createDocRoutes(routeDeps);
+const collectionRoutes = createCollectionRoutes(routeDeps);
+const viewRoutes = createViewRoutes(routeDeps);
+const fileRoutes = createFileRoutes(routeDeps);
+const notificationRoutes = createNotificationRoutes(routeDeps);
+const taskRoutes = createTaskRoutes(routeDeps);
+const automationRoutes = createAutomationRoutes(routeDeps);
+const searchRoutes = createSearchRoutes(routeDeps);
+
 const server = createServer(async (request, response) => {
   if (!request.url) {
     send(response, jsonResponse(400, errorEnvelope('bad_request', 'Missing request URL.')));
@@ -3785,2461 +3987,494 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && pathname === '/api/hub/me') {
-      await getSessionRoute({ request, response, requestUrl, pathname });
+      await userRoutes.getSession({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'GET' && pathname === '/api/hub/home') {
-      await getHubHomeRoute({ request, response, requestUrl, pathname });
+      await taskRoutes.getHubHome({ request, response, requestUrl, pathname });
       return;
     }
 
     if (pathname === '/api/hub/tasks' && request.method === 'GET') {
-      await getHubTasksRoute({ request, response, requestUrl, pathname });
+      await taskRoutes.getHubTasks({ request, response, requestUrl, pathname });
       return;
     }
 
     if (pathname === '/api/hub/tasks' && request.method === 'POST') {
-      await createHubTaskRoute({ request, response, requestUrl, pathname });
+      await taskRoutes.createHubTask({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'GET' && pathname === '/api/hub/projects') {
-      await listProjectsRoute({ request, response, requestUrl, pathname });
+      await projectRoutes.listProjects({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/projects') {
-      await createProjectRoute({ request, response, requestUrl, pathname });
+      await projectRoutes.createProject({ request, response, requestUrl, pathname });
       return;
     }
 
     const projectItemMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)$/);
     if (request.method === 'GET' && projectItemMatch) {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectItemMatch[1]);
-      const project = projectForMemberStmt.get(projectId, auth.user.user_id);
-      if (!project) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Project not found.')));
-        return;
-      }
-
-      send(response, jsonResponse(200, okEnvelope({ project: projectRecord(project) })));
+      await projectRoutes.getProject({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectItemMatch[1]) },
+      });
       return;
     }
 
     const projectMembersMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/members$/);
     if (projectMembersMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectMembersMatch[1]);
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId,
-        requiredCapability: 'view',
+      await projectRoutes.listProjectMembers({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectMembersMatch[1]) },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const members = projectMembersByProjectStmt.all(projectId).map((member) => ({
-        project_id: member.project_id,
-        user_id: member.user_id,
-        role: membershipRoleLabel(member.role),
-        joined_at: member.joined_at,
-        display_name: member.display_name,
-        email: member.email,
-      }));
-
-      const pending_invites = projectGate.is_owner
-        ? pendingInvitesByProjectStmt.all(projectId).map(pendingInviteRecord)
-        : [];
-
-      send(response, jsonResponse(200, okEnvelope({ members, pending_invites })));
       return;
     }
 
     if (projectMembersMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectMembersMatch[1]);
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId,
-        requiredCapability: 'manage_members',
-      });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-      const callerRole = normalizeProjectRole(projectMembershipRoleStmt.get(projectId, auth.user.user_id)?.role);
-      if (callerRole !== 'owner') {
-        send(response, jsonResponse(403, errorEnvelope('forbidden', 'Only project owners can add members directly. Use the invite flow instead.')));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      let targetUserId = asText(body.user_id);
-      const role = asText(body.role) === 'owner' ? 'owner' : 'member';
-
-      if (!targetUserId) {
-        const email = asText(body.email).toLowerCase();
-        const displayName = asText(body.display_name) || email || 'Project Member';
-        if (!email) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'user_id or email is required.')));
-          return;
-        }
-
-        targetUserId = ensureUserForEmail({ email, displayName })?.user_id || '';
-      }
-
-      if (!targetUserId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Unable to resolve target project member.')));
-        return;
-      }
-
-      if (projectMembershipExistsStmt.get(projectId, targetUserId)?.ok) {
-        send(response, jsonResponse(409, errorEnvelope('conflict', 'Project member already exists.')));
-        return;
-      }
-
-      insertProjectMemberStmt.run(projectId, targetUserId, role, nowIso());
-
-      send(
+      await projectRoutes.addProjectMember({
+        request,
         response,
-        jsonResponse(
-          200,
-          okEnvelope({
-            project_id: projectId,
-            user_id: targetUserId,
-            role,
-          }),
-        ),
-      );
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectMembersMatch[1]) },
+      });
       return;
     }
 
     const projectInvitesMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/invites$/);
     if (projectInvitesMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectInvitesMatch[1]);
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId,
-        requiredCapability: 'view',
+      await projectRoutes.createInvite({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectInvitesMatch[1]) },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const email = asText(body.email).toLowerCase();
-      if (!email) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'email is required.')));
-        return;
-      }
-      const existingUser = userByEmailStmt.get(email);
-      if (existingUser && projectMembershipExistsStmt.get(projectId, existingUser.user_id)?.ok) {
-        send(response, jsonResponse(409, errorEnvelope('conflict', 'User is already a project member.')));
-        return;
-      }
-      const existingInvite = activePendingInviteByProjectAndEmailStmt.get(projectId, email);
-      if (existingInvite) {
-        send(response, jsonResponse(409, errorEnvelope('conflict', 'A pending invite request already exists for this email.')));
-        return;
-      }
-
-      const inviteRequestId = newId('pinv');
-      const timestamp = nowIso();
-      insertPendingInviteStmt.run(
-        inviteRequestId,
-        projectId,
-        email,
-        'member',
-        auth.user.user_id,
-        'pending',
-        existingUser?.user_id || null,
-        timestamp,
-        timestamp,
-      );
-
-      send(response, jsonResponse(201, okEnvelope({ pending_invite: pendingInviteRecord(pendingInviteByIdStmt.get(inviteRequestId)) })));
       return;
     }
 
     const projectInviteItemMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/invites\/([^/]+)$/);
     if (projectInviteItemMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectInviteItemMatch[1]);
-      const inviteRequestId = decodeURIComponent(projectInviteItemMatch[2]);
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId,
-        requiredCapability: 'manage_members',
+      await projectRoutes.reviewInvite({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: {
+          projectId: decodeURIComponent(projectInviteItemMatch[1]),
+          inviteRequestId: decodeURIComponent(projectInviteItemMatch[2]),
+        },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const invite = pendingInviteByIdStmt.get(inviteRequestId);
-      if (!invite || invite.project_id !== projectId || invite.status !== 'pending') {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Pending invite not found.')));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const decision = asText(body.decision).toLowerCase();
-      if (decision !== 'approve' && decision !== 'reject') {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'decision must be approve or reject.')));
-        return;
-      }
-
-      const timestamp = nowIso();
-      let targetUserId = invite.target_user_id || null;
-      if (decision === 'approve') {
-        const resolvedUser = ensureUserForEmail({
-          email: invite.email,
-          displayName: invite.email.split('@')[0] || 'Project Member',
-        });
-        targetUserId = resolvedUser?.user_id || null;
-        if (!targetUserId) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Unable to resolve invited user.')));
-          return;
-        }
-        if (!projectMembershipExistsStmt.get(projectId, targetUserId)?.ok) {
-          insertProjectMemberStmt.run(projectId, targetUserId, 'member', timestamp);
-        }
-        createNotification({
-          projectId,
-          userId: targetUserId,
-          reason: 'automation',
-          entityType: 'project',
-          entityId: projectId,
-          notificationScope: 'network',
-          payload: buildNotificationPayload({
-            message: 'Your project invite was approved.',
-            sourceProjectId: projectId,
-            extras: {
-              invite_request_id: inviteRequestId,
-            },
-          }),
-        });
-      }
-
-      updatePendingInviteDecisionStmt.run(
-        decision === 'approve' ? 'approved' : 'rejected',
-        targetUserId,
-        auth.user.user_id,
-        timestamp,
-        timestamp,
-        inviteRequestId,
-      );
-
-      send(response, jsonResponse(200, okEnvelope({ pending_invite: pendingInviteRecord(pendingInviteByIdStmt.get(inviteRequestId)) })));
       return;
     }
 
     const projectMemberItemMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/members\/([^/]+)$/);
     if (projectMemberItemMatch && request.method === 'DELETE') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectMemberItemMatch[1]);
-      const targetUserId = decodeURIComponent(projectMemberItemMatch[2]);
-      const selfRemoval = auth.user.user_id === targetUserId;
-      const requiredCapability = selfRemoval ? 'view' : 'manage_members';
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId,
-        requiredCapability,
+      await projectRoutes.removeProjectMember({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: {
+          projectId: decodeURIComponent(projectMemberItemMatch[1]),
+          targetUserId: decodeURIComponent(projectMemberItemMatch[2]),
+        },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const targetMembership = projectMembershipRoleStmt.get(projectId, targetUserId);
-      if (!targetMembership) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Project member not found.')));
-        return;
-      }
-
-      const targetRole = membershipRoleLabel(targetMembership.role);
-      if (targetRole === 'owner') {
-        const ownerCount = Number(projectOwnerCountStmt.get(projectId)?.owner_count || 0);
-        if (ownerCount <= 1) {
-          send(
-            response,
-            jsonResponse(
-              409,
-              errorEnvelope('last_owner', 'The last owner cannot leave the project. Assign ownership to another member first.'),
-            ),
-          );
-          return;
-        }
-      }
-
-      if (selfRemoval) {
-        const assignedTasks = assignedTaskListForUser({ projectId, userId: targetUserId });
-        if (assignedTasks.length > 0) {
-          const taskSummary = assignedTasks.map((task) => `${task.title} (${task.record_id})`).join(', ');
-          send(
-            response,
-            jsonResponse(
-              409,
-              errorEnvelope(
-                'assigned_tasks_remaining',
-                `Reassign ${assignedTasks.length} remaining task(s) before leaving: ${taskSummary}.`,
-              ),
-            ),
-          );
-          return;
-        }
-      }
-
-      if (!selfRemoval && !projectGate.is_owner) {
-        send(response, jsonResponse(403, errorEnvelope('forbidden', 'Only project owners can remove members.')));
-        return;
-      }
-
-      if (!selfRemoval) {
-        reassignTasksForRemovedMember({
-          projectId,
-          removedUserId: targetUserId,
-          nextOwnerUserId: auth.user.user_id,
-        });
-      }
-
-      deleteProjectMemberStmt.run(projectId, targetUserId);
-      db.prepare('DELETE FROM pane_members WHERE user_id = ? AND pane_id IN (SELECT pane_id FROM panes WHERE project_id = ?)').run(
-        targetUserId,
-        projectId,
-      );
-
-      send(response, jsonResponse(200, okEnvelope({ removed: true })));
       return;
     }
 
     const projectPanesMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/panes$/);
     if (projectPanesMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectPanesMatch[1]);
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId,
-        requiredCapability: 'view',
+      await paneRoutes.listProjectPanes({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectPanesMatch[1]) },
       });
-      if (projectGate.error) {
-        send(
-          response,
-          jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)),
-        );
-        return;
-      }
-
-      const panes = paneListForUserByProjectStmt.all(projectId).map((pane) => paneSummary(pane, auth.user.user_id));
-      send(response, jsonResponse(200, okEnvelope({ panes })));
       return;
     }
 
     if (projectPanesMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectPanesMatch[1]);
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId,
-        requiredCapability: 'write',
+      await paneRoutes.createProjectPane({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectPanesMatch[1]) },
       });
-      if (projectGate.error) {
-        send(
-          response,
-          jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)),
-        );
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const name = asText(body.name) || 'Untitled Pane';
-      const pinned = asBoolean(body.pinned, false);
-      const layoutConfig = parseJsonObject(body.layout_config, {});
-      const nextSort = asInteger(body.sort_order, Number(paneNextSortStmt.get(projectId)?.max_sort || 0) + 1, 0, 100000);
-
-      const paneId = newId('pan');
-      const docId = newId('doc');
-      const now = nowIso();
-
-      const requestedEditors = Array.isArray(body.member_user_ids) ? body.member_user_ids.map((value) => asText(value)).filter(Boolean) : [];
-      const editorUserIds = [...new Set(requestedEditors)];
-      for (const userId of editorUserIds) {
-        const membership = projectMembershipExistsStmt.get(projectId, userId);
-        if (!membership?.ok) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_members', `User ${userId} is not a project member.`)));
-          return;
-        }
-      }
-
-      db.exec('BEGIN');
-      try {
-        insertPaneStmt.run(paneId, projectId, name, nextSort, pinned ? 1 : 0, toJson(layoutConfig), auth.user.user_id, now, now);
-        insertDocStmt.run(docId, paneId, now, now);
-        insertDocStorageStmt.run(docId, 0, toJson({}), now);
-
-        for (const userId of editorUserIds) {
-          if (normalizeProjectRole(projectMembershipRoleStmt.get(projectId, userId)?.role) !== 'owner') {
-            insertPaneMemberStmt.run(paneId, userId, now);
-          }
-        }
-
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'pane.created',
-        primaryEntityType: 'pane',
-        primaryEntityId: paneId,
-        summary: { message: `Pane created: ${name}` },
-      });
-
-      const pane = paneByIdStmt.get(paneId);
-      send(response, jsonResponse(201, okEnvelope({ pane: paneSummary(pane, auth.user.user_id) })));
       return;
     }
 
     const projectTasksMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/tasks$/);
     if (projectTasksMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectTasksMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 200);
-      const offset = parseCursorOffset(requestUrl.searchParams.get('cursor'));
-      const tasks = listVisibleProjectTasksForUser({ userId: auth.user.user_id, projectId });
-      const page = tasks.slice(offset, offset + limit);
-      const nextOffset = offset + page.length;
-      const nextCursor = nextOffset < tasks.length ? encodeCursorOffset(nextOffset) : null;
-      send(response, jsonResponse(200, okEnvelope({ tasks: page, next_cursor: nextCursor })));
+      await taskRoutes.listProjectTasks({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectTasksMatch[1]) },
+      });
       return;
     }
 
     const paneItemMatch = pathMatch(pathname, /^\/api\/hub\/panes\/([^/]+)$/);
     if (paneItemMatch && request.method === 'PATCH') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const paneId = decodeURIComponent(paneItemMatch[1]);
-      const paneGate = withPanePolicyGate({
-        userId: auth.user.user_id,
-        paneId,
-        requiredCapability: 'manage',
+      await paneRoutes.updatePane({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { paneId: decodeURIComponent(paneItemMatch[1]) },
       });
-      if (paneGate.error) {
-        send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
-        return;
-      }
-      const pane = paneGate.pane;
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const name = asText(body.name) || pane.name;
-      const sortOrder = asInteger(body.sort_order, pane.sort_order, 0, 100000);
-      const pinned = asBoolean(body.pinned, pane.pinned === 1);
-      const layoutConfig = body.layout_config !== undefined ? parseJsonObject(body.layout_config, {}) : parseJsonObject(pane.layout_config, {});
-
-      updatePaneStmt.run(name, sortOrder, pinned ? 1 : 0, toJson(layoutConfig), nowIso(), paneId);
-      const updated = paneByIdStmt.get(paneId);
-
-      emitTimelineEvent({
-        projectId: pane.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'pane.updated',
-        primaryEntityType: 'pane',
-        primaryEntityId: paneId,
-        summary: { message: `Pane updated: ${name}` },
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(updated, auth.user.user_id) })));
       return;
     }
 
     if (paneItemMatch && request.method === 'DELETE') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const paneId = decodeURIComponent(paneItemMatch[1]);
-      const paneGate = withPanePolicyGate({
-        userId: auth.user.user_id,
-        paneId,
-        requiredCapability: 'write',
+      await paneRoutes.deletePane({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { paneId: decodeURIComponent(paneItemMatch[1]) },
       });
-      if (paneGate.error) {
-        send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
-        return;
-      }
-      const pane = paneGate.pane;
-
-      deletePaneStmt.run(paneId);
-
-      emitTimelineEvent({
-        projectId: pane.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'pane.deleted',
-        primaryEntityType: 'pane',
-        primaryEntityId: paneId,
-        summary: { message: `Pane deleted: ${pane.name}` },
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ deleted: true })));
       return;
     }
 
     const paneMembersMatch = pathMatch(pathname, /^\/api\/hub\/panes\/([^/]+)\/members$/);
     if (paneMembersMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const paneId = decodeURIComponent(paneMembersMatch[1]);
-      const paneGate = withPanePolicyGate({
-        userId: auth.user.user_id,
-        paneId,
-        requiredCapability: 'manage',
+      await paneRoutes.addPaneMember({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { paneId: decodeURIComponent(paneMembersMatch[1]) },
       });
-      if (paneGate.error) {
-        send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
-        return;
-      }
-      if (!paneGate.is_owner) {
-        send(response, jsonResponse(403, errorEnvelope('forbidden', 'Only project owners can add pane editors.')));
-        return;
-      }
-      const pane = paneGate.pane;
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const userId = asText(body.user_id);
-      if (!userId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'user_id is required.')));
-        return;
-      }
-
-      const membership = projectMembershipExistsStmt.get(pane.project_id, userId);
-      if (!membership?.ok) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Pane members must be project members.')));
-        return;
-      }
-
-      if (normalizeProjectRole(projectMembershipRoleStmt.get(pane.project_id, userId)?.role) !== 'owner') {
-        insertPaneMemberStmt.run(paneId, userId, nowIso());
-      }
-
-      emitTimelineEvent({
-        projectId: pane.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'pane.member_added',
-        primaryEntityType: 'pane',
-        primaryEntityId: paneId,
-        secondaryEntities: [{ entity_type: 'user', entity_id: userId }],
-        summary: { message: 'Pane member added' },
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ pane: paneSummary(paneByIdStmt.get(paneId), auth.user.user_id) })));
       return;
     }
 
     const paneMemberItemMatch = pathMatch(pathname, /^\/api\/hub\/panes\/([^/]+)\/members\/([^/]+)$/);
     if (paneMemberItemMatch && request.method === 'DELETE') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const paneId = decodeURIComponent(paneMemberItemMatch[1]);
-      const userId = decodeURIComponent(paneMemberItemMatch[2]);
-      const paneGate = withPanePolicyGate({
-        userId: auth.user.user_id,
-        paneId,
-        requiredCapability: 'manage',
+      await paneRoutes.removePaneMember({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: {
+          paneId: decodeURIComponent(paneMemberItemMatch[1]),
+          userId: decodeURIComponent(paneMemberItemMatch[2]),
+        },
       });
-      if (paneGate.error) {
-        send(response, jsonResponse(paneGate.error.status, errorEnvelope(paneGate.error.code, paneGate.error.message)));
-        return;
-      }
-      if (!paneGate.is_owner) {
-        send(response, jsonResponse(403, errorEnvelope('forbidden', 'Only project owners can remove pane editors.')));
-        return;
-      }
-      const pane = paneGate.pane;
-
-      deletePaneMemberStmt.run(paneId, userId);
-
-      emitTimelineEvent({
-        projectId: pane.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'pane.member_removed',
-        primaryEntityType: 'pane',
-        primaryEntityId: paneId,
-        secondaryEntities: [{ entity_type: 'user', entity_id: userId }],
-        summary: { message: 'Pane member removed' },
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ removed: true })));
       return;
     }
 
     const docItemMatch = pathMatch(pathname, /^\/api\/hub\/docs\/([^/]+)$/);
     if (docItemMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const docId = decodeURIComponent(docItemMatch[1]);
-      const docGate = withDocPolicyGate({
-        userId: auth.user.user_id,
-        docId,
-        requiredCapability: 'view',
-      });
-      if (docGate.error) {
-        send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-        return;
-      }
-      const doc = docByIdStmt.get(docId);
-
-      send(
+      await docRoutes.getDoc({
+        request,
         response,
-        jsonResponse(
-          200,
-          okEnvelope({
-            doc: {
-              doc_id: doc.doc_id,
-              pane_id: doc.pane_id,
-              snapshot_version: doc.snapshot_version || 0,
-              snapshot_payload: parseJson(doc.snapshot_payload, {}),
-              updated_at: doc.storage_updated_at || doc.updated_at,
-            },
-          }),
-        ),
-      );
+        requestUrl,
+        pathname,
+        params: { docId: decodeURIComponent(docItemMatch[1]) },
+      });
       return;
     }
 
     if (docItemMatch && request.method === 'PUT') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const docId = decodeURIComponent(docItemMatch[1]);
-      const docGate = withDocPolicyGate({
-        userId: auth.user.user_id,
-        docId,
-        requiredCapability: 'write',
+      await docRoutes.updateDoc({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { docId: decodeURIComponent(docItemMatch[1]) },
       });
-      if (docGate.error) {
-        send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-        return;
-      }
-      const doc = docByIdStmt.get(docId);
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const incomingPayload = body.snapshot_payload ?? body;
-      const currentPayload = parseJson(doc.snapshot_payload, {});
-      const payload =
-        isPlainObject(currentPayload) && isPlainObject(incomingPayload)
-          ? {
-              ...currentPayload,
-              ...incomingPayload,
-            }
-          : incomingPayload;
-      const providedVersion = Number(body.snapshot_version);
-      const nextVersion = Number.isInteger(providedVersion) && providedVersion >= 0
-        ? providedVersion
-        : Number(doc.snapshot_version || 0) + 1;
-      const timestamp = nowIso();
-
-      updateDocStorageStmt.run(nextVersion, toJson(payload), timestamp, docId);
-      updateDocTimestampStmt.run(timestamp, docId);
-
-      if (docGate.doc_id) {
-        emitTimelineEvent({
-          projectId: docGate.project_id,
-          actorUserId: auth.user.user_id,
-          eventType: 'doc.snapshot_saved',
-          primaryEntityType: 'doc',
-          primaryEntityId: docId,
-          summary: {
-            message: 'Workspace snapshot updated',
-            snapshot_version: nextVersion,
-          },
-        });
-      }
-
-      send(response, jsonResponse(200, okEnvelope({ doc_id: docId, snapshot_version: nextVersion })));
       return;
     }
 
     const docPresenceMatch = pathMatch(pathname, /^\/api\/hub\/docs\/([^/]+)\/presence$/);
     if (docPresenceMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const docId = decodeURIComponent(docPresenceMatch[1]);
-      const docGate = withDocPolicyGate({
-        userId: auth.user.user_id,
-        docId,
-        requiredCapability: 'view',
+      await docRoutes.updateDocPresence({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { docId: decodeURIComponent(docPresenceMatch[1]) },
       });
-      if (docGate.error) {
-        send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        body = {};
-      }
-
-      upsertDocPresenceStmt.run(docId, auth.user.user_id, toJson(body.cursor_payload ?? null), nowIso());
-      send(response, jsonResponse(200, okEnvelope({ updated: true })));
       return;
     }
 
     const collectionsByProjectMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/collections$/);
     if (collectionsByProjectMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(collectionsByProjectMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const collections = collectionsByProjectStmt.all(projectId).map((collection) => ({
-        collection_id: collection.collection_id,
-        project_id: collection.project_id,
-        name: collection.name,
-        icon: collection.icon,
-        color: collection.color,
-        created_at: collection.created_at,
-        updated_at: collection.updated_at,
-      }));
-      send(response, jsonResponse(200, okEnvelope({ collections })));
+      await collectionRoutes.listCollections({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(collectionsByProjectMatch[1]) },
+      });
       return;
     }
 
     if (collectionsByProjectMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(collectionsByProjectMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'write' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const name = asText(body.name);
-      if (!name) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Collection name is required.')));
-        return;
-      }
-
-      const now = nowIso();
-      const collectionId = newId('col');
-      insertCollectionStmt.run(collectionId, projectId, name, asNullableText(body.icon), asNullableText(body.color), now, now);
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'collection.created',
-        primaryEntityType: 'collection',
-        primaryEntityId: collectionId,
-        summary: { message: `Collection created: ${name}` },
+      await collectionRoutes.createCollection({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(collectionsByProjectMatch[1]) },
       });
-
-      send(response, jsonResponse(201, okEnvelope({ collection_id: collectionId })));
       return;
     }
 
     const collectionFieldsMatch = pathMatch(pathname, /^\/api\/hub\/collections\/([^/]+)\/fields$/);
     if (collectionFieldsMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const collectionId = decodeURIComponent(collectionFieldsMatch[1]);
-      const collection = collectionByIdStmt.get(collectionId);
-      if (!collection) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Collection not found.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId: collection.project_id,
-        requiredCapability: 'view',
+      await collectionRoutes.listCollectionFields({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { collectionId: decodeURIComponent(collectionFieldsMatch[1]) },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const fields = fieldsByCollectionStmt.all(collectionId).map((field) => ({
-        field_id: field.field_id,
-        collection_id: field.collection_id,
-        name: field.name,
-        type: field.type,
-        config: parseJsonObject(field.config, {}),
-        sort_order: field.sort_order,
-      }));
-
-      send(response, jsonResponse(200, okEnvelope({ fields })));
       return;
     }
 
     if (collectionFieldsMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const collectionId = decodeURIComponent(collectionFieldsMatch[1]);
-      const collection = collectionByIdStmt.get(collectionId);
-      if (!collection) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Collection not found.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId: collection.project_id,
-        requiredCapability: 'write',
-      });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const name = asText(body.name);
-      const type = asText(body.type);
-      if (!name || !fieldTypeSet.has(type)) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Valid field name and type are required.')));
-        return;
-      }
-
-      const now = nowIso();
-      const sortOrder = asInteger(body.sort_order, Number(nextFieldSortStmt.get(collectionId)?.max_sort || -1) + 1, 0, 100000);
-      const fieldId = newId('fld');
-      insertFieldStmt.run(fieldId, collectionId, name, type, toJson(parseJsonObject(body.config, {})), sortOrder, now, now);
-
-      send(
+      await collectionRoutes.createCollectionField({
+        request,
         response,
-        jsonResponse(
-          201,
-          okEnvelope({
-            field_id: fieldId,
-          }),
-        ),
-      );
+        requestUrl,
+        pathname,
+        params: { collectionId: decodeURIComponent(collectionFieldsMatch[1]) },
+      });
       return;
     }
 
     const projectRecordsMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/records$/);
     if (projectRecordsMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectRecordsMatch[1]);
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId,
-        paneId: body.source_pane_id,
+      await collectionRoutes.createRecord({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectRecordsMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const collectionId = asText(body.collection_id);
-      const collection = collectionByIdStmt.get(collectionId);
-      if (!collection || collection.project_id !== projectId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Collection must belong to project.')));
-        return;
-      }
-
-      const recordId = newId('rec');
-      const title = asText(body.title) || 'Untitled Record';
-      const timestamp = nowIso();
-      const notificationContext = buildNotificationRouteContext({
-        projectId,
-        sourcePaneId: body.source_pane_id,
-        sourceDocId: body.source_doc_id,
-        sourceNodeKey: body.source_node_key,
-      });
-
-      db.exec('BEGIN');
-      try {
-        insertRecordStmt.run(recordId, projectId, collectionId, title, auth.user.user_id, timestamp, timestamp);
-
-        const values = parseJsonObject(body.values, {});
-        for (const [fieldId, value] of Object.entries(values)) {
-          const field = fieldByIdStmt.get(fieldId);
-          if (!field || field.collection_id !== collectionId) {
-            continue;
-          }
-          upsertRecordValueStmt.run(recordId, fieldId, toJson(value), timestamp);
-        }
-
-        const capabilityTypes = Array.isArray(body.capability_types)
-          ? body.capability_types.map((value) => asText(value)).filter((value) => capabilitySet.has(value))
-          : [];
-
-        for (const capability of capabilityTypes) {
-          insertRecordCapabilityStmt.run(recordId, capability, timestamp);
-        }
-
-        const taskState = parseJsonObject(body.task_state, null);
-        if (taskState) {
-          insertRecordCapabilityStmt.run(recordId, 'task', timestamp);
-          upsertTaskStateStmt.run(
-            recordId,
-            asText(taskState.status) || 'todo',
-            asNullableText(taskState.priority),
-            asNullableText(taskState.completed_at),
-            timestamp,
-          );
-        }
-
-        const eventState = parseJsonObject(body.event_state, null);
-        if (eventState) {
-          const start = asText(eventState.start_dt);
-          const end = asText(eventState.end_dt);
-          if (!start || !end) {
-            throw new Error('event_state requires start_dt and end_dt.');
-          }
-
-          insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
-          upsertEventStateStmt.run(recordId, start, end, asText(eventState.timezone) || 'UTC', asNullableText(eventState.location), timestamp);
-
-          clearEventParticipantsStmt.run(recordId);
-          const participants = normalizeParticipants(projectId, eventState.participant_user_ids || []);
-          for (const userId of participants) {
-            insertEventParticipantStmt.run(recordId, userId, null, timestamp);
-            if (userId !== auth.user.user_id) {
-              createNotification({
-                projectId,
-                userId,
-                reason: 'assignment',
-                entityType: 'record',
-                entityId: recordId,
-                notificationScope: 'network',
-                payload: buildNotificationPayload({
-                  message: `You were added to event ${title}`,
-                  ...notificationContext,
-                }),
-              });
-            }
-          }
-        }
-
-        const recurrenceRule = body.recurrence_rule;
-        if (recurrenceRule) {
-          insertRecordCapabilityStmt.run(recordId, 'recurring', timestamp);
-          upsertRecurrenceStmt.run(recordId, toJson(recurrenceRule), timestamp);
-        }
-
-        const reminders = Array.isArray(body.reminders) ? body.reminders : [];
-        if (reminders.length > 0) {
-          insertRecordCapabilityStmt.run(recordId, 'remindable', timestamp);
-          clearRemindersStmt.run(recordId);
-          for (const reminder of reminders) {
-            const remindAt = asText(reminder.remind_at);
-            if (!remindAt) {
-              continue;
-            }
-            const channels = Array.isArray(reminder.channels) ? reminder.channels.map((item) => asText(item)).filter(Boolean) : ['in_app'];
-            insertReminderStmt.run(newId('rem'), recordId, remindAt, toJson(channels), timestamp);
-          }
-        }
-
-        const assignmentUserIds = normalizeParticipants(projectId, body.assignment_user_ids || []);
-        clearAssignmentsStmt.run(recordId);
-        for (const userId of assignmentUserIds) {
-          insertAssignmentStmt.run(recordId, userId, timestamp);
-          createNotification({
-            projectId,
-            userId,
-            reason: 'assignment',
-            entityType: 'record',
-            entityId: recordId,
-            notificationScope: 'network',
-            payload: buildNotificationPayload({
-              message: 'You were assigned to a record.',
-              ...notificationContext,
-            }),
-          });
-        }
-
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', error instanceof Error ? error.message : 'Failed to create record.')));
-        return;
-      }
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'record.created',
-        primaryEntityType: 'record',
-        primaryEntityId: recordId,
-        summary: { title },
-      });
-
-      send(response, jsonResponse(201, okEnvelope({ record_id: recordId })));
       return;
     }
 
     const projectRecordSearchMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/records\/search$/);
     if (projectRecordSearchMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectRecordSearchMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const query = asText(requestUrl.searchParams.get('query') || requestUrl.searchParams.get('q')).toLowerCase();
-      const collectionId = asText(requestUrl.searchParams.get('collection_id'));
-      const excludeRecordId = asText(requestUrl.searchParams.get('exclude_record_id'));
-      const limit = asInteger(requestUrl.searchParams.get('limit'), 20, 1, 50);
-      const likeQuery = `%${query.replace(/[%_]/g, '')}%`;
-
-      if (collectionId) {
-        const collection = collectionByIdStmt.get(collectionId);
-        if (!collection || collection.project_id !== projectId) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'collection_id must belong to project.')));
-          return;
-        }
-      }
-
-      const items = relationSearchRecordsStmt
-        .all(projectId, query, likeQuery, collectionId, collectionId, excludeRecordId, excludeRecordId, limit)
-        .map((row) => ({
-          record_id: row.record_id,
-          collection_id: row.collection_id,
-          title: row.title || 'Untitled record',
-          collection_name: row.collection_name || null,
-          collection_icon: row.collection_icon || null,
-        }));
-
-      send(response, jsonResponse(200, okEnvelope({ query, items })));
+      await collectionRoutes.searchProjectRecords({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectRecordSearchMatch[1]) },
+      });
       return;
     }
 
     const recordItemMatch = pathMatch(pathname, /^\/api\/hub\/records\/([^/]+)$/);
     if (recordItemMatch && request.method === 'PATCH') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const recordId = decodeURIComponent(recordItemMatch[1]);
-      const record = recordByIdStmt.get(recordId);
-      if (!record) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Record not found.')));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId: record.project_id,
-        paneId: resolveMutationContextPaneId({ body, requestUrl }),
+      await collectionRoutes.updateRecord({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { recordId: decodeURIComponent(recordItemMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const title = body.title !== undefined ? asText(body.title) || record.title : record.title;
-      const archivedAt = body.archived === true ? nowIso() : body.archived === false ? null : record.archived_at;
-      updateRecordStmt.run(title, nowIso(), archivedAt, recordId);
-
-      emitTimelineEvent({
-        projectId: record.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: archivedAt && !record.archived_at ? 'record.archived' : 'record.updated',
-        primaryEntityType: 'record',
-        primaryEntityId: recordId,
-        summary: { title },
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ record: recordDetailForUser(recordByIdStmt.get(recordId), auth.user.user_id) })));
       return;
     }
 
     if (recordItemMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const recordId = decodeURIComponent(recordItemMatch[1]);
-      const record = recordByIdStmt.get(recordId);
-      if (!record) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Record not found.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId: record.project_id,
-        requiredCapability: 'view',
+      await collectionRoutes.getRecord({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { recordId: decodeURIComponent(recordItemMatch[1]) },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      send(response, jsonResponse(200, okEnvelope({ record: recordDetailForUser(record, auth.user.user_id) })));
       return;
     }
 
     const recordValuesMatch = pathMatch(pathname, /^\/api\/hub\/records\/([^/]+)\/values$/);
     if (recordValuesMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const recordId = decodeURIComponent(recordValuesMatch[1]);
-      const record = recordByIdStmt.get(recordId);
-      if (!record) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Record not found.')));
-        return;
-      }
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId: record.project_id,
-        paneId: resolveMutationContextPaneId({ body, requestUrl }),
+      await collectionRoutes.updateRecordValues({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { recordId: decodeURIComponent(recordValuesMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const values = parseJsonObject(body.values, {});
-      const timestamp = nowIso();
-      for (const [fieldId, value] of Object.entries(values)) {
-        const field = fieldByIdStmt.get(fieldId);
-        if (!field || field.collection_id !== record.collection_id) {
-          continue;
-        }
-        upsertRecordValueStmt.run(recordId, fieldId, toJson(value), timestamp);
-      }
-
-      updateRecordStmt.run(record.title, timestamp, record.archived_at, recordId);
-
-      emitTimelineEvent({
-        projectId: record.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'record.updated',
-        primaryEntityType: 'record',
-        primaryEntityId: recordId,
-        summary: { message: 'Record values updated' },
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ values: recordValuesMap(recordId) })));
       return;
     }
 
     const recordRelationsMatch = pathMatch(pathname, /^\/api\/hub\/records\/([^/]+)\/relations$/);
     if (recordRelationsMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const fromRecordId = decodeURIComponent(recordRelationsMatch[1]);
-      const fromRecord = recordByIdStmt.get(fromRecordId);
-      if (!fromRecord) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Source record not found.')));
-        return;
-      }
-      if (fromRecord.archived_at) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Cannot add relations from archived records.')));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId: fromRecord.project_id,
-        paneId: resolveMutationContextPaneId({ body, requestUrl }),
+      await collectionRoutes.createRecordRelation({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { recordId: decodeURIComponent(recordRelationsMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const toRecordId = asText(body.to_record_id);
-      const viaFieldId = asText(body.via_field_id);
-      const requestedProjectId = asText(body.project_id);
-      const requestedFromRecordId = asText(body.from_record_id);
-      if (requestedProjectId && requestedProjectId !== fromRecord.project_id) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must match source record project.')));
-        return;
-      }
-      if (requestedFromRecordId && requestedFromRecordId !== fromRecordId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'from_record_id must match route record id.')));
-        return;
-      }
-      const toRecord = recordByIdStmt.get(toRecordId);
-      const relationField = fieldByIdStmt.get(viaFieldId);
-      if (!toRecord || !relationField || !toRecordId || !viaFieldId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'to_record_id and via_field_id are required.')));
-        return;
-      }
-      if (toRecord.project_id !== fromRecord.project_id) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Related record must belong to the same project.')));
-        return;
-      }
-      if (toRecord.archived_at) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Cannot relate to archived records.')));
-        return;
-      }
-      if (relationField.type !== 'relation') {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'via_field_id must reference a relation field.')));
-        return;
-      }
-      const fieldCollection = collectionByIdStmt.get(relationField.collection_id);
-      if (!fieldCollection || fieldCollection.project_id !== fromRecord.project_id) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Relation field must belong to the same project.')));
-        return;
-      }
-      if (relationField.collection_id !== fromRecord.collection_id) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Relation field must belong to the source record collection.')));
-        return;
-      }
-      const targetCollectionId = relationTargetCollectionIdFromField(relationField);
-      if (targetCollectionId && toRecord.collection_id !== targetCollectionId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Related record does not match relation field target collection.')));
-        return;
-      }
-      const relationId = newId('rel');
-      const createdAt = nowIso();
-      try {
-        db.exec('BEGIN IMMEDIATE');
-        const duplicate = relationByEdgeStmt.get(fromRecord.project_id, fromRecordId, toRecordId, viaFieldId);
-        if (duplicate) {
-          db.exec('ROLLBACK');
-          send(response, jsonResponse(409, errorEnvelope('conflict', 'Relation already exists for this field.')));
-          return;
-        }
-
-        insertRelationStmt.run(relationId, fromRecord.project_id, fromRecordId, toRecordId, viaFieldId, auth.user.user_id, createdAt);
-        emitTimelineEvent({
-          projectId: fromRecord.project_id,
-          actorUserId: auth.user.user_id,
-          eventType: 'record.relation_added',
-          primaryEntityType: 'record',
-          primaryEntityId: fromRecordId,
-          secondaryEntities: [{ entity_type: 'record', entity_id: toRecordId }],
-          summary: { relation_id: relationId, via_field_id: viaFieldId },
-        });
-        db.exec('COMMIT');
-      } catch (error) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // no-op
-        }
-        if (String(error?.message || '').includes('UNIQUE constraint failed')) {
-          send(response, jsonResponse(409, errorEnvelope('conflict', 'Relation already exists for this field.')));
-          return;
-        }
-        throw error;
-      }
-
-      send(response, jsonResponse(201, okEnvelope({
-        relation: {
-          relation_id: relationId,
-          project_id: fromRecord.project_id,
-          from_record_id: fromRecordId,
-          to_record_id: toRecordId,
-          via_field_id: viaFieldId,
-          created_by: auth.user.user_id,
-          created_at: createdAt,
-        },
-      })));
       return;
     }
 
     const relationItemMatch = pathMatch(pathname, /^\/api\/hub\/relations\/([^/]+)$/);
     if (relationItemMatch && request.method === 'DELETE') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const relationId = decodeURIComponent(relationItemMatch[1]);
-      const requestedProjectId = asText(requestUrl.searchParams.get('project_id'));
-      const relation = relationByIdStmt.get(relationId);
-      if (!relation) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Relation not found.')));
-        return;
-      }
-      if (requestedProjectId && requestedProjectId !== relation.project_id) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must match relation project.')));
-        return;
-      }
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId: relation.project_id,
-        paneId: resolveMutationContextPaneId({ requestUrl }),
+      await collectionRoutes.deleteRelation({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { relationId: decodeURIComponent(relationItemMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      try {
-        db.exec('BEGIN IMMEDIATE');
-        deleteRelationStmt.run(relationId);
-        emitTimelineEvent({
-          projectId: relation.project_id,
-          actorUserId: auth.user.user_id,
-          eventType: 'record.relation_removed',
-          primaryEntityType: 'record',
-          primaryEntityId: relation.from_record_id,
-          secondaryEntities: [{ entity_type: 'record', entity_id: relation.to_record_id }],
-          summary: { relation_id: relationId, via_field_id: relation.via_field_id },
-        });
-        db.exec('COMMIT');
-      } catch (error) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // no-op
-        }
-        throw error;
-      }
-
-      send(response, jsonResponse(200, okEnvelope({ deleted: true, relation_id: relationId })));
       return;
     }
 
     const projectMentionSearchMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/mentions\/search$/);
     if (projectMentionSearchMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectMentionSearchMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const query = asText(requestUrl.searchParams.get('q')).toLowerCase();
-      const limit = asInteger(requestUrl.searchParams.get('limit'), 20, 1, 50);
-      const likeQuery = `%${query.replace(/[%_]/g, '')}%`;
-
-      const users = mentionSearchUsersStmt.all(projectId, query, likeQuery, likeQuery, limit).map((row) => ({
-        entity_ref: {
-          entity_type: 'user',
-          entity_id: row.user_id,
-        },
-        label: row.display_name,
-        secondary_label: row.email || null,
-        entity_type: 'user',
-        metadata: {
-          display_name: row.display_name,
-          email: row.email || null,
-        },
-      }));
-
-      const records = mentionSearchRecordsStmt.all(projectId, query, likeQuery, limit).map((row) => ({
-        entity_ref: {
-          entity_type: 'record',
-          entity_id: row.record_id,
-        },
-        label: row.title || 'Untitled record',
-        secondary_label: row.collection_name || null,
-        entity_type: 'record',
-        metadata: {
-          record_id: row.record_id,
-          collection_id: row.collection_id,
-          collection_name: row.collection_name || null,
-        },
-      }));
-
-      const items = [];
-      let userIndex = 0;
-      let recordIndex = 0;
-      while (items.length < limit && (userIndex < users.length || recordIndex < records.length)) {
-        if (userIndex < users.length) {
-          items.push(users[userIndex]);
-          userIndex += 1;
-        }
-        if (items.length >= limit) {
-          break;
-        }
-        if (recordIndex < records.length) {
-          items.push(records[recordIndex]);
-          recordIndex += 1;
-        }
-      }
-      send(response, jsonResponse(200, okEnvelope({ query, items })));
+      await collectionRoutes.searchMentions({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectMentionSearchMatch[1]) },
+      });
       return;
     }
 
     const projectBacklinksMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/backlinks$/);
     if (projectBacklinksMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectBacklinksMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const targetEntityType = asText(requestUrl.searchParams.get('target_entity_type'));
-      const targetEntityId = asText(requestUrl.searchParams.get('target_entity_id'));
-      if (!targetEntityType || !targetEntityId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'target_entity_type and target_entity_id are required.')));
-        return;
-      }
-      if (targetEntityType === 'doc') {
-        const docGate = requireDocAccess(targetEntityId, auth.user.user_id);
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-        if (docGate.project_id !== projectId) {
-          send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
-          return;
-        }
-      }
-
-      const backlinks = mentionsByTargetStmt
-        .all(auth.user.user_id, auth.user.user_id, projectId, targetEntityType, targetEntityId)
-        .map(mapMentionRowToBacklink);
-
-      send(response, jsonResponse(200, okEnvelope({ backlinks })));
+      await collectionRoutes.listBacklinks({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectBacklinksMatch[1]) },
+      });
       return;
     }
 
     const projectViewsMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/views$/);
     if (projectViewsMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectViewsMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const views = viewsByProjectStmt.all(projectId).map((view) => ({
-        view_id: view.view_id,
-        project_id: view.project_id,
-        collection_id: view.collection_id,
-        type: view.type,
-        name: view.name,
-        config: parseJsonObject(view.config, {}),
-      }));
-      send(response, jsonResponse(200, okEnvelope({ views })));
+      await viewRoutes.listViews({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectViewsMatch[1]) },
+      });
       return;
     }
 
     if (projectViewsMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectViewsMatch[1]);
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId,
-        paneId: resolveMutationContextPaneId({ body, requestUrl }),
+      await viewRoutes.createView({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectViewsMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const collectionId = asText(body.collection_id);
-      const type = asText(body.type);
-      const name = asText(body.name) || `${type || 'table'} view`;
-      if (!viewTypeSet.has(type)) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Invalid view type.')));
-        return;
-      }
-
-      const collection = collectionByIdStmt.get(collectionId);
-      if (!collection || collection.project_id !== projectId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Collection must belong to project.')));
-        return;
-      }
-
-      const viewId = newId('view');
-      const timestamp = nowIso();
-      insertViewStmt.run(viewId, projectId, collectionId, type, name, toJson(parseJsonObject(body.config, {})), auth.user.user_id, timestamp, timestamp);
-
-      send(response, jsonResponse(201, okEnvelope({ view_id: viewId })));
       return;
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/views/query') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const viewId = asText(body.view_id);
-      const view = viewByIdStmt.get(viewId);
-      if (!view) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'View not found.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId: view.project_id,
-        requiredCapability: 'view',
-      });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const schema = collectionSchema(view.collection_id);
-      const allRecords = recordsByCollectionStmt.all(view.project_id, view.collection_id);
-      const mode = asText(body.mode).toLowerCase();
-      let filtered = allRecords;
-
-      if (mode === 'relevant') {
-        filtered = allRecords.filter((record) => {
-          const hasEventCapability = capabilitiesByRecordStmt
-            .all(record.record_id)
-            .some((row) => row.capability_type === 'calendar_event');
-          if (!hasEventCapability) {
-            return false;
-          }
-          const participant = db
-            .prepare('SELECT 1 AS ok FROM event_participants WHERE record_id = ? AND user_id = ? LIMIT 1')
-            .get(record.record_id, auth.user.user_id);
-          return Boolean(participant?.ok);
-        });
-      }
-
-      const limit = asInteger(body?.pagination?.limit, 50, 1, 200);
-      const offset = parseCursorOffset(body?.pagination?.cursor);
-      const page = filtered.slice(offset, offset + limit);
-      const nextOffset = offset + page.length;
-      const nextCursor = nextOffset < filtered.length ? encodeCursorOffset(nextOffset) : null;
-
-      send(
-        response,
-        jsonResponse(
-          200,
-          okEnvelope({
-            schema,
-            records: page.map(recordSummary),
-            next_cursor: nextCursor,
-            view: {
-              view_id: view.view_id,
-              collection_id: view.collection_id,
-              type: view.type,
-              name: view.name,
-              config: parseJsonObject(view.config, {}),
-            },
-          }),
-        ),
-      );
+      await viewRoutes.queryView({ request, response, requestUrl, pathname });
       return;
     }
 
     const eventFromNlpMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/events\/from-nlp$/);
     if (eventFromNlpMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(eventFromNlpMatch[1]);
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId,
-        paneId: body.source_pane_id || body.pane_id,
+      await viewRoutes.createEventFromNlp({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(eventFromNlpMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const nlpFields = parseJsonObject(body.nlp_fields_json, {});
-      const title = asText(body.title || nlpFields.title) || 'Untitled Event';
-      const startDt = asText(body.start_dt || body.start || nlpFields.start_dt || nlpFields.start);
-      const endDt = asText(body.end_dt || body.end || nlpFields.end_dt || nlpFields.end);
-      if (!startDt || !endDt) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'start_dt and end_dt are required.')));
-        return;
-      }
-
-      const eventsCollection = findOrCreateEventsCollection(projectId);
-      const timestamp = nowIso();
-      const recordId = newId('rec');
-      const timezone = asText(body.timezone || nlpFields.timezone) || 'UTC';
-      const notificationContext = buildNotificationRouteContext({
-        projectId,
-        sourcePaneId: body.source_pane_id || body.pane_id,
-        sourceDocId: body.source_doc_id,
-        sourceNodeKey: body.source_node_key,
-      });
-
-      db.exec('BEGIN');
-      try {
-        insertRecordStmt.run(recordId, projectId, eventsCollection.collection_id, title, auth.user.user_id, timestamp, timestamp);
-        insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
-        upsertEventStateStmt.run(recordId, startDt, endDt, timezone, asNullableText(body.location || nlpFields.location), timestamp);
-
-        const participantIds = normalizeParticipants(
-          projectId,
-          body.participants_user_ids || body.participant_user_ids || nlpFields.participants_user_ids || [auth.user.user_id],
-        );
-        clearEventParticipantsStmt.run(recordId);
-        for (const userId of participantIds) {
-          insertEventParticipantStmt.run(recordId, userId, null, timestamp);
-          if (userId !== auth.user.user_id) {
-            createNotification({
-              projectId,
-              userId,
-              reason: 'assignment',
-              entityType: 'record',
-              entityId: recordId,
-              notificationScope: 'network',
-              payload: buildNotificationPayload({
-                message: `You were added to event ${title}`,
-                ...notificationContext,
-              }),
-            });
-          }
-        }
-
-        const recurrenceRule = body.recurrence_rule || body.rule_json || nlpFields.recurrence_rule || nlpFields.rule_json;
-        if (recurrenceRule) {
-          insertRecordCapabilityStmt.run(recordId, 'recurring', timestamp);
-          upsertRecurrenceStmt.run(recordId, toJson(recurrenceRule), timestamp);
-        }
-
-        const reminders = Array.isArray(body.reminders)
-          ? body.reminders
-          : Array.isArray(nlpFields.reminders)
-            ? nlpFields.reminders
-            : [];
-        if (reminders.length > 0) {
-          insertRecordCapabilityStmt.run(recordId, 'remindable', timestamp);
-          clearRemindersStmt.run(recordId);
-          for (const reminder of reminders) {
-            const remindAt = asText(reminder.remind_at);
-            if (!remindAt) {
-              continue;
-            }
-            const channels = Array.isArray(reminder.channels) ? reminder.channels.map((item) => asText(item)).filter(Boolean) : ['in_app'];
-            insertReminderStmt.run(newId('rem'), recordId, remindAt, toJson(channels), timestamp);
-          }
-        }
-
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', error instanceof Error ? error.message : 'Failed to create event record.')));
-        return;
-      }
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'event.created',
-        primaryEntityType: 'record',
-        primaryEntityId: recordId,
-        summary: { title, start_dt: startDt, end_dt: endDt },
-      });
-
-      send(response, jsonResponse(201, okEnvelope({ record: recordDetail(recordByIdStmt.get(recordId)) })));
       return;
     }
 
     const projectCalendarMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/calendar$/);
     if (projectCalendarMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectCalendarMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const mode = asText(requestUrl.searchParams.get('mode')).toLowerCase() || 'all';
-      const startBound = asNullableText(requestUrl.searchParams.get('start'));
-      const endBound = asNullableText(requestUrl.searchParams.get('end'));
-      const allRecords = db
-        .prepare(`
-          SELECT r.*
-          FROM records r
-          JOIN record_capabilities rc ON rc.record_id = r.record_id AND rc.capability_type = 'calendar_event'
-          JOIN event_state es ON es.record_id = r.record_id
-          WHERE r.project_id = ? AND r.archived_at IS NULL
-          ORDER BY es.start_dt ASC
-        `)
-        .all(projectId);
-
-      let filtered = allRecords;
-      if (mode === 'relevant') {
-        filtered = filtered.filter((record) => {
-          const participant = db
-            .prepare('SELECT 1 AS ok FROM event_participants WHERE record_id = ? AND user_id = ? LIMIT 1')
-            .get(record.record_id, auth.user.user_id);
-          return Boolean(participant?.ok);
-        });
-      }
-
-      if (startBound || endBound) {
-        filtered = filtered.filter((record) => {
-          const event = eventStateByRecordStmt.get(record.record_id);
-          if (!event) {
-            return false;
-          }
-          const start = new Date(event.start_dt).getTime();
-          const end = new Date(event.end_dt).getTime();
-          const floor = startBound ? new Date(startBound).getTime() : Number.NEGATIVE_INFINITY;
-          const ceil = endBound ? new Date(endBound).getTime() : Number.POSITIVE_INFINITY;
-          return end >= floor && start <= ceil;
-        });
-      }
-
-      const events = filtered.map((record) => ({
-        record_id: record.record_id,
-        title: record.title,
-        event_state: eventStateByRecordStmt.get(record.record_id),
-        participants: participantsByRecordStmt.all(record.record_id).map((row) => ({ user_id: row.user_id, role: row.role })),
-      }));
-
-      send(response, jsonResponse(200, okEnvelope({ mode, events })));
+      await viewRoutes.listProjectCalendar({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectCalendarMatch[1]) },
+      });
       return;
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/comments') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const projectId = asText(body.project_id);
-      const targetEntityType = asText(body.target_entity_type);
-      const targetEntityId = asText(body.target_entity_id);
-      const bodyJson = parseJson(body.body_json, body.body_json || body.body || null);
-
-      if (!projectId || !targetEntityType || !targetEntityId || bodyJson === null) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id, target_entity_type, target_entity_id, body_json are required.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'comment' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-      if (targetEntityType === 'doc') {
-        const docGate = withDocPolicyGate({
-          userId: auth.user.user_id,
-          docId: targetEntityId,
-          requiredCapability: 'comment',
-        });
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-        if (docGate.project_id !== projectId) {
-          send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
-          return;
-        }
-      }
-
-      const timestamp = nowIso();
-      const commentId = newId('cmt');
-      insertCommentStmt.run(commentId, projectId, auth.user.user_id, targetEntityType, targetEntityId, toJson(bodyJson), 'open', timestamp, timestamp);
-
-      const mentionUserIds = normalizeParticipants(projectId, body.mention_user_ids || []);
-      const explicitMentions = Array.isArray(body.mentions) ? body.mentions : [];
-      const mentions = [
-        ...explicitMentions,
-        ...mentionUserIds.map((userId) => ({
-          target_entity_type: 'user',
-          target_entity_id: userId,
-          context: { source: 'comment' },
-        })),
-      ];
-      const mentionRows = materializeMentions({
-        projectId,
-        sourceEntityType: 'comment',
-        sourceEntityId: commentId,
-        mentions,
-        actorUserId: auth.user.user_id,
-      });
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'comment.created',
-        primaryEntityType: targetEntityType,
-        primaryEntityId: targetEntityId,
-        secondaryEntities: [{ entity_type: 'comment', entity_id: commentId }],
-        summary: { message: 'Comment created' },
-      });
-
-      send(
-        response,
-        jsonResponse(
-          201,
-          okEnvelope({
-            comment_id: commentId,
-            mentions: mentionRows,
-          }),
-        ),
-      );
+      await docRoutes.createComment({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/comments/doc-anchor') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const projectId = asText(body.project_id);
-      const docId = asText(body.doc_id);
-      const anchorPayload = parseJson(body.anchor_payload, body.anchor_payload || null);
-      const bodyJson = parseJson(body.body_json, body.body_json || body.body || null);
-
-      if (!projectId || !docId || !anchorPayload || !bodyJson) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id, doc_id, anchor_payload, body_json are required.')));
-        return;
-      }
-
-      const anchorKind = asText(anchorPayload.kind);
-      const nodeKey = asText(anchorPayload.nodeKey);
-      if (anchorKind !== 'node' || !nodeKey) {
-        send(
-          response,
-          jsonResponse(400, errorEnvelope('invalid_input', 'Doc comment anchors must be node-based: { kind: \"node\", nodeKey }.')),
-        );
-        return;
-      }
-
-      const docGate = withDocPolicyGate({
-        userId: auth.user.user_id,
-        docId,
-        requiredCapability: 'comment',
-      });
-      if (docGate.error) {
-        send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-        return;
-      }
-      if (docGate.project_id !== projectId) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
-        return;
-      }
-
-      const timestamp = nowIso();
-      const commentId = newId('cmt');
-      insertCommentStmt.run(commentId, projectId, auth.user.user_id, 'doc', docId, toJson(bodyJson), 'open', timestamp, timestamp);
-      insertCommentAnchorStmt.run(
-        commentId,
-        docId,
-        toJson({
-          kind: 'node',
-          nodeKey,
-          context: isPlainObject(anchorPayload.context) ? anchorPayload.context : null,
-        }),
-        timestamp,
-        timestamp,
-      );
-      const mentionRows = materializeMentions({
-        projectId,
-        sourceEntityType: 'comment',
-        sourceEntityId: commentId,
-        mentions: Array.isArray(body.mentions) ? body.mentions : [],
-        actorUserId: auth.user.user_id,
-      });
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'doc.comment_created',
-        primaryEntityType: 'doc',
-        primaryEntityId: docId,
-        secondaryEntities: [{ entity_type: 'comment', entity_id: commentId }],
-        summary: { message: 'Doc node comment created', node_key: nodeKey },
-      });
-
-      send(response, jsonResponse(201, okEnvelope({ comment_id: commentId, mentions: mentionRows })));
+      await docRoutes.createDocAnchorComment({ request, response, requestUrl, pathname });
       return;
     }
 
     const commentStatusMatch = pathMatch(pathname, /^\/api\/hub\/comments\/([^/]+)\/status$/);
     if (commentStatusMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const commentId = decodeURIComponent(commentStatusMatch[1]);
-      const comment = commentByIdStmt.get(commentId);
-      if (!comment) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Comment not found.')));
-        return;
-      }
-      if (comment.target_entity_type === 'doc') {
-        const docGate = withDocPolicyGate({
-          userId: auth.user.user_id,
-          docId: comment.target_entity_id,
-          requiredCapability: 'comment',
-        });
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-      } else {
-        const projectGate = withProjectPolicyGate({
-          userId: auth.user.user_id,
-          projectId: comment.project_id,
-          requiredCapability: 'comment',
-        });
-        if (projectGate.error) {
-          send(
-            response,
-            jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)),
-          );
-          return;
-        }
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const status = asText(body.status);
-      if (!commentStatusSet.has(status)) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Status must be open or resolved.')));
-        return;
-      }
-
-      updateCommentStatusStmt.run(status, nowIso(), commentId);
-      if (status === 'resolved') {
-        emitTimelineEvent({
-          projectId: comment.project_id,
-          actorUserId: auth.user.user_id,
-          eventType: 'comment.resolved',
-          primaryEntityType: comment.target_entity_type,
-          primaryEntityId: comment.target_entity_id,
-          secondaryEntities: [{ entity_type: 'comment', entity_id: commentId }],
-          summary: { message: 'Comment resolved' },
-        });
-      }
-      send(response, jsonResponse(200, okEnvelope({ comment_id: commentId, status })));
+      await docRoutes.updateCommentStatus({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { commentId: decodeURIComponent(commentStatusMatch[1]) },
+      });
       return;
     }
 
     if (request.method === 'GET' && pathname === '/api/hub/comments') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = asText(requestUrl.searchParams.get('project_id'));
-      const targetEntityType = asText(requestUrl.searchParams.get('target_entity_type'));
-      const targetEntityId = asText(requestUrl.searchParams.get('target_entity_id'));
-      const docId = asText(requestUrl.searchParams.get('doc_id'));
-
-      if (!projectId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id is required.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      if (docId) {
-        const docGate = withDocPolicyGate({
-          userId: auth.user.user_id,
-          docId,
-          requiredCapability: 'view',
-        });
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-        if (docGate.project_id !== projectId) {
-          send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
-          return;
-        }
-
-        const docSnapshot = docByIdStmt.get(docId);
-        const snapshotPayload = parseJson(docSnapshot?.snapshot_payload, {});
-        const nodeState = extractDocNodeKeyState(snapshotPayload);
-
-        const allAnchors = commentAnchorsByDocStmt.all(docId).map((row) => {
-          const anchorPayload = parseJsonObject(row.anchor_payload, {});
-          const nodeKey = asText(anchorPayload.nodeKey);
-          const isOrphaned = nodeState.hasSignal ? !nodeState.nodeKeys.has(nodeKey) : false;
-          return {
-            comment_id: row.comment_id,
-            doc_id: row.doc_id,
-            anchor_payload: {
-              ...anchorPayload,
-              kind: 'node',
-              nodeKey,
-            },
-            body_json: parseJson(row.body_json, {}),
-            status: row.status,
-            author_user_id: row.author_user_id,
-            created_at: row.comment_created_at,
-            orphaned: isOrphaned,
-            is_orphaned: isOrphaned,
-          };
-        });
-
-        const comments = allAnchors.filter((row) => !row.is_orphaned);
-        const orphanedComments = allAnchors.filter((row) => row.is_orphaned);
-
-        send(
-          response,
-          jsonResponse(
-            200,
-            okEnvelope({
-              comments,
-              orphaned_comments: orphanedComments,
-            }),
-          ),
-        );
-        return;
-      }
-
-      if (!targetEntityType || !targetEntityId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'target_entity_type and target_entity_id are required when doc_id is absent.')));
-        return;
-      }
-
-      if (targetEntityType === 'doc') {
-        const docGate = withDocPolicyGate({
-          userId: auth.user.user_id,
-          docId: targetEntityId,
-          requiredCapability: 'view',
-        });
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-        if (docGate.project_id !== projectId) {
-          send(response, jsonResponse(404, errorEnvelope('not_found', 'Doc not found in project.')));
-          return;
-        }
-      }
-
-      const comments = commentsByTargetStmt.all(projectId, targetEntityType, targetEntityId).map((row) => ({
-        comment_id: row.comment_id,
-        project_id: row.project_id,
-        author_user_id: row.author_user_id,
-        target_entity_type: row.target_entity_type,
-        target_entity_id: row.target_entity_id,
-        body_json: parseJson(row.body_json, {}),
-        status: row.status,
-        created_at: row.created_at,
-        updated_at: row.updated_at,
-      }));
-      send(response, jsonResponse(200, okEnvelope({ comments })));
+      await docRoutes.listComments({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/mentions/materialize') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const projectId = asText(body.project_id);
-      if (!projectId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id is required.')));
-        return;
-      }
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'comment' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const sourceEntityType = asText(body.source_entity_type);
-      const sourceEntityId = asText(body.source_entity_id);
-      if (!sourceEntityType || !sourceEntityId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'source_entity_type and source_entity_id are required.')));
-        return;
-      }
-
-      if (sourceEntityType === 'doc') {
-        const docGate = withDocPolicyGate({
-          userId: auth.user.user_id,
-          docId: sourceEntityId,
-          requiredCapability: 'write',
-        });
-        if (docGate.error) {
-          send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-          return;
-        }
-        if (docGate.project_id !== projectId) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Doc must belong to project_id.')));
-          return;
-        }
-      }
-      if (sourceEntityType === 'comment') {
-        const comment = commentByIdStmt.get(sourceEntityId);
-        if (!comment || comment.project_id !== projectId) {
-          send(response, jsonResponse(404, errorEnvelope('not_found', 'Comment source not found in project.')));
-          return;
-        }
-        const membership = projectMembershipRoleStmt.get(projectId, auth.user.user_id);
-        const membershipRole = membershipRoleLabel(membership?.role || 'member');
-        const canMutateCommentMentions =
-          comment.author_user_id === auth.user.user_id || membershipRole === 'owner';
-        if (!canMutateCommentMentions) {
-          send(response, jsonResponse(403, errorEnvelope('forbidden', 'Comment mention mutation not permitted.')));
-          return;
-        }
-        if (comment.target_entity_type === 'doc') {
-          const docGate = requireDocAccess(comment.target_entity_id, auth.user.user_id);
-          if (docGate.error) {
-            send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-            return;
-          }
-        }
-      }
-
-      const mentions = materializeMentions({
-        projectId,
-        sourceEntityType,
-        sourceEntityId,
-        mentions: Array.isArray(body.mentions) ? body.mentions : [],
-        actorUserId: auth.user.user_id,
-        replaceSource: asBoolean(body.replace_source, false),
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ mentions })));
+      await docRoutes.materializeCommentMentions({ request, response, requestUrl, pathname });
       return;
     }
 
     const projectTimelineMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/timeline$/);
     if (projectTimelineMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectTimelineMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const limit = asInteger(requestUrl.searchParams.get('limit'), 50, 1, 200);
-      const offset = parseCursorOffset(requestUrl.searchParams.get('cursor'));
-      const rows = timelineByProjectStmt.all(projectId).map(timelineRecord);
-      const page = rows.slice(offset, offset + limit);
-      const nextOffset = offset + page.length;
-      const nextCursor = nextOffset < rows.length ? encodeCursorOffset(nextOffset) : null;
-
-      send(response, jsonResponse(200, okEnvelope({ timeline: page, next_cursor: nextCursor })));
+      await viewRoutes.listProjectTimeline({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectTimelineMatch[1]) },
+      });
       return;
     }
 
     if (request.method === 'GET' && pathname === '/api/hub/notifications') {
-      await listNotificationsRoute({ request, response, requestUrl, pathname });
+      await notificationRoutes.listNotifications({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'GET' && pathname === '/api/hub/live/authorize') {
-      await authorizeHubLiveRoute({ request, response, requestUrl, pathname });
+      await notificationRoutes.authorizeHubLive({ request, response, requestUrl, pathname });
       return;
     }
 
     const notificationReadMatch = pathMatch(pathname, /^\/api\/hub\/notifications\/([^/]+)\/read$/);
     if (notificationReadMatch && request.method === 'POST') {
-      await markNotificationReadRoute({
+      await notificationRoutes.markNotificationRead({
         request,
         response,
         requestUrl,
@@ -6252,985 +4487,175 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/files/upload') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const projectId = asText(body.project_id);
-      const name = asText(body.name);
-      const mimeType = asText(body.mime_type) || 'application/octet-stream';
-      const contentBase64 = asText(body.content_base64);
-
-      if (!projectId || !name || !contentBase64) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id, name, content_base64 are required.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId,
-        paneId: resolveMutationContextPaneId({ body, requestUrl }),
-      });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      let content;
-      try {
-        content = Buffer.from(contentBase64, 'base64');
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'content_base64 must be valid base64.')));
-        return;
-      }
-
-      const rootResult = resolveProjectAssetRoot(projectId, body.asset_root_id);
-      if (rootResult.error) {
-        send(
-          response,
-          jsonResponse(rootResult.error.status, errorEnvelope(rootResult.error.code, rootResult.error.message)),
-        );
-        return;
-      }
-
-      const root = rootResult.root;
-      const requestedDirectory = normalizeAssetRelativePath(body.path || body.directory || 'Uploads');
-      const metadata = parseJsonObject(body.metadata, {});
-      const requestedPaneId = resolveMutationContextPaneId({ body, requestUrl });
-      const uploadProject = projectByIdStmt.get(projectId);
-      const uploadPane = requestedPaneId ? paneByIdStmt.get(requestedPaneId) : null;
-      const projectSegmentName = normalizeAssetPathSegment(uploadProject?.name, '');
-      const projectSegment = [projectId, projectSegmentName].filter(Boolean).join('-');
-      const paneSegmentName = normalizeAssetPathSegment(uploadPane?.name, '');
-      const paneSegment = uploadPane?.pane_id
-        ? [uploadPane.pane_id, paneSegmentName].filter(Boolean).join('-')
-        : 'Unsorted';
-      const uploadDirectory = asText(metadata.scope) === 'doc_attachment'
-        ? buildAssetRelativePath(
-            'z-Attachments',
-            projectSegment,
-            paneSegment,
-          )
-        : requestedDirectory || 'Uploads';
-      const safeName = asText(body.name);
-      if (!safeName) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'name is required.')));
-        return;
-      }
-      const providerPath = buildAssetRelativePath(uploadDirectory, safeName);
-      const uploadResult = await uploadToNextcloud({
-        rootPath: root.root_path,
-        relativePath: providerPath,
-        mimeType,
-        content,
-      });
-      if (uploadResult.error) {
-        send(
-          response,
-          jsonResponse(uploadResult.error.status, errorEnvelope(uploadResult.error.code, uploadResult.error.message)),
-        );
-        return;
-      }
-
-      const fileId = newId('fil');
-      const createdAt = nowIso();
-      insertFileStmt.run(
-        fileId,
-        projectId,
-        root.asset_root_id,
-        'nextcloud',
-        providerPath,
-        name,
-        mimeType,
-        content.byteLength,
-        null,
-        toJson(metadata),
-        auth.user.user_id,
-        createdAt,
-      );
-      insertFileBlobStmt.run(
-        fileId,
-        toJson({
-          provider: 'nextcloud',
-          asset_root_id: root.asset_root_id,
-          provider_path: providerPath,
-        }),
-        createdAt,
-      );
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'file.uploaded',
-        primaryEntityType: 'file',
-        primaryEntityId: fileId,
-        summary: {
-          name,
-          size_bytes: content.byteLength,
-          provider: 'nextcloud',
-          asset_root_id: root.asset_root_id,
-          asset_path: providerPath,
-        },
-      });
-
-      send(
-        response,
-        jsonResponse(
-          201,
-          okEnvelope({
-            file: {
-              file_id: fileId,
-              project_id: projectId,
-              asset_root_id: root.asset_root_id,
-              provider: 'nextcloud',
-              asset_path: providerPath,
-              name,
-              mime_type: mimeType,
-              size_bytes: content.byteLength,
-              metadata,
-              proxy_url: buildAssetProxyPath({
-                projectId,
-                assetRootId: root.asset_root_id,
-                assetPath: providerPath,
-              }),
-            },
-          }),
-        ),
-      );
+      await fileRoutes.uploadFile({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/attachments') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const projectId = asText(body.project_id);
-      const entityType = asText(body.entity_type);
-      const entityId = asText(body.entity_id);
-      const provider = asText(body.provider) || 'nextcloud';
-      const assetRootId = asText(body.asset_root_id);
-      const assetPath = normalizeAssetRelativePath(body.asset_path);
-
-      if (!projectId || !entityType || !entityId || !provider || !assetRootId || !assetPath) {
-        send(
-          response,
-          jsonResponse(
-            400,
-            errorEnvelope(
-              'invalid_input',
-              'project_id, entity_type, entity_id, provider, asset_root_id, asset_path are required.',
-            ),
-          ),
-        );
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId,
-        paneId: resolveMutationContextPaneId({ body, requestUrl }),
-      });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const root = assetRootByIdStmt.get(assetRootId);
-      if (!root || root.project_id !== projectId) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Asset root not found in project.')));
-        return;
-      }
-      if (provider !== root.provider) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Attachment provider must match asset root provider.')));
-        return;
-      }
-
-      const fileName = asText(body.name) || assetPath.split('/').filter(Boolean).pop() || 'Asset';
-      const mimeType = asText(body.mime_type) || 'application/octet-stream';
-      const sizeBytes = asInteger(body.size_bytes, 0, 0);
-      const metadata = parseJsonObject(body.metadata, {});
-
-      const attachmentId = newId('att');
-      insertAttachmentStmt.run(
-        attachmentId,
-        projectId,
-        entityType,
-        entityId,
-        provider,
-        assetRootId,
-        assetPath,
-        fileName,
-        mimeType,
-        sizeBytes,
-        toJson(metadata),
-        auth.user.user_id,
-        nowIso(),
-      );
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'file.attached',
-        primaryEntityType: entityType,
-        primaryEntityId: entityId,
-        secondaryEntities: [{ entity_type: 'file', entity_id: assetPath }],
-        summary: {
-          attachment_id: attachmentId,
-          provider,
-          asset_root_id: assetRootId,
-          asset_path: assetPath,
-          name: fileName,
-        },
-      });
-
-      send(
-        response,
-        jsonResponse(
-          201,
-          okEnvelope({
-            attachment_id: attachmentId,
-            attachment: {
-              attachment_id: attachmentId,
-              project_id: projectId,
-              entity_type: entityType,
-              entity_id: entityId,
-              provider,
-              asset_root_id: assetRootId,
-              asset_path: assetPath,
-              name: fileName,
-              mime_type: mimeType,
-              size_bytes: sizeBytes,
-              metadata,
-              proxy_url: buildAssetProxyPath({
-                projectId,
-                assetRootId,
-                assetPath,
-              }),
-            },
-          }),
-        ),
-      );
+      await fileRoutes.createAttachment({ request, response, requestUrl, pathname });
       return;
     }
 
     const attachmentItemMatch = pathMatch(pathname, /^\/api\/hub\/attachments\/([^/]+)$/);
     if (attachmentItemMatch && request.method === 'DELETE') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const attachmentId = decodeURIComponent(attachmentItemMatch[1]);
-      const attachment = attachmentByIdStmt.get(attachmentId);
-      if (!attachment) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Attachment not found.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId: attachment.project_id,
-        paneId: resolveMutationContextPaneId({ requestUrl }),
+      await fileRoutes.deleteAttachment({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { attachmentId: decodeURIComponent(attachmentItemMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      deleteAttachmentStmt.run(attachmentId);
-
-      emitTimelineEvent({
-        projectId: attachment.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'file.detached',
-        primaryEntityType: attachment.entity_type,
-        primaryEntityId: attachment.entity_id,
-        secondaryEntities: [{ entity_type: 'file', entity_id: attachment.asset_path }],
-        summary: {
-          attachment_id: attachmentId,
-          provider: attachment.provider,
-          asset_root_id: attachment.asset_root_id,
-          asset_path: attachment.asset_path,
-        },
-      });
-
-      send(response, jsonResponse(200, okEnvelope({ deleted: true })));
       return;
     }
 
     const projectAssetRootsMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/asset-roots$/);
     if (projectAssetRootsMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectAssetRootsMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const roots = assetRootsByProjectStmt.all(projectId).map((root) => ({
-        asset_root_id: root.asset_root_id,
-        project_id: root.project_id,
-        provider: root.provider,
-        root_path: root.root_path,
-        connection_ref: parseJson(root.connection_ref, null),
-        created_at: root.created_at,
-        updated_at: root.updated_at,
-      }));
-      send(response, jsonResponse(200, okEnvelope({ asset_roots: roots })));
+      await fileRoutes.listAssetRoots({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAssetRootsMatch[1]) },
+      });
       return;
     }
 
     if (projectAssetRootsMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectAssetRootsMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'write' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const provider = asText(body.provider) || 'nextcloud';
-      const rootPath = asText(body.root_path);
-      if (!rootPath) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'root_path is required.')));
-        return;
-      }
-      if (provider !== 'nextcloud') {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'V1 supports nextcloud asset roots only.')));
-        return;
-      }
-
-      const rootId = newId('ast');
-      const timestamp = nowIso();
-      insertAssetRootStmt.run(rootId, projectId, provider, rootPath, toJson(body.connection_ref ?? null), timestamp, timestamp);
-      send(response, jsonResponse(201, okEnvelope({ asset_root_id: rootId })));
+      await fileRoutes.createAssetRoot({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAssetRootsMatch[1]) },
+      });
       return;
     }
 
     const projectFilesMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/files$/);
     if (projectFilesMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectFilesMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const paneId = asText(requestUrl.searchParams.get('pane_id'));
-      const scope = asText(requestUrl.searchParams.get('scope') || (paneId ? 'pane' : 'project')).toLowerCase();
-      if (scope !== 'all' && scope !== 'project' && scope !== 'pane') {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'scope must be all, project, or pane.')));
-        return;
-      }
-      if (scope === 'pane') {
-        if (!paneId) {
-          send(response, jsonResponse(400, errorEnvelope('invalid_input', 'pane_id is required when scope is pane.')));
-          return;
-        }
-        const pane = paneByIdStmt.get(paneId);
-        if (!pane || pane.project_id !== projectId) {
-          send(response, jsonResponse(404, errorEnvelope('not_found', 'Pane not found in project.')));
-          return;
-        }
-      }
-
-      const files = filesByProjectStmt
-        .all(projectId)
-        .map(trackedFileRecord)
-        .filter((file) => scope === 'all' || asText(file.metadata?.scope) !== 'doc_attachment')
-        .filter((file) => scope !== 'pane' || file.pane_id === paneId);
-
-      send(response, jsonResponse(200, okEnvelope({ files })));
+      await fileRoutes.listProjectFiles({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectFilesMatch[1]) },
+      });
       return;
     }
 
     const projectAssetsListMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/assets\/list$/);
     if (projectAssetsListMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectAssetsListMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const assetRootId = asText(requestUrl.searchParams.get('asset_root_id'));
-      const relativePath = normalizeAssetRelativePath(requestUrl.searchParams.get('path') || '');
-      const root = assetRootByIdStmt.get(assetRootId);
-      if (!root || root.project_id !== projectId) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Asset root not found.')));
-        return;
-      }
-
-      if (root.provider !== 'nextcloud') {
-        send(
-          response,
-          jsonResponse(200, okEnvelope({ provider: root.provider, path: relativePath || '/', entries: [], warning: 'Provider adapter not configured.' })),
-        );
-        return;
-      }
-
-      if (!safeNextcloudConfig()) {
-        send(response, jsonResponse(503, errorEnvelope('nextcloud_unavailable', 'Nextcloud runtime credentials are not configured.')));
-        return;
-      }
-
-      const targetUrl = nextcloudUrl(root.root_path, relativePath || '/');
-      const propfindBody =
-        '<?xml version="1.0" encoding="UTF-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>';
-
-      const upstream = await fetch(targetUrl, {
-        method: 'PROPFIND',
-        headers: {
-          Authorization: nextcloudAuthHeader(),
-          Depth: '1',
-          'Content-Type': 'application/xml; charset=utf-8',
-        },
-        body: propfindBody,
+      await fileRoutes.listAssets({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAssetsListMatch[1]) },
       });
-
-      if (![200, 207].includes(upstream.status)) {
-        send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud list failed (${upstream.status}).`)));
-        return;
-      }
-
-      const xml = await upstream.text();
-      const hrefs = [...xml.matchAll(/<d:href>(.*?)<\/d:href>/g)].map((match) => decodeURIComponent(match[1] || ''));
-      const rootPrefix = `/remote.php/dav/files/${NEXTCLOUD_USER}/${asText(root.root_path).replace(/^\/+/, '').replace(/\/+$/, '')}`;
-      const entries = hrefs
-        .filter((href) => href && !href.endsWith('/remote.php/dav/files/') && !href.endsWith(encodeURIComponent(NEXTCLOUD_USER)))
-        .map((href) => {
-          const normalizedHref = href.replace(/^https?:\/\/[^/]+/i, '');
-          const relativeFromRoot = normalizeAssetRelativePath(normalizedHref.replace(rootPrefix, ''));
-          const parts = relativeFromRoot.split('/').filter(Boolean);
-          const name = parts[parts.length - 1] || '/';
-          return {
-            name,
-            path: relativeFromRoot,
-            proxy_url: buildAssetProxyPath({
-              projectId,
-              assetRootId,
-              assetPath: relativeFromRoot,
-            }),
-          };
-        });
-
-      send(response, jsonResponse(200, okEnvelope({ provider: 'nextcloud', path: relativePath || '/', entries })));
       return;
     }
 
     const projectAssetsUploadMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/assets\/upload$/);
     if (projectAssetsUploadMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectAssetsUploadMatch[1]);
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId,
-        paneId: resolveMutationContextPaneId({ body, requestUrl }),
-      });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const assetRootId = asText(body.asset_root_id);
-      const root = assetRootByIdStmt.get(assetRootId);
-      if (!root || root.project_id !== projectId) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Asset root not found.')));
-        return;
-      }
-
-      if (root.provider !== 'nextcloud') {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Only nextcloud provider is supported.')));
-        return;
-      }
-
-      if (!safeNextcloudConfig()) {
-        send(response, jsonResponse(503, errorEnvelope('nextcloud_unavailable', 'Nextcloud runtime credentials are not configured.')));
-        return;
-      }
-
-      const name = asText(body.name);
-      const contentBase64 = asText(body.content_base64);
-      if (!name || !contentBase64) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'name and content_base64 are required.')));
-        return;
-      }
-      const relativePath = buildAssetRelativePath(body.path || 'Uploads', name);
-      const content = Buffer.from(contentBase64, 'base64');
-      const uploadResult = await uploadToNextcloud({
-        rootPath: root.root_path,
-        relativePath,
-        mimeType: asText(body.mime_type) || 'application/octet-stream',
-        content,
-      });
-      if (uploadResult.error) {
-        send(
-          response,
-          jsonResponse(uploadResult.error.status, errorEnvelope(uploadResult.error.code, uploadResult.error.message)),
-        );
-        return;
-      }
-
-      send(
+      await fileRoutes.uploadAsset({
+        request,
         response,
-        jsonResponse(
-          200,
-          okEnvelope({
-            uploaded: true,
-            provider: 'nextcloud',
-            asset_root_id: assetRootId,
-            path: relativePath,
-            proxy_url: buildAssetProxyPath({
-              projectId,
-              assetRootId,
-              assetPath: relativePath,
-            }),
-          }),
-        ),
-      );
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAssetsUploadMatch[1]) },
+      });
       return;
     }
 
     const projectAssetsDeleteMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/assets\/delete$/);
     if (projectAssetsDeleteMatch && request.method === 'DELETE') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectAssetsDeleteMatch[1]);
-      const writeGate = resolveProjectContentWriteGate({
-        userId: auth.user.user_id,
-        projectId,
-        paneId: resolveMutationContextPaneId({ requestUrl }),
+      await fileRoutes.deleteAsset({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAssetsDeleteMatch[1]) },
       });
-      if (writeGate.error) {
-        send(response, jsonResponse(writeGate.error.status, errorEnvelope(writeGate.error.code, writeGate.error.message)));
-        return;
-      }
-
-      const assetRootId = asText(requestUrl.searchParams.get('asset_root_id'));
-      const relativePath = normalizeAssetRelativePath(requestUrl.searchParams.get('path') || '');
-      const root = assetRootByIdStmt.get(assetRootId);
-      if (!root || root.project_id !== projectId) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Asset root not found.')));
-        return;
-      }
-      if (!relativePath) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'path is required.')));
-        return;
-      }
-
-      if (root.provider !== 'nextcloud') {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Only nextcloud provider is supported.')));
-        return;
-      }
-
-      if (!safeNextcloudConfig()) {
-        send(response, jsonResponse(503, errorEnvelope('nextcloud_unavailable', 'Nextcloud runtime credentials are not configured.')));
-        return;
-      }
-
-      const targetUrl = nextcloudUrl(root.root_path, relativePath);
-      const upstream = await fetch(targetUrl, {
-        method: 'DELETE',
-        headers: {
-          Authorization: nextcloudAuthHeader(),
-        },
-      });
-
-      if (![200, 204].includes(upstream.status)) {
-        send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud delete failed (${upstream.status}).`)));
-        return;
-      }
-
-      send(response, jsonResponse(200, okEnvelope({ deleted: true })));
       return;
     }
 
     const projectAssetsProxyMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/assets\/proxy$/);
     if (projectAssetsProxyMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectAssetsProxyMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const assetRootId = asText(requestUrl.searchParams.get('asset_root_id'));
-      const relativePath = normalizeAssetRelativePath(requestUrl.searchParams.get('path') || '');
-      if (!assetRootId || !relativePath) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'asset_root_id and path are required.')));
-        return;
-      }
-
-      const root = assetRootByIdStmt.get(assetRootId);
-      if (!root || root.project_id !== projectId) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Asset root not found.')));
-        return;
-      }
-      if (root.provider !== 'nextcloud') {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Only nextcloud provider is supported.')));
-        return;
-      }
-      if (!safeNextcloudConfig()) {
-        send(response, jsonResponse(503, errorEnvelope('nextcloud_unavailable', 'Nextcloud runtime credentials are not configured.')));
-        return;
-      }
-
-      const targetUrl = nextcloudUrl(root.root_path, relativePath);
-      const upstream = await fetch(targetUrl, {
-        method: 'GET',
-        headers: {
-          Authorization: nextcloudAuthHeader(),
-        },
+      await fileRoutes.proxyAsset({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAssetsProxyMatch[1]) },
       });
-
-      if (!upstream.ok) {
-        send(response, jsonResponse(502, errorEnvelope('upstream_error', `Nextcloud proxy failed (${upstream.status}).`)));
-        return;
-      }
-
-      const payload = Buffer.from(await upstream.arrayBuffer());
-      response.writeHead(200, {
-        'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
-        'Cache-Control': 'private, max-age=30',
-        'Content-Type': upstream.headers.get('content-type') || 'application/octet-stream',
-      });
-      response.end(payload);
       return;
     }
 
     const projectAutomationRulesMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/automation-rules$/);
     if (projectAutomationRulesMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectAutomationRulesMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const rules = automationRulesByProjectStmt.all(projectId).map((rule) => ({
-        automation_rule_id: rule.automation_rule_id,
-        project_id: rule.project_id,
-        name: rule.name,
-        enabled: rule.enabled === 1,
-        trigger_json: parseJson(rule.trigger_json, {}),
-        actions_json: parseJson(rule.actions_json, []),
-        created_by: rule.created_by,
-        created_at: rule.created_at,
-        updated_at: rule.updated_at,
-      }));
-      send(response, jsonResponse(200, okEnvelope({ automation_rules: rules })));
+      await automationRoutes.listProjectAutomationRules({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAutomationRulesMatch[1]) },
+      });
       return;
     }
 
     if (projectAutomationRulesMatch && request.method === 'POST') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const projectId = decodeURIComponent(projectAutomationRulesMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'write' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const name = asText(body.name);
-      if (!name) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'Rule name is required.')));
-        return;
-      }
-
-      const timestamp = nowIso();
-      const ruleId = newId('aut');
-      insertAutomationRuleStmt.run(
-        ruleId,
-        projectId,
-        name,
-        asBoolean(body.enabled, true) ? 1 : 0,
-        toJson(parseJsonObject(body.trigger_json, {})),
-        toJson(Array.isArray(body.actions_json) ? body.actions_json : []),
-        auth.user.user_id,
-        timestamp,
-        timestamp,
-      );
-
-      emitTimelineEvent({
-        projectId,
-        actorUserId: auth.user.user_id,
-        eventType: 'automation.rule_created',
-        primaryEntityType: 'automation_rule',
-        primaryEntityId: ruleId,
-        summary: { name },
+      await automationRoutes.createAutomationRule({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAutomationRulesMatch[1]) },
       });
-
-      send(response, jsonResponse(201, okEnvelope({ automation_rule_id: ruleId })));
       return;
     }
 
     const automationRuleItemMatch = pathMatch(pathname, /^\/api\/hub\/automation-rules\/([^/]+)$/);
     if (automationRuleItemMatch && request.method === 'PATCH') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const ruleId = decodeURIComponent(automationRuleItemMatch[1]);
-      const rule = automationRuleByIdStmt.get(ruleId);
-      if (!rule) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Automation rule not found.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId: rule.project_id,
-        requiredCapability: 'write',
+      await automationRoutes.updateAutomationRule({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { ruleId: decodeURIComponent(automationRuleItemMatch[1]) },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      let body;
-      try {
-        body = await parseBody(request);
-      } catch {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const nextName = asText(body.name) || rule.name;
-      const enabled = body.enabled === undefined ? rule.enabled === 1 : asBoolean(body.enabled, true);
-      const triggerJson = body.trigger_json === undefined ? parseJson(rule.trigger_json, {}) : parseJsonObject(body.trigger_json, {});
-      const actionsJson = body.actions_json === undefined ? parseJson(rule.actions_json, []) : (Array.isArray(body.actions_json) ? body.actions_json : []);
-
-      updateAutomationRuleStmt.run(nextName, enabled ? 1 : 0, toJson(triggerJson), toJson(actionsJson), nowIso(), ruleId);
-      emitTimelineEvent({
-        projectId: rule.project_id,
-        actorUserId: auth.user.user_id,
-        eventType: 'automation.rule_updated',
-        primaryEntityType: 'automation_rule',
-        primaryEntityId: ruleId,
-        summary: { name: nextName, enabled },
-      });
-      send(response, jsonResponse(200, okEnvelope({ updated: true })));
       return;
     }
 
     if (automationRuleItemMatch && request.method === 'DELETE') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-      const ruleId = decodeURIComponent(automationRuleItemMatch[1]);
-      const rule = automationRuleByIdStmt.get(ruleId);
-      if (!rule) {
-        send(response, jsonResponse(404, errorEnvelope('not_found', 'Automation rule not found.')));
-        return;
-      }
-
-      const projectGate = withProjectPolicyGate({
-        userId: auth.user.user_id,
-        projectId: rule.project_id,
-        requiredCapability: 'write',
+      await automationRoutes.deleteAutomationRule({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { ruleId: decodeURIComponent(automationRuleItemMatch[1]) },
       });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      deleteAutomationRuleStmt.run(ruleId);
-      send(response, jsonResponse(200, okEnvelope({ deleted: true })));
       return;
     }
 
     const projectAutomationRunsMatch = pathMatch(pathname, /^\/api\/hub\/projects\/([^/]+)\/automation-runs$/);
     if (projectAutomationRunsMatch && request.method === 'GET') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const projectId = decodeURIComponent(projectAutomationRunsMatch[1]);
-      const projectGate = withProjectPolicyGate({ userId: auth.user.user_id, projectId, requiredCapability: 'view' });
-      if (projectGate.error) {
-        send(response, jsonResponse(projectGate.error.status, errorEnvelope(projectGate.error.code, projectGate.error.message)));
-        return;
-      }
-
-      const runs = automationRunsByProjectStmt.all(projectId).map((run) => ({
-        automation_run_id: run.automation_run_id,
-        project_id: run.project_id,
-        automation_rule_id: run.automation_rule_id,
-        status: run.status,
-        input_event_json: parseJson(run.input_event_json, {}),
-        output_json: parseJson(run.output_json, {}),
-        started_at: run.started_at,
-        finished_at: run.finished_at,
-      }));
-
-      send(response, jsonResponse(200, okEnvelope({ automation_runs: runs })));
+      await automationRoutes.listAutomationRuns({
+        request,
+        response,
+        requestUrl,
+        pathname,
+        params: { projectId: decodeURIComponent(projectAutomationRunsMatch[1]) },
+      });
       return;
     }
 
     if (request.method === 'GET' && pathname === '/api/hub/collab/authorize') {
-      const auth = await withAuth(request);
-      if (auth.error) {
-        send(response, auth.error);
-        return;
-      }
-
-      const docId = asText(requestUrl.searchParams.get('doc_id'));
-      if (!docId) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'doc_id is required.')));
-        return;
-      }
-
-      const docGate = withDocPolicyGate({ userId: auth.user.user_id, docId, requiredCapability: 'write' });
-      if (docGate.error) {
-        send(response, jsonResponse(docGate.error.status, errorEnvelope(docGate.error.code, docGate.error.message)));
-        return;
-      }
-
-      const ticket = issueCollabTicket({
-        docId,
-        paneId: docGate.pane_id,
-        projectId: docGate.project_id,
-        userId: auth.user.user_id,
-        displayName: auth.user.display_name,
-        accessToken: auth.token,
-        devAuthMode: auth.devAuthMode,
-      });
-
-      send(
-        response,
-        jsonResponse(
-          200,
-          okEnvelope({
-            authorization: {
-              doc_id: docId,
-              pane_id: docGate.pane_id,
-              project_id: docGate.project_id,
-              user_id: auth.user.user_id,
-              display_name: auth.user.display_name,
-              can_edit: true,
-              ws_ticket: ticket.ws_ticket,
-              ticket_issued_at: ticket.issued_at,
-              ticket_expires_at: ticket.expires_at,
-              ticket_expires_in_ms: ticket.expires_in_ms,
-              dev_auth_mode: Boolean(auth.devAuthMode),
-            },
-          }),
-        ),
-      );
+      await docRoutes.authorizeCollab({ request, response, requestUrl, pathname });
       return;
     }
 
     if (request.method === 'POST' && pathname === '/api/hub/collab/tickets/consume') {
-      const body = await parseBody(request);
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
-        return;
-      }
-
-      const docId = asText(body.doc_id);
-      const wsTicket = asText(body.ws_ticket);
-      if (!docId || !wsTicket) {
-        send(response, jsonResponse(400, errorEnvelope('invalid_input', 'doc_id and ws_ticket are required.')));
-        return;
-      }
-
-      const consumed = consumeCollabTicket({ wsTicket, docId });
-      if (consumed.error) {
-        send(response, jsonResponse(consumed.error.status, errorEnvelope(consumed.error.code, consumed.error.message)));
-        return;
-      }
-
-      send(response, jsonResponse(200, okEnvelope({ ticket: consumed.ticket })));
+      await docRoutes.consumeCollab({ request, response, requestUrl, pathname });
       return;
     }
 
