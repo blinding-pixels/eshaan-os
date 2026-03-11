@@ -164,7 +164,12 @@ export const createDocRoutes = (deps) => {
     let body;
     try {
       body = await parseBody(request);
-    } catch {
+    } catch (error) {
+      console.warn('updateDocPresence: failed to parse body', {
+        docId,
+        userId: auth.user.user_id,
+        error: error instanceof Error ? error.message : String(error),
+      });
       body = {};
     }
 

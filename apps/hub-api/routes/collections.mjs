@@ -361,6 +361,9 @@ export const createCollectionRoutes = (deps) => {
       clearAssignmentsStmt.run(recordId);
       for (const userId of assignmentUserIds) {
         insertAssignmentStmt.run(recordId, userId, timestamp);
+        if (userId === auth.user.user_id) {
+          continue;
+        }
         pendingNotifications.push({
           projectId,
           userId,
@@ -546,9 +549,11 @@ export const createCollectionRoutes = (deps) => {
 
     const values = parseJsonObject(body.values, {});
     const timestamp = nowIso();
+    const ignoredFields = [];
     for (const [fieldId, value] of Object.entries(values)) {
       const field = fieldByIdStmt.get(fieldId);
       if (!field || field.collection_id !== record.collection_id) {
+        ignoredFields.push(fieldId);
         continue;
       }
       upsertRecordValueStmt.run(recordId, fieldId, toJson(value), timestamp);
@@ -565,7 +570,7 @@ export const createCollectionRoutes = (deps) => {
       summary: { message: 'Record values updated' },
     });
 
-    send(response, jsonResponse(200, okEnvelope({ values: recordValuesMap(recordId) })));
+    send(response, jsonResponse(200, okEnvelope({ values: recordValuesMap(recordId), ignored_fields: ignoredFields })));
   };
 
   const createRecordRelation = async ({ request, response, requestUrl, params }) => {

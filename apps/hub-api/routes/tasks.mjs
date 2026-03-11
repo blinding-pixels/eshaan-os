@@ -37,6 +37,28 @@ export const createTaskRoutes = (deps) => {
     }
     return String(right.record_id || '').localeCompare(String(left.record_id || ''));
   };
+  const visibleProjectTasksStmt = db.prepare(`
+    SELECT r.*
+    FROM records r
+    JOIN task_state ts ON ts.record_id = r.record_id
+    WHERE r.project_id = ? AND r.archived_at IS NULL
+    ORDER BY COALESCE(ts.updated_at, r.updated_at) DESC, r.record_id DESC
+  `);
+  const assignedTasksStmt = db.prepare(`
+    SELECT r.*
+    FROM assignments a
+    JOIN records r ON r.record_id = a.record_id
+    JOIN task_state ts ON ts.record_id = r.record_id
+    WHERE a.user_id = ? AND r.archived_at IS NULL
+    ORDER BY COALESCE(ts.updated_at, r.updated_at) DESC, r.record_id DESC
+  `);
+  const homeEventsByProjectStmt = db.prepare(`
+    SELECT r.*, es.start_dt, es.end_dt
+    FROM records r
+    JOIN event_state es ON es.record_id = r.record_id
+    WHERE r.project_id = ? AND r.archived_at IS NULL
+    ORDER BY es.start_dt ASC, r.record_id ASC
+  `);
 
   const listVisibleProjectTasksForUser = ({ userId, projectId = '' }) => {
     const visibleProjectIds = visibleProjectIdsForUser(userId);
@@ -46,13 +68,7 @@ export const createTaskRoutes = (deps) => {
       if (projectId && visibleProjectId !== projectId) {
         continue;
       }
-      const records = db.prepare(`
-        SELECT r.*
-        FROM records r
-        JOIN task_state ts ON ts.record_id = r.record_id
-        WHERE r.project_id = ? AND r.archived_at IS NULL
-        ORDER BY COALESCE(ts.updated_at, r.updated_at) DESC, r.record_id DESC
-      `).all(visibleProjectId);
+      const records = visibleProjectTasksStmt.all(visibleProjectId);
       for (const record of records) {
         tasks.push(buildTaskSummaryForUser(record, personalProjectId));
       }
@@ -63,14 +79,7 @@ export const createTaskRoutes = (deps) => {
   const listAssignedTasksForUser = ({ userId, projectId = '' }) => {
     const visibleProjectIds = new Set(visibleProjectIdsForUser(userId));
     const personalProjectId = personalProjectIdForUser(userId);
-    const rows = db.prepare(`
-      SELECT r.*
-      FROM assignments a
-      JOIN records r ON r.record_id = a.record_id
-      JOIN task_state ts ON ts.record_id = r.record_id
-      WHERE a.user_id = ? AND r.archived_at IS NULL
-      ORDER BY COALESCE(ts.updated_at, r.updated_at) DESC, r.record_id DESC
-    `).all(userId);
+    const rows = assignedTasksStmt.all(userId);
     return rows
       .filter((row) => visibleProjectIds.has(row.project_id) && (!projectId || row.project_id === projectId))
       .map((row) => buildTaskSummaryForUser(row, personalProjectId));
@@ -80,13 +89,7 @@ export const createTaskRoutes = (deps) => {
     const visibleProjectIds = visibleProjectIdsForUser(userId);
     const rows = [];
     for (const projectId of visibleProjectIds) {
-      const projectRows = db.prepare(`
-        SELECT r.*, es.start_dt, es.end_dt
-        FROM records r
-        JOIN event_state es ON es.record_id = r.record_id
-        WHERE r.project_id = ? AND r.archived_at IS NULL
-        ORDER BY es.start_dt ASC, r.record_id ASC
-      `).all(projectId);
+      const projectRows = homeEventsByProjectStmt.all(projectId);
       rows.push(...projectRows);
     }
     const nowMs = Date.now();
@@ -184,7 +187,7 @@ export const createTaskRoutes = (deps) => {
     const allTasks = listAssignedTasksForUser({ userId: auth.user.user_id })
       .sort(compareTasksByUpdatedAt);
     const tasks = allTasks.slice(0, tasksLimit);
-    const tasksNextCursor = allTasks.length > tasksLimit ? tasks[tasks.length - 1]?.record_id || null : null;
+    const tasksNextCursor = allTasks.length > tasksLimit ? encodeCursorOffset(tasksLimit) : null;
 
     const notifications = (
       unreadOnly
