@@ -1,5 +1,6 @@
 import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
-import { createRecord, type HubCollection, type HubPaneSummary } from '../services/hubContractApi';
+import { createRecord } from '../services/hub/records';
+import type { HubCollection, HubPaneSummary } from '../services/hub/types';
 
 type TopLevelProjectTab = 'overview' | 'work' | 'tools';
 

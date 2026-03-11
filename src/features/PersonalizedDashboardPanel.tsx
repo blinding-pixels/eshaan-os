@@ -3,7 +3,7 @@ import { useAuthz } from '../context/AuthzContext';
 import { dashboardCardRegistry } from '../lib/dashboardCards';
 import { buildEventDestinationHref, buildTaskDestinationHref } from '../lib/hubRoutes';
 import type { ProjectRecord } from '../types/domain';
-import type { getHubHome } from '../services/hubContractApi';
+import type { getHubHome } from '../services/hub/records';
 import { Chip, FilterChip, Select, Tabs, TabButton, TabsContent, TabsList } from '../components/primitives';
 
 type HubHomeData = Awaited<ReturnType<typeof getHubHome>>;

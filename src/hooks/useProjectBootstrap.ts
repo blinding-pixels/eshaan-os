@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getProject, listPanes, listProjectMembers, listTimeline, type HubPaneSummary, type HubProject, type HubProjectMember } from '../services/hubContractApi';
+import { getProject, listProjectMembers } from '../services/hub/projects';
+import { listPanes } from '../services/hub/panes';
+import { listTimeline } from '../services/hub/records';
+import type { HubPaneSummary, HubProject, HubProjectMember } from '../services/hub/types';
 import { useProjects } from '../context/ProjectsContext';
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';

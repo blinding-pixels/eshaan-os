@@ -1,5 +1,6 @@
 import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { searchRelationRecords, type HubRelationSearchRecord } from '../../services/hubContractApi';
+import { searchRelationRecords } from '../../services/hub/records';
+import type { HubRelationSearchRecord } from '../../services/hub/types';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 
 export interface RelationFieldOption {

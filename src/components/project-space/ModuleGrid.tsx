@@ -17,6 +17,7 @@ interface ModuleGridProps {
   onAddModule: (moduleType: string) => void;
   onRemoveModule: (moduleInstanceId: string) => void;
   onSetModuleLens: (moduleInstanceId: string, lens: ContractModuleLens) => void;
+  showAddControls?: boolean;
   disableAdd?: boolean;
   disableMutations?: boolean;
   renderModuleBody?: (module: ContractModuleConfig) => ReactNode;
@@ -48,6 +49,7 @@ export const ModuleGrid = ({
   onAddModule,
   onRemoveModule,
   onSetModuleLens,
+  showAddControls = true,
   disableAdd = false,
   disableMutations = false,
   renderModuleBody,
@@ -107,21 +109,23 @@ export const ModuleGrid = ({
         ))}
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {MODULE_CATALOG.map((moduleType) => (
-          <button
-            key={moduleType.type}
-            type="button"
-            aria-label={`Add module: ${moduleType.label}`}
-            data-testid={`add-module-${moduleType.type}`}
-            disabled={disableAdd}
-            onClick={() => onAddModule(moduleType.type)}
-            className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Add module: {moduleType.label}
-          </button>
-        ))}
-      </div>
+      {showAddControls ? (
+        <div className="flex flex-wrap gap-2">
+          {MODULE_CATALOG.map((moduleType) => (
+            <button
+              key={moduleType.type}
+              type="button"
+              aria-label={`Add module: ${moduleType.label}`}
+              data-testid={`add-module-${moduleType.type}`}
+              disabled={disableAdd}
+              onClick={() => onAddModule(moduleType.type)}
+              className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Add module: {moduleType.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 };

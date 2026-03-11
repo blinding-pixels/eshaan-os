@@ -5,8 +5,8 @@ import {
   listAssets,
   listTrackedFiles,
   uploadFile,
-  type HubTrackedFile,
-} from '../services/hubContractApi';
+} from '../services/hub/files';
+import type { HubTrackedFile } from '../services/hub/types';
 import { toBase64 } from '../lib/utils';
 import type { FilesModuleItem } from '../components/project-space/FilesModuleSkin';
 

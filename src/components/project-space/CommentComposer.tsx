@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { MentionPicker } from './MentionPicker';
 import { appendMentionToken, mentionToken } from '../../features/notes/mentionTokens';
-import type { HubMentionTarget } from '../../services/hubContractApi';
+import type { HubMentionTarget } from '../../services/hub/types';
 
 interface CommentComposerProps {
   accessToken: string;

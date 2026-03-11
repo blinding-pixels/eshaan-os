@@ -1,7 +1,7 @@
 import { Suspense, lazy, useRef, useState } from 'react';
 import { AccessDeniedView } from '../auth/AccessDeniedView';
 import { ModuleGrid, type ContractModuleConfig } from './ModuleGrid';
-import type { HubCollectionField, HubPaneSummary, HubRecordSummary } from '../../services/hubContractApi';
+import type { HubCollectionField, HubPaneSummary, HubRecordSummary } from '../../services/hub/types';
 import type { CalendarScope } from './CalendarModuleSkin';
 import type { FilesModuleItem } from './FilesModuleSkin';
 import { ModuleLoadingState } from './ModuleFeedback';
@@ -414,7 +414,6 @@ export const WorkView = ({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={!canEditPane}
               className="rounded-panel border border-border-muted px-3 py-1.5 text-sm font-semibold text-primary"
               onClick={() => runPaneUpdate({ pinned: !pane.pinned })}
             >
@@ -480,6 +479,7 @@ export const WorkView = ({
           onAddModule={handleAddModule}
           onRemoveModule={handleRemoveModule}
           onSetModuleLens={handleSetModuleLens}
+          showAddControls={canEditPane}
           disableAdd={!canEditPane || modules.length >= MAX_MODULES_PER_PANE || isSavingModules}
           disableMutations={!canEditPane || isSavingModules}
           renderModuleBody={(module) => {

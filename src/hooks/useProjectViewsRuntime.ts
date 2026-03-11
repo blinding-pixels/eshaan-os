@@ -2,18 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import {
-  listCollectionFields,
-  listCollections,
   listTimeline,
-  listViews,
-  queryView,
   setRecordValues,
-  type HubCollection,
-  type HubCollectionField,
-  type HubPaneSummary,
-  type HubRecordSummary,
-  type HubView,
-} from '../services/hubContractApi';
+} from '../services/hub/records';
+import { listCollectionFields, listCollections } from '../services/hub/collections';
+import { listViews, queryView } from '../services/hub/views';
+import type { HubCollection, HubCollectionField, HubPaneSummary, HubRecordSummary, HubView } from '../services/hub/types';
 import { subscribeHubLive } from '../services/hubLive';
 
 const KANBAN_UNASSIGNED_ID = '__unassigned__';

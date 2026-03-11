@@ -1,16 +1,18 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   authorizeCollabDoc,
-  createDocAnchorComment,
   getDocSnapshot,
-  listComments,
-  materializeMentions,
   postDocPresence,
   saveDocSnapshot,
+} from '../services/hub/docs';
+import {
+  createDocAnchorComment,
+  listComments,
+  materializeMentions,
   setCommentStatus,
-  uploadFile,
-  type HubMentionTarget,
-} from '../services/hubContractApi';
+} from '../services/hub/records';
+import { uploadFile } from '../services/hub/files';
+import type { HubMentionTarget } from '../services/hub/types';
 import { env } from '../lib/env';
 import { toBase64 } from '../lib/utils';
 import { extractMentionsFromText, mentionToken } from '../features/notes/mentionTokens';

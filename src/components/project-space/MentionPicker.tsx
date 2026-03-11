@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
-import { searchMentionTargets, type HubMentionTarget } from '../../services/hubContractApi';
+import { searchMentionTargets } from '../../services/hub/records';
+import type { HubMentionTarget } from '../../services/hub/types';
 
 interface MentionPickerProps {
   accessToken: string;

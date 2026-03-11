@@ -5,7 +5,7 @@ import {
   type HubPaneSummary,
   type HubProject,
   type HubProjectMember,
-} from '../services/hubContractApi';
+} from '../services/hub/types';
 import { useAuthz } from '../context/AuthzContext';
 import { buildPaneContextHref } from '../lib/hubRoutes';
 import { useAutomationRuntime } from '../hooks/useAutomationRuntime';
@@ -306,7 +306,7 @@ const ProjectSpaceWorkspace = ({
     () => paneCanEditForUser(activePane, sessionUserId),
     [activePane, sessionUserId],
   );
-  const projectCanWrite = project.membership_role === 'owner';
+  const canWriteProject = typeof project.membership_role === 'string' && project.membership_role.toLowerCase() !== 'viewer';
 
   const pinnedPanes = useMemo(() => panes.filter((pane) => pane.pinned), [panes]);
   const openedFromPinned = searchParams.get('pinned') === '1';
@@ -1115,102 +1115,104 @@ const ProjectSpaceWorkspace = ({
                   </div>
                 ) : null}
 
-                <details className="rounded-panel border border-border-muted bg-surface p-3">
-                  <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted">Editable pane management</summary>
-                  <div className="mt-3 space-y-2">
-                    {editablePanes.map((pane) => (
-                      <article key={pane.pane_id} className="rounded-panel border border-border-muted p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}`)}
-                            className="font-semibold text-primary underline"
-                          >
-                            {pane.name}
-                          </button>
-                          <div className="flex flex-wrap gap-1">
+                {canWriteProject ? (
+                  <details className="rounded-panel border border-border-muted bg-surface p-3">
+                    <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted">Editable pane management</summary>
+                    <div className="mt-3 space-y-2">
+                      {editablePanes.map((pane) => (
+                        <article key={pane.pane_id} className="rounded-panel border border-border-muted p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <button
                               type="button"
-                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                              onClick={() => void onMovePane(pane, 'up')}
+                              onClick={() => navigate(`/projects/${project.project_id}/work/${pane.pane_id}`)}
+                              className="font-semibold text-primary underline"
                             >
-                              Up
+                              {pane.name}
                             </button>
-                            <button
-                              type="button"
-                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                              onClick={() => void onMovePane(pane, 'down')}
-                            >
-                              Down
-                            </button>
-                            <button
-                              type="button"
-                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                              onClick={() => void onTogglePinned(pane)}
-                            >
-                              {pane.pinned ? 'Unpin' : 'Pin'}
-                            </button>
-                            <button
-                              type="button"
-                              className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
-                              onClick={() => {
-                                const nextName = window.prompt('Rename pane', pane.name);
-                                if (nextName) {
-                                  void onRenamePane(pane, nextName);
-                                }
-                              }}
-                            >
-                              Rename
-                            </button>
-                            {editablePanes.length > 1 ? (
+                            <div className="flex flex-wrap gap-1">
                               <button
                                 type="button"
-                                className="rounded-panel border border-danger px-2 py-1 text-xs font-semibold text-danger"
-                                onClick={() => void onDeletePaneWithNavigation(pane)}
+                                className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                                onClick={() => void onMovePane(pane, 'up')}
                               >
-                                Delete
+                                Up
                               </button>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          {projectMemberList
-                            .filter((member) => String(member.role).toLowerCase() !== 'owner'
-                              || pane.members.some((entry) => entry.user_id === member.user_id))
-                            .map((member) => {
-                            const selected = pane.members.some((entry) => entry.user_id === member.user_id);
-                            return (
-                              <label
-                                key={member.user_id}
-                                className={`rounded-panel border px-2 py-1 text-xs ${
-                                  selected ? 'border-primary text-primary' : 'border-border-muted text-muted'
-                                }`}
+                              <button
+                                type="button"
+                                className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                                onClick={() => void onMovePane(pane, 'down')}
                               >
-                                <input
-                                  type="checkbox"
-                                  className="mr-1"
-                                  checked={selected}
-                                  onChange={() => {
-                                    void onTogglePaneMember(pane, member.user_id);
-                                  }}
-                                  disabled={member.user_id === sessionUserId}
-                                />
-                                {member.display_name}
-                              </label>
-                            );
-                            })}
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                </details>
+                                Down
+                              </button>
+                              <button
+                                type="button"
+                                className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                                onClick={() => void onTogglePinned(pane)}
+                              >
+                                {pane.pinned ? 'Unpin' : 'Pin'}
+                              </button>
+                              <button
+                                type="button"
+                                className="rounded-panel border border-border-muted px-2 py-1 text-xs font-semibold text-primary"
+                                onClick={() => {
+                                  const nextName = window.prompt('Rename pane', pane.name);
+                                  if (nextName) {
+                                    void onRenamePane(pane, nextName);
+                                  }
+                                }}
+                              >
+                                Rename
+                              </button>
+                              {editablePanes.length > 1 ? (
+                                <button
+                                  type="button"
+                                  className="rounded-panel border border-danger px-2 py-1 text-xs font-semibold text-danger"
+                                  onClick={() => void onDeletePaneWithNavigation(pane)}
+                                >
+                                  Delete
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {projectMemberList
+                              .filter((member) => String(member.role).toLowerCase() !== 'owner'
+                                || pane.members.some((entry) => entry.user_id === member.user_id))
+                              .map((member) => {
+                                const selected = pane.members.some((entry) => entry.user_id === member.user_id);
+                                return (
+                                  <label
+                                    key={member.user_id}
+                                    className={`rounded-panel border px-2 py-1 text-xs ${
+                                      selected ? 'border-primary text-primary' : 'border-border-muted text-muted'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="mr-1"
+                                      checked={selected}
+                                      onChange={() => {
+                                        void onTogglePaneMember(pane, member.user_id);
+                                      }}
+                                      disabled={member.user_id === sessionUserId}
+                                    />
+                                    {member.display_name}
+                                  </label>
+                                );
+                              })}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
               </div>
             ) : openedFromPinned ? (
               <p className="mt-3 text-xs text-muted">Pane switcher hidden. Use the focusable toggle above to reveal it.</p>
             ) : null}
 
-            {projectCanWrite ? (
+            {canWriteProject ? (
               <form className="mt-3 flex flex-wrap gap-2" onSubmit={onCreatePaneSubmit}>
                 <input
                   value={creatingPaneName}

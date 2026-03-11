@@ -5,11 +5,11 @@ import {
   createPane,
   deletePane,
   listPanes,
-  listTimeline,
   removePaneMember,
   updatePane,
-  type HubPaneSummary,
-} from '../services/hubContractApi';
+} from '../services/hub/panes';
+import { listTimeline } from '../services/hub/records';
+import type { HubPaneSummary } from '../services/hub/types';
 
 type ProjectTimelineItem = {
   timeline_event_id: string;

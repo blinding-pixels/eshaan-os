@@ -1,6 +1,6 @@
 import { RelationPicker, type RelationFieldOption } from './RelationPicker';
 import { RelationRow } from './RelationRow';
-import type { HubRecordDetail } from '../../services/hubContractApi';
+import type { HubRecordDetail } from '../../services/hub/types';
 
 interface RelationsSectionProps {
   accessToken: string;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { queryCalendar } from '../services/hubContractApi';
+import { queryCalendar } from '../services/hub/records';
 
 interface CalendarEventSummary {
   record_id: string;

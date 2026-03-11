@@ -1,5 +1,6 @@
 import { env } from '../lib/env';
-import { authorizeHubLive, type HubNotification } from './hubContractApi';
+import { authorizeHubLive } from './hub/transport';
+import type { HubNotification } from './hub/types';
 
 export interface HubLiveTaskChangedMessage {
   type: 'task.changed';

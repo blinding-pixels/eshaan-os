@@ -7,7 +7,8 @@ import { Dialog } from '../components/primitives';
 import { Dialog as DialogRoot, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { PersonalizedDashboardPanel } from '../features/PersonalizedDashboardPanel';
 import { createHubProject } from '../services/projectsService';
-import { createPersonalTask, getHubHome, getRecordDetail, type HubRecordDetail } from '../services/hubContractApi';
+import { createPersonalTask, getHubHome, getRecordDetail } from '../services/hub/records';
+import type { HubRecordDetail } from '../services/hub/types';
 import { subscribeHubLive } from '../services/hubLive';
 
 const LAST_PROJECT_KEY = 'hub:last-opened-project-id';

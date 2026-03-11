@@ -8,7 +8,7 @@ import {
   type SortingState,
 } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { HubRecordSummary } from '../../services/hubContractApi';
+import type { HubRecordSummary } from '../../services/hub/types';
 import { ModuleEmptyState, ModuleLoadingState } from './ModuleFeedback';
 import { cn } from '../../lib/cn';
 
