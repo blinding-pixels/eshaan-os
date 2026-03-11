@@ -121,7 +121,7 @@ const normalizeAssetRelativePath = (value) => {
 
 const buildAssetRelativePath = (...segments) => normalizeAssetRelativePath(segments.filter(Boolean).join('/'));
 const normalizeAssetPathSegment = (value, fallback = 'Unsorted') =>
-  asText(value).replace(/[\\/]+/g, ' ').replace(/\s+/g, ' ').trim() || fallback;
+  asText(value).replace(/[\\/]+/g, ' ').trim().replace(/\s+/g, '_') || fallback;
 
 const collectLexicalNodeKeys = (candidate, output) => {
   if (!candidate || typeof candidate !== 'object') {
@@ -1171,6 +1171,7 @@ const personalProjectByUserStmt = db.prepare(`
   FROM projects p
   JOIN project_members pm ON pm.project_id = p.project_id
   WHERE pm.user_id = ?
+    AND p.created_by = ?
     AND p.project_type = 'personal'
   ORDER BY p.created_at ASC
   LIMIT 1
@@ -2602,7 +2603,7 @@ const buildPersonalTaskSummaryFromRecord = (record) => {
   };
 };
 
-const personalProjectIdForUser = (userId) => asNullableText(personalProjectByUserStmt.get(userId)?.project_id);
+const personalProjectIdForUser = (userId) => asNullableText(personalProjectByUserStmt.get(userId, userId)?.project_id);
 
 const buildTaskSummaryForUser = (record, userId) =>
   record.project_id === personalProjectIdForUser(userId)
@@ -2661,7 +2662,7 @@ const createPersonalTaskRecord = ({
 };
 
 const ensurePersonalProjectForUser = (user) => {
-  const existing = personalProjectByUserStmt.get(user.user_id);
+  const existing = personalProjectByUserStmt.get(user.user_id, user.user_id);
   if (existing) {
     return existing;
   }
@@ -2672,6 +2673,7 @@ const ensurePersonalProjectForUser = (user) => {
   const collectionId = newId('col');
   const paneId = newId('pan');
   const docId = newId('doc');
+  const assetRootId = newId('ast');
   const titleFieldId = newId('fld');
   const statusFieldId = newId('fld');
   const priorityFieldId = newId('fld');
@@ -2693,6 +2695,15 @@ const ensurePersonalProjectForUser = (user) => {
     );
     insertDocStmt.run(docId, paneId, now, now);
     insertDocStorageStmt.run(docId, 0, toJson({}), now);
+    insertAssetRootStmt.run(
+      assetRootId,
+      projectId,
+      'nextcloud',
+      `/Personal/${user.user_id}`,
+      toJson({ provider: 'nextcloud' }),
+      now,
+      now,
+    );
     insertCollectionStmt.run(collectionId, projectId, 'Tasks', null, null, now, now);
     insertFieldStmt.run(titleFieldId, collectionId, 'title', 'text', toJson({ required: true }), 0, now, now);
     insertFieldStmt.run(
@@ -2734,7 +2745,7 @@ const ensurePersonalProjectForUser = (user) => {
     throw error;
   }
 
-  return personalProjectByUserStmt.get(user.user_id);
+  return personalProjectByUserStmt.get(user.user_id, user.user_id);
 };
 
 const migrateLegacyPersonalTasksForUser = (user, personalProject) => {
@@ -6118,11 +6129,17 @@ const server = createServer(async (request, response) => {
       const requestedPaneId = resolveMutationContextPaneId({ body, requestUrl });
       const uploadProject = projectByIdStmt.get(projectId);
       const uploadPane = requestedPaneId ? paneByIdStmt.get(requestedPaneId) : null;
+      const projectSegmentName = normalizeAssetPathSegment(uploadProject?.name, '');
+      const projectSegment = [projectId, projectSegmentName].filter(Boolean).join('-');
+      const paneSegmentName = normalizeAssetPathSegment(uploadPane?.name, '');
+      const paneSegment = uploadPane?.pane_id
+        ? [uploadPane.pane_id, paneSegmentName].filter(Boolean).join('-')
+        : 'Unsorted';
       const uploadDirectory = asText(metadata.scope) === 'doc_attachment'
         ? buildAssetRelativePath(
             'z-Attachments',
-            normalizeAssetPathSegment(uploadProject?.name, projectId),
-            normalizeAssetPathSegment(uploadPane?.name, 'Unsorted'),
+            projectSegment,
+            paneSegment,
           )
         : requestedDirectory || 'Uploads';
       const safeName = asText(body.name);
@@ -6462,8 +6479,8 @@ const server = createServer(async (request, response) => {
         return;
       }
 
-      const scope = asText(requestUrl.searchParams.get('scope') || 'all').toLowerCase();
       const paneId = asText(requestUrl.searchParams.get('pane_id'));
+      const scope = asText(requestUrl.searchParams.get('scope') || (paneId ? 'pane' : 'project')).toLowerCase();
       if (scope !== 'all' && scope !== 'project' && scope !== 'pane') {
         send(response, jsonResponse(400, errorEnvelope('invalid_input', 'scope must be all, project, or pane.')));
         return;
