@@ -19,7 +19,6 @@ export const createTaskRoutes = (deps) => {
     buildPersonalTaskSummaryFromRecord,
     buildHomeEventSummary,
     createPersonalTaskRecord,
-    migrateLegacyPersonalTasksForUser,
     personalProjectIdForUser,
     projectMembershipsByUserStmt,
     personalProjectByUserStmt,
@@ -107,7 +106,6 @@ export const createTaskRoutes = (deps) => {
       send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
       return;
     }
-    migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
     let tasks = [];
     if (lens === 'project' && projectId) {
@@ -177,7 +175,6 @@ export const createTaskRoutes = (deps) => {
       send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
       return;
     }
-    migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
     const tasks = listAssignedTasksForUser({ userId: auth.user.user_id })
       .sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())

@@ -109,10 +109,14 @@ export const createDocRoutes = (deps) => {
             ...incomingPayload,
           }
         : incomingPayload;
+    const currentVersion = Number(doc.snapshot_version || 0);
+    const hasProvidedVersion = body.snapshot_version !== undefined;
     const providedVersion = Number(body.snapshot_version);
-    const nextVersion = Number.isInteger(providedVersion) && providedVersion >= 0
-      ? providedVersion
-      : Number(doc.snapshot_version || 0) + 1;
+    if (hasProvidedVersion && (!Number.isInteger(providedVersion) || providedVersion < 0 || providedVersion !== currentVersion)) {
+      send(response, jsonResponse(409, errorEnvelope('version_conflict', 'snapshot_version is stale. Refresh and retry.')));
+      return;
+    }
+    const nextVersion = currentVersion + 1;
     const timestamp = nowIso();
 
     updateDocStorageStmt.run(nextVersion, toJson(payload), timestamp, docId);
@@ -643,7 +647,13 @@ export const createDocRoutes = (deps) => {
   };
 
   const consumeCollab = async ({ request, response }) => {
-    const body = await parseBody(request);
+    let body;
+    try {
+      body = await parseBody(request);
+    } catch {
+      send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
+      return;
+    }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       send(response, jsonResponse(400, errorEnvelope('invalid_json', 'Body must be valid JSON.')));
       return;

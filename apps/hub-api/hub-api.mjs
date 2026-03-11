@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
@@ -19,8 +18,6 @@ import { createViewRoutes } from './routes/views.mjs';
 
 const PORT = Number(process.env.PORT || '3001');
 const HUB_DB_PATH = process.env.HUB_DB_PATH || '/data/hub.sqlite';
-// TEMPORARY: remove this one-shot backfill and sentinel before the next production deploy after it has run once.
-const PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH = '/data/personal-project-backfill-v1.done';
 const ALLOWED_ORIGIN = process.env.POSTMARK_ALLOWED_ORIGIN || '*';
 const HUB_DEV_AUTH_ENABLED = process.env.HUB_DEV_AUTH_ENABLED === 'true';
 const KEYCLOAK_ISSUER = (process.env.KEYCLOAK_ISSUER || '').trim();
@@ -1209,17 +1206,6 @@ const newId = (prefix) => `${prefix}_${randomUUID()}`;
 const userByKcSubStmt = db.prepare('SELECT * FROM users WHERE kc_sub = ?');
 const userByIdStmt = db.prepare('SELECT * FROM users WHERE user_id = ?');
 const userByEmailStmt = db.prepare('SELECT * FROM users WHERE LOWER(COALESCE(email, \'\')) = LOWER(?) LIMIT 1');
-const usersWithoutPersonalProjectStmt = db.prepare(`
-  SELECT u.*
-  FROM users u
-  WHERE NOT EXISTS (
-    SELECT 1
-    FROM projects p
-    WHERE p.created_by = u.user_id
-      AND p.project_type = 'personal'
-  )
-  ORDER BY u.created_at ASC, u.user_id ASC
-`);
 const insertUserStmt = db.prepare(`
   INSERT INTO users (user_id, kc_sub, display_name, email, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?)
@@ -1559,13 +1545,6 @@ const assignedTasksByUserInProjectStmt = db.prepare(`
   ORDER BY r.updated_at DESC, r.record_id DESC
 `);
 const deleteAssignmentStmt = db.prepare('DELETE FROM assignments WHERE record_id = ? AND user_id = ?');
-const personalTasksByUserStmt = db.prepare(`
-  SELECT *
-  FROM personal_tasks
-  WHERE user_id = ?
-  ORDER BY updated_at DESC, task_id DESC
-`);
-const deletePersonalTasksByUserStmt = db.prepare('DELETE FROM personal_tasks WHERE user_id = ?');
 const upsertRecurrenceStmt = db.prepare(`
   INSERT INTO recurrence_rules (record_id, rule_json, updated_at)
   VALUES (?, ?, ?)
@@ -2872,7 +2851,7 @@ const ensurePersonalProjectForUser = (user) => {
   return personalProjectByUserStmt.get(user.user_id, user.user_id);
 };
 
-const backfillPersonalProjectTasksCollectionIds = () => {
+const ensurePersonalProjectTasksCollectionIds = () => {
   const projects = personalProjectsMissingTasksCollectionIdStmt.all();
   if (projects.length === 0) {
     return;
@@ -2894,68 +2873,7 @@ const backfillPersonalProjectTasksCollectionIds = () => {
     throw error;
   }
 };
-
-// TEMPORARY: deployment bridge for existing users created before insert-time personal-project provisioning.
-const backfillMissingPersonalProjectsOnce = () => {
-  if (existsSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH)) {
-    return;
-  }
-
-  const users = usersWithoutPersonalProjectStmt.all();
-  if (users.length === 0) {
-    writeFileSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH, `${nowIso()}\n`, 'utf8');
-    return;
-  }
-
-  db.exec('BEGIN');
-  try {
-    for (const user of users) {
-      createPersonalProjectForUser(user);
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-
-  writeFileSync(PERSONAL_PROJECT_BACKFILL_SENTINEL_PATH, `${nowIso()}\n`, 'utf8');
-};
-
-backfillMissingPersonalProjectsOnce();
-backfillPersonalProjectTasksCollectionIds();
-
-const migrateLegacyPersonalTasksForUser = (user, personalProject) => {
-  const legacyTasks = personalTasksByUserStmt.all(user.user_id);
-  if (legacyTasks.length === 0) {
-    return;
-  }
-
-  const tasksCollectionId = asText(personalProject.tasks_collection_id);
-  if (!tasksCollectionId) {
-    return;
-  }
-
-  db.exec('BEGIN');
-  try {
-    for (const task of legacyTasks) {
-      createPersonalTaskRecord({
-        userId: user.user_id,
-        projectId: personalProject.project_id,
-        collectionId: tasksCollectionId,
-        title: task.title,
-        status: task.status,
-        priority: task.priority,
-        createdAt: task.created_at,
-        updatedAt: task.updated_at,
-      });
-    }
-    deletePersonalTasksByUserStmt.run(user.user_id);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-};
+ensurePersonalProjectTasksCollectionIds();
 
 const recordDetailForUser = (record, userId) => {
   const detail = recordDetail(record);
@@ -3567,7 +3485,6 @@ const getHubTasksRoute = withPolicyGate('hub.view', async ({ response, requestUr
     send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
     return;
   }
-  migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
   let tasks = [];
   if (lens === 'project' && projectId) {
@@ -3637,7 +3554,6 @@ const getHubHomeRoute = withPolicyGate('hub.view', async ({ response, requestUrl
     send(response, jsonResponse(500, errorEnvelope('server_error', 'Personal project is unavailable.')));
     return;
   }
-  migrateLegacyPersonalTasksForUser(auth.user, personalProject);
 
   const tasks = listAssignedTasksForUser({ userId: auth.user.user_id })
     .sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime())
@@ -3809,7 +3725,6 @@ const routeDeps = {
   ensureUserForEmail,
   errorEnvelope,
   eventStateByRecordStmt,
-  existsSync,
   extractDocNodeKeyState,
   fieldByIdStmt,
   fieldTypeSet,
@@ -3848,7 +3763,6 @@ const routeDeps = {
   mapMentionRowToBacklink,
   materializeMentions,
   membershipRoleLabel,
-  migrateLegacyPersonalTasksForUser,
   newId,
   nextFieldSortStmt,
   nextcloudAuthHeader,

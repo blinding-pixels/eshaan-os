@@ -220,7 +220,7 @@ export const createCollectionRoutes = (deps) => {
     }
 
     const now = nowIso();
-    const sortOrder = asInteger(body.sort_order, Number(nextFieldSortStmt.get(collectionId)?.max_sort || -1) + 1, 0, 100000);
+    const sortOrder = asInteger(body.sort_order, Number(nextFieldSortStmt.get(collectionId)?.max_sort ?? -1) + 1, 0, 100000);
     const fieldId = newId('fld');
     insertFieldStmt.run(fieldId, collectionId, name, type, toJson(parseJsonObject(body.config, {})), sortOrder, now, now);
 
@@ -286,14 +286,11 @@ export const createCollectionRoutes = (deps) => {
       const capabilityTypes = Array.isArray(body.capability_types)
         ? body.capability_types.map((value) => asText(value)).filter((value) => capabilitySet.has(value))
         : [];
-
-      for (const capability of capabilityTypes) {
-        insertRecordCapabilityStmt.run(recordId, capability, timestamp);
-      }
+      const recordCapabilities = new Set(capabilityTypes);
 
       const taskState = parseJsonObject(body.task_state, null);
       if (taskState) {
-        insertRecordCapabilityStmt.run(recordId, 'task', timestamp);
+        recordCapabilities.add('task');
         upsertTaskStateStmt.run(
           recordId,
           asText(taskState.status) || 'todo',
@@ -311,7 +308,7 @@ export const createCollectionRoutes = (deps) => {
           throw new Error('event_state requires start_dt and end_dt.');
         }
 
-        insertRecordCapabilityStmt.run(recordId, 'calendar_event', timestamp);
+        recordCapabilities.add('calendar_event');
         upsertEventStateStmt.run(recordId, start, end, asText(eventState.timezone) || 'UTC', deps.asNullableText(eventState.location), timestamp);
 
         clearEventParticipantsStmt.run(recordId);
@@ -337,13 +334,13 @@ export const createCollectionRoutes = (deps) => {
 
       const recurrenceRule = body.recurrence_rule;
       if (recurrenceRule) {
-        insertRecordCapabilityStmt.run(recordId, 'recurring', timestamp);
+        recordCapabilities.add('recurring');
         upsertRecurrenceStmt.run(recordId, toJson(recurrenceRule), timestamp);
       }
 
       const reminders = Array.isArray(body.reminders) ? body.reminders : [];
       if (reminders.length > 0) {
-        insertRecordCapabilityStmt.run(recordId, 'remindable', timestamp);
+        recordCapabilities.add('remindable');
         clearRemindersStmt.run(recordId);
         for (const reminder of reminders) {
           const remindAt = asText(reminder.remind_at);
@@ -353,6 +350,10 @@ export const createCollectionRoutes = (deps) => {
           const channels = Array.isArray(reminder.channels) ? reminder.channels.map((item) => asText(item)).filter(Boolean) : ['in_app'];
           insertReminderStmt.run(newId('rem'), recordId, remindAt, toJson(channels), timestamp);
         }
+      }
+
+      for (const capability of recordCapabilities) {
+        insertRecordCapabilityStmt.run(recordId, capability, timestamp);
       }
 
       const assignmentUserIds = normalizeParticipants(projectId, body.assignment_user_ids || []);

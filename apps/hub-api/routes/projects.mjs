@@ -1,4 +1,5 @@
 export const createProjectRoutes = (deps) => {
+  const projectIdPattern = /^[A-Za-z0-9_-]+$/;
   const {
     db,
     withAuth,
@@ -66,7 +67,12 @@ export const createProjectRoutes = (deps) => {
     }
 
     const now = nowIso();
-    const projectId = asText(body.project_id) || newId('prj');
+    const providedProjectId = asText(body.project_id);
+    if (providedProjectId && !projectIdPattern.test(providedProjectId)) {
+      send(response, jsonResponse(400, errorEnvelope('invalid_input', 'project_id must contain only letters, numbers, underscores, and hyphens.')));
+      return;
+    }
+    const projectId = providedProjectId || newId('prj');
 
     if (projectByIdStmt.get(projectId)) {
       send(response, jsonResponse(409, errorEnvelope('conflict', 'Project already exists.')));

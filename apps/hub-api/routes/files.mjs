@@ -1,4 +1,5 @@
 export const createFileRoutes = (deps) => {
+  const strictBase64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
   const {
     withAuth,
     withProjectPolicyGate,
@@ -77,13 +78,11 @@ export const createFileRoutes = (deps) => {
       return;
     }
 
-    let content;
-    try {
-      content = Buffer.from(contentBase64, 'base64');
-    } catch {
+    if (!strictBase64Pattern.test(contentBase64)) {
       send(response, jsonResponse(400, errorEnvelope('invalid_input', 'content_base64 must be valid base64.')));
       return;
     }
+    const content = Buffer.from(contentBase64, 'base64');
 
     const rootResult = resolveProjectAssetRoot(projectId, body.asset_root_id);
     if (rootResult.error) {
@@ -503,6 +502,10 @@ export const createFileRoutes = (deps) => {
     const contentBase64 = asText(body.content_base64);
     if (!name || !contentBase64) {
       send(response, jsonResponse(400, errorEnvelope('invalid_input', 'name and content_base64 are required.')));
+      return;
+    }
+    if (!strictBase64Pattern.test(contentBase64)) {
+      send(response, jsonResponse(400, errorEnvelope('invalid_input', 'content_base64 must be valid base64.')));
       return;
     }
     const relativePath = buildAssetRelativePath(body.path || 'Uploads', name);
