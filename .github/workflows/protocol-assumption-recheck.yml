@@ -1,0 +1,64 @@
+name: One-off protocol formal assumption recheck
+
+on:
+  push:
+    branches:
+      - verification/protocol-assumption-recheck-20260825
+    paths:
+      - ".github/workflows/protocol-assumption-recheck.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  lean-wasm:
+    name: Lean WASM lifecycle revalidation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out exact protocol verification branch
+        uses: actions/checkout@v4
+        with:
+          repository: blinding-pixels/protocol-experiment
+          ref: verification/assumption-recheck-20260825
+          path: protocol
+      - name: Record exact protocol source
+        run: git -C protocol rev-parse HEAD | tee protocol-head.txt
+      - name: Run pinned Lean WASM check
+        working-directory: protocol
+        run: bash verification/run-lean-wasm.sh
+      - name: Upload Lean WASM evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assumption-recheck-lean-wasm
+          path: |
+            protocol-head.txt
+            /tmp/assumption-recheck/lean
+          if-no-files-found: warn
+
+  proverif-docker:
+    name: Dockerized ProVerif lifecycle revalidation
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out exact protocol verification branch
+        uses: actions/checkout@v4
+        with:
+          repository: blinding-pixels/protocol-experiment
+          ref: verification/assumption-recheck-20260825
+          path: protocol
+      - name: Record exact protocol source
+        run: git -C protocol rev-parse HEAD | tee protocol-head.txt
+      - name: Run pinned Dockerized ProVerif check
+        working-directory: protocol
+        run: bash verification/run-proverif-docker.sh
+      - name: Upload ProVerif evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assumption-recheck-proverif-docker
+          path: |
+            protocol-head.txt
+            /tmp/assumption-recheck/proverif-run
+          if-no-files-found: warn
